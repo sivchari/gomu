@@ -109,6 +109,9 @@ type RunOptions struct {
 	// becomes <=, != and false, not also >, >=, == and !=).
 	AllMutants bool
 
+	// ChangedLines restricts mutation testing to committed changed-line ranges.
+	ChangedLines bool
+
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
@@ -480,6 +483,9 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// The run adjusts its own copy of the options.
 	ownOpts := *e.setDefaultOptions(opts)
 	opts = &ownOpts
+	if opts.ChangedLines && !opts.Incremental {
+		return errors.New("--changed-lines cannot be combined with --incremental=false")
+	}
 
 	if err := ValidateTestArgs(opts.TestArgs); err != nil {
 		return err
@@ -560,7 +566,17 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 		}
 	}
 
-	analysisResults, files, err := e.performIncrementalAnalysis(absPath, opts, ignoreParser)
+	var (
+		analysisResults []analysis.FileAnalysisResult
+		files           []string
+		ranges          map[string][]analysis.LineRange
+	)
+	if opts.ChangedLines {
+		analysisResults, files, ranges, err = e.discoverChangedLines(absPath, opts, ignoreParser)
+	} else {
+		analysisResults, files, err = e.performIncrementalAnalysis(absPath, opts, ignoreParser)
+	}
+
 	if err != nil {
 		return err
 	}
@@ -568,23 +584,34 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// Dry run stops after discovery: report the mutants that would be generated
 	// per file without applying any mutation, running tests, or reporting.
 	if opts.DryRun {
-		return e.dryRun(os.Stdout, files, opts)
+		return e.dryRun(os.Stdout, files, opts, ranges)
 	}
 
 	if len(files) == 0 {
+		if opts.ChangedLines {
+			fmt.Println(noChangedLineMutants)
+
+			return e.handleCIWorkflow(ctx, &report.Summary{}, opts)
+		}
+
 		fmt.Println(noFilesMessage(opts))
 
 		return nil
 	}
 
-	store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
-	if err != nil {
-		log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
+	e.store = nil
+
+	// A partial run leaves the stored results alone.
+	if !opts.ChangedLines {
+		store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
+		if err != nil {
+			log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
+		}
+
+		e.store = store
 	}
 
-	e.store = store
-
-	outcome, runErr := e.processFiles(ctx, files, opts, scopeDir(absPath), root)
+	outcome, runErr := e.processFiles(ctx, files, opts, scopeDir(absPath), root, ranges)
 
 	e.progress.close()
 
@@ -598,6 +625,12 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	summary := e.buildSummary(analysisResults, outcome, start)
 	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
+
+	if opts.ChangedLines && outcome.mutants == 0 {
+		fmt.Println(noChangedLineMutants)
+
+		return e.handleCIWorkflow(ctx, summary, opts)
+	}
 
 	if err := e.reporter.Generate(summary); err != nil {
 		return fmt.Errorf("failed to generate report: %w", err)
@@ -695,7 +728,7 @@ func noFilesMessage(opts *RunOptions) string {
 // the mutants whose package has not changed since they were decided, runs the
 // others through one shared queue, and stores each package's results as soon
 // as the package is done.
-func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions, scope, root string) (*outcome, error) {
+func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions, scope, root string, ranges map[string][]analysis.LineRange) (*outcome, error) {
 	totalFiles := len(files)
 
 	// say writes what only -v wants to know of. A run of selected mutants
@@ -733,11 +766,16 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 
 		done := e.timing.Start("generate")
-		generation, err := e.mutator.Generate(file)
+		generation, err := e.generateSelected(file, ranges)
 
 		done()
 
 		if err != nil {
+			// A score over part of the changed lines would look complete.
+			if ranges != nil {
+				return nil, fmt.Errorf("generate mutants for %s: %w", file, err)
+			}
+
 			say("(error: %v)\n", err)
 			dirs.add(file)
 
@@ -1090,16 +1128,19 @@ func reportFallbacks(w io.Writer, fallbacks []execution.Fallback, verbose bool) 
 
 // dryRun reports the mutants that would be generated for each file without
 // applying any mutation, running any tests, or producing reports.
-func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
+func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges map[string][]analysis.LineRange) error {
 	if len(files) == 0 {
-		if opts.Incremental {
+		switch {
+		case opts.ChangedLines:
+			fmt.Fprintln(w, noChangedLineMutants)
+		case opts.Incremental:
 			base := opts.BaseBranch
 			if opts.BaseSHA != "" {
 				base = opts.BaseSHA
 			}
 
 			fmt.Fprintf(w, "Dry run: no files to analyze (no changes since %s; use --incremental=false to preview all files)\n", base)
-		} else {
+		default:
 			fmt.Fprintln(w, "Dry run: no files to analyze")
 		}
 
@@ -1120,11 +1161,15 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 	skipped, ignored := 0, 0
 
 	for _, file := range files {
-		generation, err := e.mutator.Generate(file)
+		generation, err := e.generateSelected(file, ranges)
 		mutants := generation.Mutants
 		displayPath := analysis.GetRelativePath(wd, file)
 
 		if err != nil {
+			if opts.ChangedLines {
+				return fmt.Errorf("generate mutants for %s: %w", file, err)
+			}
+
 			fmt.Fprintf(w, "\n%s (error: %v)\n", displayPath, err)
 
 			continue
@@ -1142,7 +1187,7 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 		filesWithMutants++
 		totalMutants += len(mutants)
 
-		if err := writeDryRunFile(w, displayPath, mutants); err != nil {
+		if err := writeDryRunFile(w, displayPath, mutants, ranges[file]); err != nil {
 			return err
 		}
 	}
@@ -1157,6 +1202,10 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 		fmt.Fprintf(w, "Ignored: %d mutant(s) by //gomu:ignore\n", ignored)
 	}
 
+	if opts.ChangedLines && totalMutants == 0 {
+		fmt.Fprintln(w, noChangedLineMutants)
+	}
+
 	return nil
 }
 
@@ -1168,12 +1217,27 @@ func warnGeneration(g mutation.Generation) {
 }
 
 // writeDryRunFile renders a file's discovered mutants as an aligned table.
-func writeDryRunFile(w io.Writer, file string, mutants []mutation.Mutant) error {
+func writeDryRunFile(w io.Writer, file string, mutants []mutation.Mutant, ranges []analysis.LineRange) error {
 	fmt.Fprintf(w, "\n%s (%d mutants)\n", file, len(mutants))
+
+	if ranges != nil {
+		labels := make([]string, 0, len(ranges))
+		for _, r := range ranges {
+			labels = append(labels, fmt.Sprintf("%d-%d", r.Start, r.End))
+		}
+
+		fmt.Fprintf(w, "  Changed lines: %s\n", strings.Join(labels, ", "))
+	}
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, m := range mutants {
-		fmt.Fprintf(tw, "  L%d:%d\t%s\t%s\n", m.Line, m.Column, m.MutatorLabel(), m.Description)
+		fmt.Fprintf(tw, "  L%d:%d\t", m.Line, m.Column)
+
+		if ranges != nil {
+			fmt.Fprintf(tw, "L%d-%d\t", m.SelectionStartLine, m.SelectionEndLine)
+		}
+
+		fmt.Fprintf(tw, "%s\t%s\n", m.MutatorLabel(), m.Description)
 	}
 
 	if err := tw.Flush(); err != nil {
@@ -1231,6 +1295,12 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 
 	var qualityResult *ci.QualityGateResult
 	if e.qualityGate != nil {
+		if opts.ChangedLines && ciSummary.TotalMutants == 0 {
+			fmt.Println("Quality Gate: SKIPPED (no mutants selected)")
+
+			return nil
+		}
+
 		qualityResult = e.qualityGate.Evaluate(ciSummary)
 		printGate(os.Stdout, qualityResult)
 	}

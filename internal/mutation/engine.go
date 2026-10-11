@@ -59,6 +59,11 @@ type Mutant struct {
 	Context     string   `json:"context,omitempty"`  // Source code context around the mutation
 	Function    string   `json:"function,omitempty"` // Enclosing function ("Name" or "Recv.Name"); empty outside any function
 
+	// SelectionStartLine and SelectionEndLine bound the generating AST node
+	// in physical source coordinates. Application positions above are unchanged.
+	SelectionStartLine int `json:"-"`
+	SelectionEndLine   int `json:"-"`
+
 	// skippedBy names the skip rule that leaves the mutant out, if any.
 	skippedBy string
 	// impossible holds which of "left < right" (-1) and "left > right" (1) no
@@ -300,6 +305,8 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 				for i := range mutants {
 					mutants[i].FilePath = filePath
 					mutants[i].Mutator = mutator.Name()
+					mutants[i].SelectionStartLine = fileInfo.FileSet.PositionFor(node.Pos(), false).Line
+					mutants[i].SelectionEndLine = fileInfo.FileSet.PositionFor(node.End()-1, false).Line
 
 					locate(fileInfo.FileSet, node, &mutants[i])
 
