@@ -138,7 +138,7 @@ func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) 
 	only.AllMutants = opts.AllMutants || store.AllMutants()
 	e.mutator.SetAllMutants(only.AllMutants)
 
-	outcome, runErr := e.processFiles(ctx, files, &only, root, root)
+	outcome, runErr := e.processFiles(ctx, files, &only, root, root, nil)
 	if err := e.cleanupAndSave(opts); err != nil {
 		return err
 	}

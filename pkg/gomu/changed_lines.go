@@ -1,0 +1,87 @@
+package gomu
+
+import (
+	"fmt"
+	"sort"
+
+	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/mutation"
+)
+
+const noChangedLineMutants = "No mutants selected from changed lines; skipped"
+
+func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, map[string][]analysis.LineRange, error) {
+	dir := scopeDir(path)
+
+	buildCtx, err := e.loadBuildContext(dir, opts)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	git := analysis.NewGitIntegration(dir)
+	git.SetScope(e.scope)
+	git.SetIgnoreParser(ignore)
+	git.SetIncludeGenerated(opts.IncludeGenerated)
+	git.SetBuildContext(buildCtx)
+
+	var ranges map[string][]analysis.LineRange
+
+	if opts.BaseSHA != "" {
+		ranges, err = git.GetChangedLinesSince(opts.BaseSHA)
+	} else {
+		ranges, err = git.GetChangedLines(opts.BaseBranch)
+	}
+
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("discover changed lines: %w", err)
+	}
+
+	files := make([]string, 0, len(ranges))
+	for file := range ranges {
+		files = append(files, file)
+	}
+
+	sort.Strings(files)
+
+	results := make([]analysis.FileAnalysisResult, 0, len(files))
+	for _, file := range files {
+		results = append(results, analysis.FileAnalysisResult{FilePath: file, NeedsUpdate: true, Reason: "Changed lines"})
+	}
+
+	return results, files, ranges, nil
+}
+
+// generateSelected generates the mutants of file, keeping only those that
+// ranges select. A nil ranges keeps them all. Filtering after generation
+// retains the identities and order of a full run.
+func (e *Engine) generateSelected(file string, ranges map[string][]analysis.LineRange) (mutation.Generation, error) {
+	generation, err := e.mutator.Generate(file)
+	if err != nil {
+		return generation, fmt.Errorf("generate mutants: %w", err)
+	}
+
+	if ranges != nil {
+		generation.Mutants = selectLines(generation.Mutants, ranges[file])
+		generation.Skipped = selectLines(generation.Skipped, ranges[file])
+		generation.Ignored = selectLines(generation.Ignored, ranges[file])
+	}
+
+	return generation, nil
+}
+
+// selectLines returns the mutants whose generating node overlaps one of ranges.
+func selectLines(mutants []mutation.Mutant, ranges []analysis.LineRange) []mutation.Mutant {
+	selected := make([]mutation.Mutant, 0, len(mutants))
+
+	for _, m := range mutants {
+		for _, r := range ranges {
+			if m.SelectionStartLine <= r.End && r.Start <= m.SelectionEndLine {
+				selected = append(selected, m)
+
+				break
+			}
+		}
+	}
+
+	return selected
+}

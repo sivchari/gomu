@@ -142,6 +142,7 @@ changes count, and a base that cannot be used is an error.
 | `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
+| `--changed-lines` | `false` | Restrict mutations to committed changed lines; requires incremental analysis |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
@@ -190,6 +191,51 @@ gomu run --incremental=false
 # Rerun every mutant, ignoring the results of earlier runs
 gomu run --fresh
 ```
+
+### Mutation testing of changed lines
+
+Use changed-lines mode to introduce mutation testing gradually without making a
+small change responsible for unrelated survivors elsewhere in a legacy file:
+
+```bash
+# Inspect the selected mutants before running tests
+gomu run ./pkg --changed-lines --base-branch main --dry-run
+
+# Score and gate only the selected mutants
+gomu run ./pkg --changed-lines --base-branch origin/main --ci-mode --threshold 85
+```
+
+The comparison is from the merge base of `HEAD` and the base branch to committed
+`HEAD`, with `main` as the default base branch. With `--base-sha`, gomu compares
+that commit directly with `HEAD`, including in shallow clones with the base commit
+available. This mode requires Git and incremental analysis. Repository
+subdirectories and worktrees are supported. The requested path, active Go build
+configuration, and existing source-file exclusions determine eligible files.
+
+A mutant is selected when the inclusive physical line range of its generating
+AST node overlaps an added or modified line. This is a conservative rule: changing
+the body of an `if` can select mutations of its unchanged condition, and changing
+a statement inside a block can select removal of the entire block. Comments or
+whitespace inside an eligible node can also select mutants. Dry-run shows both
+the changed lines and each selected mutant's AST range alongside its usual
+application location. Mutants confined to another unchanged function are excluded.
+
+New files are eligible throughout. Deleted files and deletion-only hunks have no
+executable target lines. Renames are treated as deletion plus addition, so the
+destination file is eligible throughout, even for a rename without content edits.
+
+Selected source files must have no staged or unstaged edits; commit or restore
+them before running so diff coordinates match the source being parsed. Other
+local changes are allowed. Tests run against the current working tree; test and
+dependency changes are not included in the mutation selection. Support for
+selecting staged or unstaged source edits is outside this mode's current scope.
+
+Changed-lines runs bypass history-based skipping and do not update or save
+`.gomu_history.json`. Existing history is still loaded during engine initialization,
+so errors loading it are reported as usual. An empty selection prints
+`No mutants selected from changed lines; skipped` and succeeds without producing
+score reports; the CI quality gate is skipped. The existing file-level mode remains
+the default.
 
 ### Forwarding flags to go test
 
