@@ -54,6 +54,8 @@ func TestNewEngine(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
 			engine, err := NewEngine(tt.opts)
 
 			if tt.expectError {
@@ -75,24 +77,19 @@ func TestNewEngine(t *testing.T) {
 			}
 
 			// Verify components are initialized
-			if engine.analyzer == nil {
-				t.Error("analyzer should not be nil")
-			}
-
-			if engine.mutator == nil {
-				t.Error("mutator should not be nil")
-			}
-
-			if engine.executor == nil {
-				t.Error("executor should not be nil")
-			}
-
-			if engine.history == nil {
-				t.Error("history should not be nil")
-			}
-
-			if engine.reporter == nil {
-				t.Error("reporter should not be nil")
+			for _, c := range []struct {
+				name string
+				got  any
+			}{
+				{"analyzer", engine.analyzer},
+				{"mutator", engine.mutator},
+				{"executor", engine.executor},
+				{"history", engine.history},
+				{"reporter", engine.reporter},
+			} {
+				if c.got == nil {
+					t.Errorf("%s should not be nil", c.name)
+				}
 			}
 
 			// Verify CI components when CI mode is enabled
@@ -104,11 +101,6 @@ func TestNewEngine(t *testing.T) {
 				if engine.ciReporter == nil {
 					t.Error("CI reporter should not be nil in CI mode")
 				}
-			}
-
-			// Cleanup
-			if engine.history != nil {
-				os.Remove(".gomu_history.json")
 			}
 		})
 	}
@@ -203,10 +195,16 @@ func TestInitializeCIComponents(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Setup environment
+			// Clear the CI env vars this test cares about first: t.Setenv
+			// restores whatever ambient value a key had (e.g. GITHUB_REPOSITORY
+			// is always set on real GitHub Actions runners), unlike
+			// os.Unsetenv, so a prior subtest's value could otherwise leak in.
+			for _, k := range []string{"CI_MODE", "GITHUB_PR_NUMBER", "GITHUB_TOKEN", "GITHUB_REPOSITORY"} {
+				t.Setenv(k, "")
+			}
+
 			for k, v := range tt.setupEnv {
-				os.Setenv(k, v)
-				defer os.Unsetenv(k)
+				t.Setenv(k, v)
 			}
 
 			engine := &Engine{}
@@ -233,8 +231,7 @@ func TestRun(t *testing.T) {
 			setupFunc: func(t *testing.T) (string, func()) {
 				tempDir := t.TempDir()
 				// Create empty Go module
-				modContent := testModuleContent
-				os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(modContent), 0644)
+				writeFile(t, filepath.Join(tempDir, "go.mod"), testModuleContent)
 
 				return tempDir, func() {}
 			},
@@ -256,8 +253,7 @@ func TestRun(t *testing.T) {
 				tempDir := t.TempDir()
 
 				// Create go.mod
-				modContent := testModuleContent
-				os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(modContent), 0644)
+				writeFile(t, filepath.Join(tempDir, "go.mod"), testModuleContent)
 
 				// Create a simple Go file
 				content := `package main
@@ -270,7 +266,7 @@ func Subtract(a, b int) int {
 	return a - b
 }
 `
-				os.WriteFile(filepath.Join(tempDir, "math.go"), []byte(content), 0644)
+				writeFile(t, filepath.Join(tempDir, "math.go"), content)
 
 				// Create test file
 				testContent := `package main
@@ -283,11 +279,9 @@ func TestAdd(t *testing.T) {
 	}
 }
 `
-				os.WriteFile(filepath.Join(tempDir, "math_test.go"), []byte(testContent), 0644)
+				writeFile(t, filepath.Join(tempDir, "math_test.go"), testContent)
 
-				return tempDir, func() {
-					os.Remove(filepath.Join(tempDir, ".gomu_history.json"))
-				}
+				return tempDir, func() {}
 			},
 			opts: &RunOptions{
 				Workers:     1,
@@ -302,8 +296,7 @@ func TestAdd(t *testing.T) {
 			name: "run with nil options uses defaults",
 			setupFunc: func(t *testing.T) (string, func()) {
 				tempDir := t.TempDir()
-				modContent := testModuleContent
-				os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(modContent), 0644)
+				writeFile(t, filepath.Join(tempDir, "go.mod"), testModuleContent)
 
 				return tempDir, func() {}
 			},
@@ -314,8 +307,7 @@ func TestAdd(t *testing.T) {
 			name: "run with CI mode enabled",
 			setupFunc: func(t *testing.T) (string, func()) {
 				tempDir := t.TempDir()
-				modContent := testModuleContent
-				os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(modContent), 0644)
+				writeFile(t, filepath.Join(tempDir, "go.mod"), testModuleContent)
 
 				// Create a file with mutations
 				content := `package main
@@ -327,11 +319,9 @@ func IsPositive(n int) bool {
 	return false
 }
 `
-				os.WriteFile(filepath.Join(tempDir, "check.go"), []byte(content), 0644)
+				writeFile(t, filepath.Join(tempDir, "check.go"), content)
 
-				return tempDir, func() {
-					os.Remove(filepath.Join(tempDir, ".gomu_history.json"))
-				}
+				return tempDir, func() {}
 			},
 			opts: &RunOptions{
 				Workers:    1,
@@ -360,8 +350,7 @@ func IsPositive(n int) bool {
 			name: "context cancellation",
 			setupFunc: func(t *testing.T) (string, func()) {
 				tempDir := t.TempDir()
-				modContent := testModuleContent
-				os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(modContent), 0644)
+				writeFile(t, filepath.Join(tempDir, "go.mod"), testModuleContent)
 
 				return tempDir, func() {}
 			},
@@ -380,6 +369,8 @@ func IsPositive(n int) bool {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
 			path, cleanup := tt.setupFunc(t)
 			defer cleanup()
 
@@ -416,6 +407,8 @@ func IsPositive(n int) bool {
 }
 
 func TestProcessCIWorkflow(t *testing.T) {
+	t.Chdir(t.TempDir())
+
 	tests := []struct {
 		name        string
 		setupEngine func() *Engine
@@ -563,11 +556,6 @@ func TestProcessCIWorkflow(t *testing.T) {
 					t.Errorf("unexpected error: %v", err)
 				}
 			}
-
-			// Cleanup generated files
-			os.Remove("mutation-report.json")
-			os.Remove("mutation-report.html")
-			os.Remove("mutation-report.xml")
 		})
 	}
 }
@@ -623,7 +611,7 @@ func TestConvertToCISummary(t *testing.T) {
 			expectedTotal:  5,
 			expectedScores: map[string]float64{
 				"file1.go": 50.0,
-				"file2.go": 66.66666666666667,
+				"file2.go": 100.0, // timed out counts as detected
 			},
 		},
 		{
@@ -697,6 +685,114 @@ func TestConvertToCISummary(t *testing.T) {
 			// Verify duration is preserved
 			if ciSummary.Duration != tt.summary.Duration {
 				t.Errorf("expected duration %v, got %v", tt.summary.Duration, ciSummary.Duration)
+			}
+		})
+	}
+}
+
+func TestConvertToCISummary_ExcludesNotViableFromFileScore(t *testing.T) {
+	results := []mutation.Result{
+		{Mutant: mutation.Mutant{FilePath: "a.go"}, Status: mutation.StatusKilled},
+		{Mutant: mutation.Mutant{FilePath: "a.go"}, Status: mutation.StatusSurvived},
+		{Mutant: mutation.Mutant{FilePath: "a.go"}, Status: mutation.StatusNotViable},
+		{Mutant: mutation.Mutant{FilePath: "a.go"}, Status: mutation.StatusNotViable},
+		{Mutant: mutation.Mutant{FilePath: "b.go"}, Status: mutation.StatusNotViable},
+	}
+
+	ciSummary := (&Engine{}).convertToCISummary(&report.Summary{Results: results})
+
+	a := ciSummary.Files["a.go"]
+	if a == nil {
+		t.Fatal("a.go missing from CI summary")
+	}
+
+	if a.NotViable != 2 {
+		t.Errorf("a.go NotViable = %d, want 2", a.NotViable)
+	}
+
+	// 1 killed of 2 viable (4 total - 2 not viable) = 50%, not 1/4 = 25%.
+	if math.Abs(a.MutationScore-50.0) > 1e-9 {
+		t.Errorf("a.go MutationScore = %v, want 50", a.MutationScore)
+	}
+
+	b := ciSummary.Files["b.go"]
+	if b == nil || b.NotViable != 1 || b.MutationScore != 0 {
+		t.Errorf("b.go must report NotViable 1 and score 0, got %+v", b)
+	}
+}
+
+// TestConvertToCISummary_PreservesStatistics guards the survived count that the CI
+// JSON report exposes as survivedMutants for action.yaml.
+func TestConvertToCISummary_PreservesStatistics(t *testing.T) {
+	stats := report.Statistics{Killed: 1, Survived: 2, TimedOut: 3}
+
+	ciSummary := (&Engine{}).convertToCISummary(&report.Summary{Statistics: stats})
+
+	if ciSummary.Statistics.Survived != stats.Survived {
+		t.Errorf("Statistics.Survived = %d, want %d", ciSummary.Statistics.Survived, stats.Survived)
+	}
+}
+
+func TestConvertToCISummary_FileScoreFormula(t *testing.T) {
+	tests := []struct {
+		name          string
+		statuses      []mutation.Status
+		wantTimedOut  int
+		wantErrors    int
+		wantNotViable int
+		wantScore     float64
+	}{
+		{
+			name:       "errors leave the denominator",
+			statuses:   []mutation.Status{mutation.StatusKilled, mutation.StatusSurvived, mutation.StatusError, mutation.StatusError},
+			wantErrors: 2,
+			wantScore:  50.0,
+		},
+		{
+			name:         "timed out counts as detected but stays in the denominator",
+			statuses:     []mutation.Status{mutation.StatusKilled, mutation.StatusTimedOut, mutation.StatusSurvived, mutation.StatusSurvived},
+			wantTimedOut: 1,
+			wantScore:    50.0,
+		},
+		{
+			name: "every status together",
+			statuses: []mutation.Status{
+				mutation.StatusKilled, mutation.StatusKilled, mutation.StatusTimedOut, mutation.StatusSurvived,
+				mutation.StatusError, mutation.StatusNotViable,
+			},
+			wantTimedOut:  1,
+			wantErrors:    1,
+			wantNotViable: 1,
+			wantScore:     75.0,
+		},
+		{
+			name:          "every mutant errored or not viable",
+			statuses:      []mutation.Status{mutation.StatusError, mutation.StatusNotViable},
+			wantErrors:    1,
+			wantNotViable: 1,
+			wantScore:     0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			results := make([]mutation.Result, 0, len(tt.statuses))
+			for _, status := range tt.statuses {
+				results = append(results, mutation.Result{Mutant: mutation.Mutant{FilePath: "a.go"}, Status: status})
+			}
+
+			a := (&Engine{}).convertToCISummary(&report.Summary{Results: results}).Files["a.go"]
+			if a == nil {
+				t.Fatal("a.go missing from CI summary")
+			}
+
+			if a.TimedOut != tt.wantTimedOut || a.Errors != tt.wantErrors || a.NotViable != tt.wantNotViable {
+				t.Errorf("a.go TimedOut/Errors/NotViable = %d/%d/%d, want %d/%d/%d",
+					a.TimedOut, a.Errors, a.NotViable, tt.wantTimedOut, tt.wantErrors, tt.wantNotViable)
+			}
+
+			if math.Abs(a.MutationScore-tt.wantScore) > 1e-9 {
+				t.Errorf("a.go MutationScore = %v, want %v", a.MutationScore, tt.wantScore)
 			}
 		})
 	}
@@ -863,7 +959,7 @@ func TestLogStartupInfo(t *testing.T) {
 	}
 }
 
-func TestCalculateTestHash(t *testing.T) {
+func TestHashRelatedTests(t *testing.T) {
 	tests := []struct {
 		name       string
 		setupFiles func(t *testing.T) (string, string)
@@ -882,7 +978,7 @@ func Add(a, b int) int {
 	return a + b
 }
 `
-				os.WriteFile(mainFile, []byte(content), 0644)
+				writeFile(t, mainFile, content)
 
 				// Create test file
 				testFile := filepath.Join(tempDir, "calc_test.go")
@@ -896,7 +992,7 @@ func TestAdd(t *testing.T) {
 	}
 }
 `
-				os.WriteFile(testFile, []byte(testContent), 0644)
+				writeFile(t, testFile, testContent)
 
 				return mainFile, tempDir
 			},
@@ -912,7 +1008,7 @@ func TestAdd(t *testing.T) {
 
 func Untested() {}
 `
-				os.WriteFile(mainFile, []byte(content), 0644)
+				writeFile(t, mainFile, content)
 
 				return mainFile, tempDir
 			},
@@ -926,7 +1022,7 @@ func Untested() {}
 
 			hasher := analysis.NewFileHasher()
 
-			hash := calculateTestHash(filePath, hasher)
+			hash := hasher.HashRelatedTests(filePath)
 
 			if tt.expectHash && hash == "" {
 				t.Error("expected non-empty hash")
@@ -934,103 +1030,6 @@ func Untested() {}
 
 			if !tt.expectHash && hash != "" {
 				t.Error("expected empty hash")
-			}
-		})
-	}
-}
-
-func TestFindRelatedTestFiles(t *testing.T) {
-	tests := []struct {
-		name          string
-		setupFiles    func(t *testing.T) (string, []string)
-		expectedCount int
-	}{
-		{
-			name: "finds standard test file",
-			setupFiles: func(t *testing.T) (string, []string) {
-				tempDir := t.TempDir()
-
-				mainFile := filepath.Join(tempDir, "utils.go")
-				testFile := filepath.Join(tempDir, "utils_test.go")
-
-				os.WriteFile(mainFile, []byte("package utils"), 0644)
-				os.WriteFile(testFile, []byte("package utils"), 0644)
-
-				return mainFile, []string{testFile}
-			},
-			expectedCount: 1,
-		},
-		{
-			name: "finds test_ prefixed file",
-			setupFiles: func(t *testing.T) (string, []string) {
-				tempDir := t.TempDir()
-
-				mainFile := filepath.Join(tempDir, "helper.go")
-				testFile := filepath.Join(tempDir, "test_helper.go")
-
-				os.WriteFile(mainFile, []byte("package main"), 0644)
-				os.WriteFile(testFile, []byte("package main"), 0644)
-
-				return mainFile, []string{testFile}
-			},
-			expectedCount: 1,
-		},
-		{
-			name: "no test files found",
-			setupFiles: func(t *testing.T) (string, []string) {
-				tempDir := t.TempDir()
-
-				mainFile := filepath.Join(tempDir, "lonely.go")
-				os.WriteFile(mainFile, []byte("package main"), 0644)
-
-				return mainFile, []string{}
-			},
-			expectedCount: 0,
-		},
-		{
-			name: "finds multiple test patterns",
-			setupFiles: func(t *testing.T) (string, []string) {
-				tempDir := t.TempDir()
-
-				mainFile := filepath.Join(tempDir, "core.go")
-				test1 := filepath.Join(tempDir, "core_test.go")
-				test2 := filepath.Join(tempDir, "test_core.go")
-
-				os.WriteFile(mainFile, []byte("package main"), 0644)
-				os.WriteFile(test1, []byte("package main"), 0644)
-				os.WriteFile(test2, []byte("package main"), 0644)
-
-				return mainFile, []string{test1, test2}
-			},
-			expectedCount: 2,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			filePath, expectedFiles := tt.setupFiles(t)
-
-			testFiles := analysis.FindRelatedTestFiles(filePath)
-
-			if len(testFiles) != tt.expectedCount {
-				t.Errorf("expected %d test files, found %d", tt.expectedCount, len(testFiles))
-			}
-
-			// Verify correct files were found
-			for _, expected := range expectedFiles {
-				found := false
-
-				for _, actual := range testFiles {
-					if actual == expected {
-						found = true
-
-						break
-					}
-				}
-
-				if !found && tt.expectedCount > 0 {
-					t.Errorf("expected to find test file %s", expected)
-				}
 			}
 		})
 	}

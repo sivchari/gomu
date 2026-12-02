@@ -36,6 +36,9 @@ type FileReport struct {
 	FilePath      string  `json:"filePath"`
 	TotalMutants  int     `json:"totalMutants"`
 	KilledMutants int     `json:"killedMutants"`
+	TimedOut      int     `json:"timedOut"`
+	Errors        int     `json:"errors"`
+	NotViable     int     `json:"notViable"`
 	MutationScore float64 `json:"mutationScore"`
 }
 
@@ -58,6 +61,33 @@ type TypeStatistics struct {
 	Survived int `json:"survived"`
 }
 
+// ScoreFormula describes how MutationScore is computed, for display next to a score.
+const ScoreFormula = "(killed + timed out) / (total - not viable - errors)"
+
+// ScoreInput holds the mutant counts MutationScore needs.
+type ScoreInput struct {
+	Killed    int
+	TimedOut  int
+	Total     int
+	NotViable int
+	Errors    int
+}
+
+// MutationScore returns (Killed + TimedOut) / (Total - NotViable - Errors) as a percentage.
+//
+// NOT_VIABLE mutants fail to compile and ERROR mutants never ran any test, so
+// neither says anything about the tests and both leave the denominator.
+// TIMED_OUT mutants count as detected because the tests did not let them through.
+// It returns 0 when no mutants remain in the denominator.
+func MutationScore(in ScoreInput) float64 {
+	evaluated := in.Total - in.NotViable - in.Errors
+	if evaluated <= 0 {
+		return 0
+	}
+
+	return float64(in.Killed+in.TimedOut) / float64(evaluated) * 100
+}
+
 // New creates a new report generator with the specified output format.
 // Supported formats: "json", "html", "text", "console".
 func New(outputFormat string) (*Generator, error) {
@@ -76,6 +106,7 @@ const gomuVersion = "0.1.0"
 func (g *Generator) Generate(summary *Summary) error {
 	// Calculate statistics
 	summary.Statistics = g.calculateStatistics(summary.Results)
+	summary.KilledMutants = summary.Statistics.Killed
 	summary.Timestamp = time.Now()
 	summary.Version = gomuVersion
 
@@ -115,7 +146,7 @@ func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
 		}
 
 		// Track mutation type statistics
-		mutationType := result.Mutant.Type
+		mutationType := result.Mutant.DisplayName()
 		if mutationType == "" {
 			mutationType = "unknown"
 		}
@@ -133,11 +164,13 @@ func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
 		stats.MutationTypes[mutationType] = typeStats
 	}
 
-	// Calculate mutation score excluding NOT_VIABLE mutants
-	validMutants := len(results) - stats.NotViable
-	if validMutants > 0 {
-		stats.Score = float64(stats.Killed) / float64(validMutants) * 100
-	}
+	stats.Score = MutationScore(ScoreInput{
+		Killed:    stats.Killed,
+		TimedOut:  stats.TimedOut,
+		Total:     len(results),
+		NotViable: stats.NotViable,
+		Errors:    stats.Errors,
+	})
 
 	return stats
 }
@@ -190,7 +223,7 @@ Results:
   Errors:     %d (%.1f%%)
   Not viable: %d (%.1f%%)
 
-Mutation Score: %.1f%%
+Mutation Score: %.1f%% (%s)
 
 `,
 		summary.ProcessedFiles, summary.TotalFiles,
@@ -201,7 +234,7 @@ Mutation Score: %.1f%%
 		stats.TimedOut, percentage(stats.TimedOut, summary.TotalMutants),
 		stats.Errors, percentage(stats.Errors, summary.TotalMutants),
 		stats.NotViable, percentage(stats.NotViable, summary.TotalMutants),
-		stats.Score,
+		stats.Score, ScoreFormula,
 	)
 
 	// Add details for survived mutants
@@ -228,7 +261,8 @@ Mutation Score: %.1f%%
 
 func (g *Generator) generateHTML(summary *Summary) error {
 	funcMap := template.FuncMap{
-		"percentage": percentage,
+		"percentage":   percentage,
+		"scoreFormula": func() string { return ScoreFormula },
 	}
 
 	tmpl, err := template.New("html_report").Funcs(funcMap).Parse(htmlTemplate)
@@ -368,6 +402,11 @@ const htmlTemplate = `<!DOCTYPE html>
             font-weight: bold;
             margin: 0;
             text-shadow: 2px 2px 4px rgba(0,0,0,0.3);
+        }
+        .score-formula {
+            margin: 10px 0 0 0;
+            font-size: 14px;
+            opacity: 0.9;
         }
         .score-indicator {
             display: inline-block;
@@ -963,6 +1002,7 @@ const htmlTemplate = `<!DOCTYPE html>
             <div class="mutation-score">
                 <h2>🎯 Mutation Score</h2>
                 <div class="score-value">{{printf "%.1f" .Statistics.Score}}%</div>
+                <p class="score-formula">{{scoreFormula}}</p>
             </div>
             
             <div class="statistics">
@@ -1052,11 +1092,11 @@ const htmlTemplate = `<!DOCTYPE html>
                 </div>
                 <div class="mutant-list">
                     {{range .Results}}
-                    <div class="mutant-item {{.Status}}" data-type="{{.Mutant.Type}}" data-status="{{.Status}}">
+                    <div class="mutant-item {{.Status}}" data-type="{{.Mutant.DisplayName}}" data-status="{{.Status}}">
                         <div class="mutant-header">
                             <div class="mutant-location">{{.Mutant.FilePath}}:{{.Mutant.Line}}:{{.Mutant.Column}}</div>
                             <div class="mutant-badges">
-                                <div class="mutant-type">{{.Mutant.Type}}</div>
+                                <div class="mutant-type">{{.Mutant.DisplayName}}</div>
                                 <div class="mutant-status {{.Status}}">{{.Status}}</div>
                             </div>
                         </div>
@@ -1132,7 +1172,7 @@ func (g *Generator) generateConsole(summary *Summary) error {
 	fmt.Printf("Errors:     %d (%.1f%%)\n", stats.Errors, percentage(stats.Errors, summary.TotalMutants))
 	fmt.Printf("Not viable: %d (%.1f%%)\n", stats.NotViable, percentage(stats.NotViable, summary.TotalMutants))
 	fmt.Println()
-	fmt.Printf("Mutation Score: %.1f%%\n", stats.Score)
+	fmt.Printf("Mutation Score: %.1f%% (%s)\n", stats.Score, ScoreFormula)
 
 	return nil
 }

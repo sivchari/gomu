@@ -11,8 +11,10 @@ import (
 
 // GitIntegration provides Git integration functionality.
 type GitIntegration struct {
-	workDir      string
-	ignoreParser IgnoreParser
+	workDir          string
+	ignoreParser     IgnoreParser
+	includeGenerated bool
+	buildContext     *BuildContext
 }
 
 // NewGitIntegration creates a new Git integration.
@@ -25,6 +27,19 @@ func NewGitIntegration(workDir string) *GitIntegration {
 // SetIgnoreParser sets the ignore parser for the Git integration.
 func (g *GitIntegration) SetIgnoreParser(parser IgnoreParser) {
 	g.ignoreParser = parser
+}
+
+// SetIncludeGenerated controls whether files carrying the standard Go
+// generated-code marker are eligible as mutation targets. It is false by
+// default.
+func (g *GitIntegration) SetIncludeGenerated(include bool) {
+	g.includeGenerated = include
+}
+
+// SetBuildContext restricts discovered files to those the active Go build
+// configuration includes. A nil context imposes no restriction.
+func (g *GitIntegration) SetBuildContext(bc *BuildContext) {
+	g.buildContext = bc
 }
 
 // IsGitRepository checks if the current directory is a Git repository.
@@ -53,8 +68,25 @@ func (g *GitIntegration) GetChangedFiles(baseBranch string) ([]string, error) {
 
 	mergeBase := strings.TrimSpace(string(mergeBaseOutput))
 
-	// Get changed files since merge base
-	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", mergeBase, "HEAD")
+	return g.changedGoFiles(ctx, mergeBase)
+}
+
+// GetChangedFilesSince returns the Go files changed between baseSHA and HEAD.
+//
+// It compares the two trees directly, so it works on a shallow clone as long
+// as baseSHA itself has been fetched.
+func (g *GitIntegration) GetChangedFilesSince(baseSHA string) ([]string, error) {
+	if !g.IsGitRepository() {
+		return nil, fmt.Errorf("not a git repository")
+	}
+
+	return g.changedGoFiles(context.Background(), baseSHA)
+}
+
+// changedGoFiles returns the eligible Go source files changed between rev and HEAD
+// as absolute paths.
+func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]string, error) {
+	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", rev, "HEAD")
 	diffCmd.Dir = g.workDir
 
 	output, err := diffCmd.Output()
@@ -77,18 +109,30 @@ func (g *GitIntegration) GetChangedFiles(baseBranch string) ([]string, error) {
 				continue
 			}
 
-			// Check if file should be ignored by .gomuignore
-			if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(file) {
-				continue
-			}
-
-			// Convert to absolute path
 			absPath := filepath.Join(g.workDir, file)
-			goFiles = append(goFiles, absPath)
+
+			if g.isMutationTarget(file, absPath) {
+				goFiles = append(goFiles, absPath)
+			}
 		}
 	}
 
 	return goFiles, nil
+}
+
+// isMutationTarget reports whether a Go source file passes .gomuignore, the
+// generated-file exclusion and the active build configuration. relPath is
+// relative to the work directory; absPath is the same file's absolute path.
+func (g *GitIntegration) isMutationTarget(relPath, absPath string) bool {
+	if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(relPath) {
+		return false
+	}
+
+	if !g.includeGenerated && IsGeneratedFile(absPath) {
+		return false
+	}
+
+	return g.buildContext.IsActive(absPath)
 }
 
 // GetCurrentBranch returns the current Git branch name.
@@ -136,15 +180,7 @@ func (g *GitIntegration) GetAllGoFiles() ([]string, error) {
 		}
 
 		// Only include Go source files (not test files)
-		if IsGoSourceFile(path) {
-			// Check if file should be ignored by .gomuignore
-			if g.ignoreParser != nil {
-				relPath := GetRelativePath(g.workDir, path)
-				if g.ignoreParser.ShouldIgnore(relPath) {
-					return nil
-				}
-			}
-
+		if IsGoSourceFile(path) && g.isMutationTarget(GetRelativePath(g.workDir, path), path) {
 			goFiles = append(goFiles, path)
 		}
 

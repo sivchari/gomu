@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sivchari/gomu/pkg/gomu"
+	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
@@ -36,11 +38,163 @@ func TestListMutators(t *testing.T) {
 	}
 }
 
+func TestSplitPathAndTestArgs(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		wantPath     string
+		wantTestArgs []string
+	}{
+		{
+			name:         "no path no dash",
+			args:         []string{"run"},
+			wantPath:     ".",
+			wantTestArgs: nil,
+		},
+		{
+			name:         "path no dash",
+			args:         []string{"run", "./pkg"},
+			wantPath:     "./pkg",
+			wantTestArgs: nil,
+		},
+		{
+			name:         "dash without path",
+			args:         []string{"run", "--", "-short"},
+			wantPath:     ".",
+			wantTestArgs: []string{"-short"},
+		},
+		{
+			name:         "path and dash",
+			args:         []string{"run", "./pkg", "--", "-short"},
+			wantPath:     "./pkg",
+			wantTestArgs: []string{"-short"},
+		},
+		{
+			name:         "multiple flags after dash preserve boundaries",
+			args:         []string{"run", "./pkg", "--", "-short", "-race", "-run", "^TestUnit"},
+			wantPath:     "./pkg",
+			wantTestArgs: []string{"-short", "-race", "-run", "^TestUnit"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &cobra.Command{
+				Use:  "run",
+				Args: validateRunArgs,
+				RunE: func(_ *cobra.Command, _ []string) error { return nil },
+			}
+			cmd.Flags().BoolP("list", "l", false, "")
+
+			cmd.SetArgs(tt.args[1:])
+
+			var gotPath string
+
+			var gotTestArgs []string
+
+			cmd.RunE = func(cmd *cobra.Command, args []string) error {
+				gotPath, gotTestArgs = splitPathAndTestArgs(cmd, args)
+
+				return nil
+			}
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+
+			if gotPath != tt.wantPath {
+				t.Errorf("path = %q, want %q", gotPath, tt.wantPath)
+			}
+
+			if !reflect.DeepEqual(gotTestArgs, tt.wantTestArgs) {
+				t.Errorf("testArgs = %v, want %v", gotTestArgs, tt.wantTestArgs)
+			}
+		})
+	}
+}
+
+func TestRunArgsValidation(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr bool
+	}{
+		{
+			name:    "no args",
+			args:    []string{"run"},
+			wantErr: false,
+		},
+		{
+			name:    "one path arg",
+			args:    []string{"run", "./pkg"},
+			wantErr: false,
+		},
+		{
+			name:    "two path args without dash still errors",
+			args:    []string{"run", "a", "b"},
+			wantErr: true,
+		},
+		{
+			name:    "dash with no path is allowed",
+			args:    []string{"run", "--", "-short"},
+			wantErr: false,
+		},
+		{
+			name:    "path and dash is allowed",
+			args:    []string{"run", "./pkg", "--", "-short"},
+			wantErr: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+
+			// A fresh command per subtest, rather than the shared rootCmd/runCmd,
+			// avoids pflag's ArgsLenAtDash staying stale across repeated Execute
+			// calls when a later case's args contain no "--" of their own.
+			// --list (placed before any "--") short-circuits real execution so
+			// a valid-looking case never actually runs mutation testing.
+			cmd := newRunCommand()
+			cmd.SetArgs(append([]string{"--list"}, tt.args[1:]...))
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+
+			err := cmd.Execute()
+			if tt.wantErr && err == nil {
+				t.Error("expected error but got none")
+			}
+
+			if !tt.wantErr && err != nil {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestRunRejectsConflictingTestArgs(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+
+	cmd := newRunCommand()
+	cmd.SetArgs([]string{"--", "-overlay=foo.json"})
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected an actionable error rejecting -overlay, got none")
+	}
+
+	if !strings.Contains(err.Error(), "-overlay=foo.json") {
+		t.Errorf("expected error to name the offending flag, got: %v", err)
+	}
+}
+
 func TestRunListWarnsIgnoredFlags(t *testing.T) {
 	tests := []struct {
 		name        string
 		args        []string
 		wantWarning bool
+		wantFlag    string
 	}{
 		{
 			name:        "list alone produces no warning",
@@ -51,6 +205,19 @@ func TestRunListWarnsIgnoredFlags(t *testing.T) {
 			name:        "list with output warns about ignored flag",
 			args:        []string{"run", "--list", "--output", "json"},
 			wantWarning: true,
+			wantFlag:    "--output",
+		},
+		{
+			name:        "list with include-generated warns about ignored flag",
+			args:        []string{"run", "--list", "--include-generated"},
+			wantWarning: true,
+			wantFlag:    "--include-generated",
+		},
+		{
+			name:        "list with base-sha warns about ignored flag",
+			args:        []string{"run", "--list", "--base-sha", "abc123"},
+			wantWarning: true,
+			wantFlag:    "--base-sha",
 		},
 	}
 
@@ -69,8 +236,8 @@ func TestRunListWarnsIgnoredFlags(t *testing.T) {
 			errOut := stderr.String()
 
 			if tt.wantWarning {
-				if !strings.Contains(errOut, "--output") {
-					t.Errorf("expected warning mentioning --output, got: %q", errOut)
+				if !strings.Contains(errOut, tt.wantFlag) {
+					t.Errorf("expected warning mentioning %s, got: %q", tt.wantFlag, errOut)
 				}
 			} else if errOut != "" {
 				t.Errorf("expected no warning, got: %q", errOut)
@@ -82,9 +249,75 @@ func TestRunListWarnsIgnoredFlags(t *testing.T) {
 				t.Fatalf("reset output flag: %v", err)
 			}
 
+			if err := runCmd.Flags().Set("include-generated", "false"); err != nil {
+				t.Fatalf("reset include-generated flag: %v", err)
+			}
+
+			if err := runCmd.Flags().Set("base-sha", ""); err != nil {
+				t.Fatalf("reset base-sha flag: %v", err)
+			}
+
 			runCmd.Flags().Visit(func(f *pflag.Flag) {
 				f.Changed = false
 			})
+		})
+	}
+}
+
+func TestRunSilencesUsageOnRunEError(t *testing.T) {
+	tests := []struct {
+		name            string
+		cmd             func() *cobra.Command
+		args            []string
+		mainPrintsError bool
+	}{
+		{
+			name: "run subcommand on its own",
+			cmd:  newRunCommand,
+			args: []string{"--", "-overlay=foo.json"},
+		},
+		{
+			name: "run subcommand through the root command",
+			cmd:  func() *cobra.Command { return rootCmd },
+			// --list=false because TestRunListWarnsIgnoredFlags leaves the shared
+			// runCmd with list=true, which would short-circuit RunE.
+			args:            []string{"run", "--list=false", "--", "-overlay=foo.json"},
+			mainPrintsError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+
+			// Un-mark flags set on the shared runCmd so later tests see a clean slate.
+			t.Cleanup(func() {
+				runCmd.Flags().Visit(func(f *pflag.Flag) {
+					f.Changed = false
+				})
+			})
+
+			cmd := tt.cmd()
+			cmd.SetArgs(tt.args)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&stderr)
+
+			err := cmd.Execute()
+			if err == nil {
+				t.Fatal("expected RunE to return an error, got none")
+			}
+
+			out := stdout.String() + stderr.String()
+
+			if strings.Contains(out, "Usage:") {
+				t.Errorf("usage printed for a RunE error, not a flag-parse error: %q", out)
+			}
+
+			// main prints the returned error itself, so cobra printing it too
+			// would show it twice.
+			if tt.mainPrintsError && strings.Contains(out, "Error:") {
+				t.Errorf("cobra printed the error that main prints: %q", out)
+			}
 		})
 	}
 }

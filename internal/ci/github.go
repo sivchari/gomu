@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,31 +177,68 @@ func (g *GitHubIntegration) deleteExistingMutationComments(ctx context.Context) 
 	return nil
 }
 
+// sortedFiles returns files ordered by path so callers get deterministic
+// output instead of Go's randomized map iteration order.
+func sortedFiles(files map[string]*report.FileReport) []*report.FileReport {
+	sorted := make([]*report.FileReport, 0, len(files))
+
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		sorted = append(sorted, files[path])
+	}
+
+	return sorted
+}
+
+// displayPath returns path relative to the working directory, or path itself
+// when it is already relative or lies outside the working directory.
+func displayPath(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+
+	rel, err := filepath.Rel(wd, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+
+	return rel
+}
+
 // formatPRComment formats the mutation testing results for PR comment.
 func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResult *QualityGateResult) string {
 	var buf strings.Builder
 
 	buf.WriteString("## 🧬 Mutation Testing Results\n\n")
 
-	// Calculate actual totals excluding ignored files (cmd/ directory)
+	files := sortedFiles(summary.Files)
+
 	actualTotalMutants := 0
 	actualKilledMutants := 0
+	actualNotViable := 0
+	actualErrors := 0
+	actualTimedOut := 0
 
 	// If Files is not empty, calculate from file reports
 	if len(summary.Files) > 0 {
-		for _, fileReport := range summary.Files {
-			// Skip files in cmd/ directory (these should be ignored per .gomuignore)
-			if strings.Contains(fileReport.FilePath, "/cmd/") || strings.HasPrefix(fileReport.FilePath, "cmd/") {
-				continue
-			}
-
+		for _, fileReport := range files {
 			actualTotalMutants += fileReport.TotalMutants
 			actualKilledMutants += fileReport.KilledMutants
+			actualNotViable += fileReport.NotViable
+			actualErrors += fileReport.Errors
+			actualTimedOut += fileReport.TimedOut
 		}
 	} else {
 		// Fallback to summary totals if Files is empty
 		actualTotalMutants = summary.TotalMutants
 		actualKilledMutants = summary.KilledMutants
+		actualNotViable = summary.Statistics.NotViable
+		actualErrors = summary.Statistics.Errors
+		actualTimedOut = summary.Statistics.TimedOut
 	}
 
 	// Handle nil quality result
@@ -211,16 +252,16 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 		// Use the quality result's pass/fail decision and reason
 		passed = qualityResult.Pass
 		reason = qualityResult.Reason
-
-		// Recalculate mutation score with filtered data if Files is available
-		if actualTotalMutants > 0 {
-			mutationScore = float64(actualKilledMutants) / float64(actualTotalMutants) * 100
-		} else {
-			mutationScore = qualityResult.MutationScore
-		}
+		// The gate's own score keeps the comment consistent with its verdict.
+		mutationScore = qualityResult.MutationScore
 	} else if actualTotalMutants > 0 {
-		// Calculate mutation score from filtered summary
-		mutationScore = float64(actualKilledMutants) / float64(actualTotalMutants) * 100
+		mutationScore = report.MutationScore(report.ScoreInput{
+			Killed:    actualKilledMutants,
+			TimedOut:  actualTimedOut,
+			Total:     actualTotalMutants,
+			NotViable: actualNotViable,
+			Errors:    actualErrors,
+		})
 		passed = mutationScore >= 80.0 // Default threshold
 		reason = noQualityGateMessage
 	}
@@ -233,20 +274,18 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 	}
 
 	// Summary
-	fmt.Fprintf(&buf, "**Overall Mutation Score:** %.1f%%\n", mutationScore)
+	fmt.Fprintf(&buf, "**Overall Mutation Score:** %.1f%% (%s)\n", mutationScore, report.ScoreFormula)
 	fmt.Fprintf(&buf, "**Total Mutants:** %d\n", actualTotalMutants)
+	fmt.Fprintf(&buf, "**Not viable:** %d\n", actualNotViable)
+	fmt.Fprintf(&buf, "**Errors:** %d\n", actualErrors)
 	fmt.Fprintf(&buf, "**Killed:** %d\n", actualKilledMutants)
+	fmt.Fprintf(&buf, "**Timed out:** %d\n", actualTimedOut)
 	buf.WriteString("\n")
 
 	// File details - only show files with mutations
 	hasFilesWithMutations := false
 
-	for _, fileReport := range summary.Files {
-		// Skip files in cmd/ directory
-		if strings.Contains(fileReport.FilePath, "/cmd/") || strings.HasPrefix(fileReport.FilePath, "cmd/") {
-			continue
-		}
-
+	for _, fileReport := range files {
 		if fileReport.TotalMutants > 0 {
 			hasFilesWithMutations = true
 
@@ -256,33 +295,24 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 
 	if hasFilesWithMutations {
 		buf.WriteString("### Files with Mutations\n\n")
-		buf.WriteString("| File | Score | Mutants | Killed |\n")
-		buf.WriteString("|------|-------|---------|--------|\n")
+		buf.WriteString("| File | Score | Mutants | Killed | Timed Out | Not Viable | Errors |\n")
+		buf.WriteString("|------|-------|---------|--------|-----------|------------|--------|\n")
 
 		// Sort and filter files
-		for _, fileReport := range summary.Files {
+		for _, fileReport := range files {
 			// Skip files with no mutations (likely ignored by .gomuignore)
 			if fileReport.TotalMutants == 0 {
 				continue
 			}
 
-			// Skip files in cmd/ directory (these should be ignored per .gomuignore)
-			// Check if the path contains "/cmd/" to handle both absolute and relative paths
-			if strings.Contains(fileReport.FilePath, "/cmd/") || strings.HasPrefix(fileReport.FilePath, "cmd/") {
-				continue
-			}
-
-			// Truncate long file paths for better readability
-			displayPath := fileReport.FilePath
-			if len(displayPath) > 50 {
-				displayPath = "..." + displayPath[len(displayPath)-47:]
-			}
-
-			fmt.Fprintf(&buf, "| %s | %.1f%% | %d | %d |\n",
-				displayPath,
+			fmt.Fprintf(&buf, "| %s | %.1f%% | %d | %d | %d | %d | %d |\n",
+				displayPath(fileReport.FilePath),
 				fileReport.MutationScore,
 				fileReport.TotalMutants,
 				fileReport.KilledMutants,
+				fileReport.TimedOut,
+				fileReport.NotViable,
+				fileReport.Errors,
 			)
 		}
 

@@ -23,11 +23,22 @@ type Mutant struct {
 	Line        int    `json:"line"`
 	Column      int    `json:"column"`
 	Type        string `json:"type"`
+	Mutator     string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
 	Original    string `json:"original"`
 	Mutated     string `json:"mutated"`
 	Description string `json:"description"`
 	Context     string `json:"context,omitempty"`  // Source code context around the mutation
 	Function    string `json:"function,omitempty"` // Function name containing the mutation
+}
+
+// DisplayName returns the label shown to users for this mutant: the mutator
+// name, falling back to Type for mutants deserialized from older reports.
+func (m Mutant) DisplayName() string {
+	if m.Mutator != "" {
+		return m.Mutator
+	}
+
+	return m.Type
 }
 
 // Result represents the result of testing a mutant.
@@ -100,6 +111,12 @@ func New() (*Engine, error) {
 	return engine, nil
 }
 
+// SetBuildContext makes type analysis follow the active Go build
+// configuration. A nil context imposes no restriction.
+func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
+	e.analyzer.SetBuildContext(bc)
+}
+
 // GenerateMutants generates all possible mutants for a given file.
 func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 	fileInfo, err := e.analyzer.ParseFile(filePath)
@@ -107,11 +124,9 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 		return nil, fmt.Errorf("failed to parse file: %w", err)
 	}
 
-	// Create type checker if type info is available
-	var typeChecker *TypeChecker
-	if fileInfo.TypeInfo != nil {
-		typeChecker = NewTypeChecker(fileInfo.TypeInfo)
-	}
+	// NewTypeChecker tolerates a nil TypeInfo: some mutation types (e.g. errorNilifyType)
+	// still validate via a name-based fallback even without type information.
+	typeChecker := NewTypeChecker(fileInfo.TypeInfo)
 
 	var allMutants []Mutant
 
@@ -134,8 +149,11 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 				// Filter mutants based on type information
 				for i := range mutants {
 					mutants[i].FilePath = filePath
-					// Only add mutant if it passes type check
-					if typeChecker == nil || typeChecker.IsValidMutation(node, mutants[i]) {
+					mutants[i].Mutator = mutator.Name()
+
+					// The ID is assigned after filtering so rejected mutants
+					// never leave gaps or duplicates.
+					if typeChecker.IsValidMutation(node, mutants[i]) {
 						mutants[i].ID = fmt.Sprintf("%s_%d", filePath, len(allMutants))
 						allMutants = append(allMutants, mutants[i])
 					}

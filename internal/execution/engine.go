@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -27,7 +28,8 @@ var errChildMemoryLimit = errors.New("child process exceeded memory limit")
 
 // Engine handles test execution using overlay-based mutation.
 type Engine struct {
-	overlay *OverlayMutator
+	overlay  *OverlayMutator
+	testArgs []string
 }
 
 // New creates a new execution engine.
@@ -40,6 +42,13 @@ func New() (*Engine, error) {
 	return &Engine{
 		overlay: overlay,
 	}, nil
+}
+
+// SetTestArgs sets the flags forwarded to "go test" (and, for the flags that
+// go build also understands, the compile check that precedes it). Call it
+// before RunMutations or RunMutationsWithOptions.
+func (e *Engine) SetTestArgs(args []string) {
+	e.testArgs = args
 }
 
 // Close cleans up the execution engine.
@@ -94,11 +103,7 @@ func (e *Engine) RunMutationsWithContext(
 
 	var wg sync.WaitGroup
 	for range workers {
-		wg.Add(1)
-
-		go func() {
-			defer wg.Done()
-
+		wg.Go(func() {
 			for job := range jobs {
 				result := e.runSingleMutationWithContext(ctx, job.mutant, timeout)
 
@@ -108,7 +113,7 @@ func (e *Engine) RunMutationsWithContext(
 					return
 				}
 			}
-		}()
+		})
 	}
 
 	go func() {
@@ -203,16 +208,35 @@ func (e *Engine) runSingleMutationWithContext(
 
 // checkCompilationWithOverlay verifies that the mutated code compiles using overlay.
 func (e *Engine) checkCompilationWithOverlay(ctx context.Context, mutCtx *MutationContext) error {
-	// Get the directory containing the original file for compilation
 	compileDir := filepath.Dir(mutCtx.OriginalPath)
 
-	// Build the entire package with overlay to properly resolve dependencies
-	output, err := runBoundedCommand(ctx, compileDir, "go", "build", "-overlay="+mutCtx.OverlayPath, ".")
+	// -o discards the binary so a package main does not write into the user's working tree.
+	args := append([]string{"build", "-o", os.DevNull, "-overlay=" + mutCtx.OverlayPath}, buildflags.Build(e.testArgs)...)
+	args = append(args, ".")
+
+	output, err := runBoundedCommand(ctx, compileDir, "go", args...)
 	if err != nil {
 		return fmt.Errorf("compilation error: %s: %w", output, err)
 	}
 
 	return nil
+}
+
+// isTestBinaryFailure reports whether go test output shows that the test
+// binary failed to build or set up, so no test was executed.
+func isTestBinaryFailure(output string) bool {
+	return strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]")
+}
+
+// goTestArgs builds the "go test" argv for one mutant run.
+//
+// -vet=off keeps go test's vet pass from rejecting a mutant (for example an
+// emptied printf format string) before any test runs, which would be
+// misreported as killed. Unmutated code is vetted by the project's own CI.
+func goTestArgs(overlayPath string, extra []string) []string {
+	args := append([]string{"test", "-overlay=" + overlayPath, "-vet=off"}, extra...)
+
+	return append(args, ".")
 }
 
 // runTestWithOverlay runs tests using the overlay configuration.
@@ -229,7 +253,7 @@ func (e *Engine) runTestWithOverlay(
 	// Get the directory containing the original file for running tests
 	testDir := filepath.Dir(mutCtx.OriginalPath)
 
-	output, err := runBoundedCommand(ctx, testDir, "go", "test", "-overlay="+mutCtx.OverlayPath, ".")
+	output, err := runBoundedCommand(ctx, testDir, "go", goTestArgs(mutCtx.OverlayPath, e.testArgs)...)
 
 	// Analyze test results
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, errChildMemoryLimit) {
@@ -241,17 +265,21 @@ func (e *Engine) runTestWithOverlay(
 
 	result.Output = output
 
-	if err != nil {
-		// Tests failed - check if it's because the mutant was killed
-		if !errors.Is(err, context.Canceled) {
-			result.Status = mutation.StatusKilled
-		} else {
-			result.Status = mutation.StatusError
-			result.Error = err.Error()
-		}
-	} else {
-		// Tests passed - mutant survived
+	var exitErr *exec.ExitError
+
+	exitedNonZero := errors.As(err, &exitErr) && exitErr.ExitCode() != 0
+
+	switch {
+	case err == nil:
 		result.Status = mutation.StatusSurvived
+	case !exitedNonZero:
+		result.Error = err.Error()
+	case isTestBinaryFailure(result.Output):
+		// A test package that never built or set up ran no test, so it
+		// cannot have killed the mutant.
+		result.Error = err.Error()
+	default:
+		result.Status = mutation.StatusKilled
 	}
 
 	return result

@@ -95,10 +95,12 @@ gomu run --threshold 85.0 --workers 8
 | `--threshold` | `80.0` | Minimum mutation score threshold (0-100) |
 | `--workers` | `4` | Number of parallel workers |
 | `--timeout` | `30` | Test timeout in seconds |
-| `--incremental` | `true` | Enable incremental analysis |
+| `--incremental` | `true` | Only test changed files; `false` runs all files and ignores history |
 | `--base-branch` | `main` | Base branch for incremental analysis |
+| `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
 | `--output` | `console` | Output format (console, json, html, text) |
 | `--fail-on-gate` | `true` | Fail build when quality gate is not met |
+| `--include-generated` | `false` | Include files marked with the standard Go generated-code comment (`// Code generated ... DO NOT EDIT.`) as mutation targets |
 | `-v, --verbose` | `false` | Verbose output |
 
 ### Examples
@@ -119,9 +121,39 @@ gomu run --workers 8 --timeout 60
 # Run on specific package with verbose output
 gomu run ./internal/mypackage -v
 
-# Disable incremental analysis
+# Disable incremental analysis (run all files, ignoring history)
 gomu run --incremental=false
 ```
+
+### Forwarding flags to go test
+
+Flags placed after `--` are forwarded to `go test` verbatim, and the subset of them that
+`go build` also understands (such as `-tags` or `-race`) are forwarded to the compile check
+that precedes it, so the build stays consistent across the whole run:
+
+```bash
+# Run only tests not guarded by testing.Short()
+gomu run ./pkg -- -short
+
+# Run only tests matching a pattern
+gomu run ./pkg -- -run '^TestUnit'
+
+# Build and test with a tag
+gomu run ./pkg -- -tags=integration
+```
+
+Mutant discovery follows the same build configuration: files that `-tags`, `-race`, `GOOS`,
+`GOARCH` or a `_windows.go`-style filename exclude from the build are not mutated and do not
+count toward the score. Flags that only select tests, such as `-run`, do not change which
+production files are mutated.
+
+The following flags conflict with gomu's mutation overlay execution and are rejected before
+any mutation runs: `-overlay` (gomu manages the overlay), `-c` and `-o` (would compile instead
+of running tests), and `-args` (would break gomu's positional package argument). `-exec` is
+allowed.
+
+gomu's own `--timeout` (a per-mutant execution timeout) still applies on top of any `-timeout`
+forwarded after `--`.
 
 ## .gomuignore
 
@@ -199,6 +231,13 @@ testdata/
 ### Statement Removal Mutations
 - Remove increment/decrement (`i++`, `i--`), `defer`, `go`, and channel send (`ch <- v`) statements
 
+### Switch Mutations
+- Remove all statements from a non-empty `case`/`default` clause body (e.g. `switch err { case nil: default: return err }` becomes `switch err { case nil: default: }`)
+- Covers tagged and tagless expression switches; empty clauses produce no mutant
+- Clause deletion and forced case selection are out of scope
+- Type-switch clauses are mutated the same way, but a clause that was the only user of the switch variable becomes a compile error and is reported `NOT_VIABLE`
+- The switch tag expression is never re-evaluated
+
 ## CI/CD Integration
 
 ### GitHub Actions
@@ -216,8 +255,9 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
+
+    - name: Fetch base commit
+      run: git fetch --depth=1 origin ${{ github.event.pull_request.base.sha }}
 
     - name: Set up Go
       uses: actions/setup-go@v5
@@ -228,7 +268,7 @@ jobs:
       run: go install github.com/sivchari/gomu/cmd/gomu@latest
 
     - name: Run mutation testing
-      run: gomu run --ci-mode --threshold 80.0
+      run: gomu run --ci-mode --threshold 80.0 --base-sha ${{ github.event.pull_request.base.sha }}
 
     - name: Upload mutation report
       uses: actions/upload-artifact@v4
@@ -244,6 +284,7 @@ jobs:
 
 Quality gates automatically fail the build when mutation score falls below threshold:
 
+- Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded
 - Configurable minimum mutation score via `--threshold`
 - Fail or continue build via `--fail-on-gate`
 - Detailed failure reporting in CI output
@@ -273,7 +314,7 @@ Summary: 2 files need testing, 3 files skipped
 Performance improvement: 60.0% files skipped
 
 Running mutation testing on 2 files...
-Quality Gate: PASSED (Score: 84.4%)
+Quality Gate: PASSED (Score: 84.4%, (killed + timed out) / (total - not viable - errors))
 
 Mutation testing completed successfully
 ```

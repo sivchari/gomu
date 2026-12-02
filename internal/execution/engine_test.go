@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,49 +12,21 @@ import (
 )
 
 func TestNew(t *testing.T) {
-	tests := []struct {
-		name    string
-		wantErr bool
-	}{
-		{
-			name:    "valid config creates engine",
-			wantErr: false,
-		},
+	engine, err := New()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			engine, err := New()
+	if engine == nil {
+		t.Fatal("engine should not be nil")
+	}
 
-			if tt.wantErr {
-				if err == nil {
-					t.Error("expected error but got none")
-				}
+	if engine.overlay == nil {
+		t.Error("overlay should not be nil")
+	}
 
-				return
-			}
-
-			if err != nil {
-				t.Errorf("unexpected error: %v", err)
-
-				return
-			}
-
-			if engine == nil {
-				t.Error("engine should not be nil")
-
-				return
-			}
-
-			if engine.overlay == nil {
-				t.Error("overlay should not be nil")
-			}
-
-			err = engine.Close()
-			if err != nil {
-				t.Errorf("failed to close engine: %v", err)
-			}
-		})
+	if err := engine.Close(); err != nil {
+		t.Errorf("failed to close engine: %v", err)
 	}
 }
 
@@ -146,6 +119,12 @@ func TestRunMutations(t *testing.T) {
 }
 
 func TestRunMutationsWithOptions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	t.Parallel()
+
 	tempDir := createTempTestProject(t)
 
 	tests := []struct {
@@ -307,6 +286,12 @@ func TestRunMutationsWithOptions(t *testing.T) {
 }
 
 func TestRunSingleMutation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	t.Parallel()
+
 	tempDir := createTempTestProject(t)
 
 	tests := []struct {
@@ -397,6 +382,12 @@ func TestRunSingleMutation(t *testing.T) {
 }
 
 func TestCheckCompilationWithOverlay(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	t.Parallel()
+
 	tempDir := createTempTestProject(t)
 
 	t.Run("valid overlay compiles successfully", func(t *testing.T) {
@@ -429,40 +420,72 @@ func TestCheckCompilationWithOverlay(t *testing.T) {
 	})
 }
 
-func TestIndexedResult(t *testing.T) {
-	tests := []struct {
-		name   string
-		index  int
-		status mutation.Status
-	}{
-		{"zero index with killed status", 0, mutation.StatusKilled},
-		{"positive index with survived status", 5, mutation.StatusSurvived},
-		{"negative index with error status", -1, mutation.StatusError},
+func TestCheckCompilationWithOverlay_DoesNotWriteBinary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := mutation.Result{
-				Status: tt.status,
-			}
+	t.Parallel()
 
-			indexed := indexedResult{
-				index:  tt.index,
-				result: result,
-			}
+	dir := newTestModule(t, map[string]string{"main.go": validGoFileFixture})
 
-			if indexed.index != tt.index {
-				t.Errorf("expected index %d, got %d", tt.index, indexed.index)
-			}
+	before := listDir(t, dir)
 
-			if indexed.result.Status != tt.status {
-				t.Errorf("expected status %v, got %v", tt.status, indexed.result.Status)
-			}
-		})
+	engine, err := New()
+	if err != nil {
+		t.Fatalf("failed to create engine: %v", err)
+	}
+	defer engine.Close()
+
+	mutant := mutation.Mutant{
+		ID:       "no-binary",
+		Type:     "arithmetic_binary",
+		FilePath: filepath.Join(dir, "main.go"),
+		Line:     4,
+		Column:   9,
+		Original: "+",
+		Mutated:  "-",
+	}
+
+	mutCtx, err := engine.overlay.PrepareMutation(mutant)
+	if err != nil {
+		t.Fatalf("failed to prepare mutation: %v", err)
+	}
+	defer engine.overlay.CleanupMutation(mutCtx)
+
+	if err := engine.checkCompilationWithOverlay(context.Background(), mutCtx); err != nil {
+		t.Fatalf("unexpected compilation error: %v", err)
+	}
+
+	after := listDir(t, dir)
+	if !slices.Equal(before, after) {
+		t.Errorf("compile check modified the package directory\nbefore: %v\nafter:  %v", before, after)
 	}
 }
 
+func listDir(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", dir, err)
+	}
+
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names
+}
+
 func TestOverlayParallelExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	t.Parallel()
+
 	tempDir := createTempTestProject(t)
 
 	engine, err := New()
@@ -546,18 +569,79 @@ func TestEngineCreationEdgeCases(t *testing.T) {
 	}
 }
 
-// Helper function to create a temporary test project.
-func createTempTestProject(t *testing.T) string {
-	tempDir := t.TempDir()
-
-	goMod := "module test\n\ngo 1.21\n"
-
-	err := os.WriteFile(filepath.Join(tempDir, "go.mod"), []byte(goMod), 0644)
-	if err != nil {
-		t.Fatalf("failed to create go.mod: %v", err)
+func TestSetTestArgsForwardedToTestAndBuild(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
 	}
 
-	validGoFile := `package main
+	t.Parallel()
+
+	tempDir := createShortGuardedTestProject(t)
+
+	engine, err := New()
+	if err != nil {
+		t.Fatalf("failed to create engine: %v", err)
+	}
+	defer engine.Close()
+
+	engine.SetTestArgs([]string{"-short"})
+
+	mutant := mutation.Mutant{
+		ID:       "test-short",
+		Type:     "arithmetic_binary",
+		FilePath: filepath.Join(tempDir, "valid.go"),
+		Line:     4,
+		Column:   9,
+		Original: "+",
+		Mutated:  "-",
+	}
+
+	result := engine.runSingleMutation(mutant, 30)
+
+	// Without -short, TestSlowIntegration always fails, forcing StatusKilled
+	// regardless of the arithmetic mutation. Forwarding -short must skip it so
+	// the mutation's actual effect (killed by TestAdd) is what is observed.
+	if result.Status != mutation.StatusKilled {
+		t.Errorf("expected status %v, got %v\nOutput: %s", mutation.StatusKilled, result.Status, result.Output)
+	}
+
+	if strings.Contains(result.Output, "TestSlowIntegration") {
+		t.Errorf("expected -short to skip TestSlowIntegration, output: %s", result.Output)
+	}
+}
+
+func TestNoTestArgsProducesUnchangedArgv(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	t.Parallel()
+
+	tempDir := createTempTestProject(t)
+
+	engine, err := New()
+	if err != nil {
+		t.Fatalf("failed to create engine: %v", err)
+	}
+	defer engine.Close()
+
+	mutant := mutation.Mutant{
+		ID:       "test-no-args",
+		Type:     "arithmetic_binary",
+		FilePath: filepath.Join(tempDir, "valid.go"),
+		Line:     4,
+		Column:   9,
+		Original: "+",
+		Mutated:  "-",
+	}
+
+	result := engine.runSingleMutation(mutant, 30)
+	if result.Status != mutation.StatusKilled {
+		t.Errorf("expected status %v, got %v\nOutput: %s", mutation.StatusKilled, result.Status, result.Output)
+	}
+}
+
+const validGoFileFixture = `package main
 
 func Add(a, b int) int {
 	return a + b
@@ -569,12 +653,7 @@ func main() {
 }
 `
 
-	err = os.WriteFile(filepath.Join(tempDir, "valid.go"), []byte(validGoFile), 0644)
-	if err != nil {
-		t.Fatalf("failed to create valid.go: %v", err)
-	}
-
-	testFile := `package main
+const validTestFileFixture = `package main
 
 import "testing"
 
@@ -586,10 +665,34 @@ func TestAdd(t *testing.T) {
 }
 `
 
-	err = os.WriteFile(filepath.Join(tempDir, "valid_test.go"), []byte(testFile), 0644)
-	if err != nil {
-		t.Fatalf("failed to create valid_test.go: %v", err)
+const slowTestFileFixture = `package main
+
+import "testing"
+
+func TestSlowIntegration(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test")
 	}
 
-	return tempDir
+	t.Fatal("slow integration test always fails without -short")
+}
+`
+
+// createTempTestProject creates a temporary test project.
+func createTempTestProject(t *testing.T) string {
+	return newTestModule(t, map[string]string{
+		"valid.go":      validGoFileFixture,
+		"valid_test.go": validTestFileFixture,
+	})
+}
+
+// createShortGuardedTestProject creates a temporary test project identical to
+// createTempTestProject, plus a TestSlowIntegration test that fails unless
+// testing.Short() is true, mirroring the "-short" acceptance scenario.
+func createShortGuardedTestProject(t *testing.T) string {
+	return newTestModule(t, map[string]string{
+		"valid.go":      validGoFileFixture,
+		"valid_test.go": validTestFileFixture,
+		"slow_test.go":  slowTestFileFixture,
+	})
 }

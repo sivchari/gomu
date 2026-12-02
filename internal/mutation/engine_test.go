@@ -1,121 +1,36 @@
 package mutation
 
 import (
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"go/types"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/sivchari/gomu/internal/analysis"
 )
 
-// logTypeFromUsesMap logs type info from Uses map for a binary expression's left operand.
-func logTypeFromUsesMap(t *testing.T, fileInfo *analysis.FileInfo, be *ast.BinaryExpr, pos token.Position) {
-	t.Helper()
-
-	if ident, ok := be.X.(*ast.Ident); ok {
-		logTypeFromIdent(t, fileInfo, be, pos, ident)
-
-		return
-	}
-
-	if sel, ok := be.X.(*ast.SelectorExpr); ok {
-		logTypeFromSelector(t, fileInfo, be, pos, sel)
-
-		return
-	}
-
-	t.Logf("Line %d: %T NO type info", pos.Line, be.X)
-}
-
-// logTypeFromIdent logs type info for an identifier from Uses map.
-func logTypeFromIdent(t *testing.T, fileInfo *analysis.FileInfo, be *ast.BinaryExpr, pos token.Position, ident *ast.Ident) {
-	t.Helper()
-
-	obj := fileInfo.TypeInfo.Uses[ident]
-	if obj == nil {
-		t.Logf("Line %d: %T NO type info in Types or Uses", pos.Line, be.X)
-
-		return
-	}
-
-	underlying := obj.Type().Underlying()
-	_, isInterface := underlying.(*types.Interface)
-	t.Logf("Line %d: %T left type (Uses): %v (interface=%v)", pos.Line, be.X, obj.Type(), isInterface)
-}
-
-// logTypeFromSelector logs type info for a selector expression from Uses map.
-func logTypeFromSelector(t *testing.T, fileInfo *analysis.FileInfo, be *ast.BinaryExpr, pos token.Position, sel *ast.SelectorExpr) {
-	t.Helper()
-
-	obj := fileInfo.TypeInfo.Uses[sel.Sel]
-	if obj == nil {
-		t.Logf("Line %d: %T NO type info in Types or Uses", pos.Line, be.X)
-
-		return
-	}
-
-	underlying := obj.Type().Underlying()
-	_, isInterface := underlying.(*types.Interface)
-	t.Logf("Line %d: %T left type (Uses.Sel): %v (interface=%v)", pos.Line, be.X, obj.Type(), isInterface)
-}
-
+// TestNew verifies the engine registers exactly the mutators the registry
+// exposes, without a hardcoded count or name list (which used to omit
+// "bitwise").
 func TestNew(t *testing.T) {
 	engine, err := New()
 	if err != nil {
 		t.Fatalf("Failed to create mutation engine: %v", err)
 	}
 
-	if engine == nil {
-		t.Fatal("Expected engine to be non-nil")
+	want := SupportedMutators()
+	if len(engine.GetMutators()) != len(want) {
+		t.Errorf("Expected %d mutators, got %d", len(want), len(engine.GetMutators()))
 	}
 
-	if len(engine.mutators) != 17 {
-		t.Errorf("Expected 17 mutators, got %d", len(engine.mutators))
+	registered := make(map[string]bool, len(want))
+	for _, m := range want {
+		registered[m.Name()] = true
 	}
 
-	// Check mutator types
-	mutatorNames := make(map[string]bool)
-
-	for _, mutator := range engine.mutators {
-		mutatorNames[mutator.Name()] = true
-	}
-
-	expectedMutators := []string{"arithmetic", "assignment_removal", "boundary_value", "branch", "break_continue", "conditional", "empty_block", "error_handling", "expression_removal", "invert_negatives", "logical", "loop_condition", "remove_self_assignments", "return", "statement_removal", "string_literal"}
-
-	for _, expected := range expectedMutators {
-		if !mutatorNames[expected] {
-			t.Errorf("Expected mutator %s not found", expected)
+	for _, m := range engine.GetMutators() {
+		if !registered[m.Name()] {
+			t.Errorf("engine mutator %q not found in SupportedMutators()", m.Name())
 		}
-	}
-}
-
-func TestNew_CustomMutators(t *testing.T) {
-	// All mutation types are now enabled by default
-	engine, err := New()
-	if err != nil {
-		t.Fatalf("Failed to create mutation engine: %v", err)
-	}
-
-	if len(engine.mutators) != 17 {
-		t.Errorf("Expected 17 mutators (all types enabled by default), got %d", len(engine.mutators))
-	}
-}
-
-func TestNew_InvalidMutator(t *testing.T) {
-	// All mutation types are now enabled by default
-	engine, err := New()
-	if err != nil {
-		t.Fatalf("Failed to create mutation engine: %v", err)
-	}
-
-	// Should ignore invalid mutator
-	if len(engine.mutators) != 17 {
-		t.Errorf("Expected 17 mutators (all types enabled by default), got %d", len(engine.mutators))
 	}
 }
 
@@ -323,143 +238,6 @@ func NoMutations() {
 	}
 }
 
-func TestGenerateMutants_InterfaceNilFiltering(t *testing.T) {
-	// Test that interface != nil comparisons don't generate <, <=, >, >= mutations
-	tmpDir := t.TempDir()
-	testFile := filepath.Join(tmpDir, "test.go")
-
-	testCode := `package test
-
-var errGlobal error
-
-func Check() bool {
-	return errGlobal != nil
-}
-`
-
-	err := os.WriteFile(testFile, []byte(testCode), 0600)
-	if err != nil {
-		t.Fatalf("Failed to write test file: %v", err)
-	}
-
-	engine, err := New()
-	if err != nil {
-		t.Fatalf("Failed to create mutation engine: %v", err)
-	}
-
-	mutants, err := engine.GenerateMutants(testFile)
-	if err != nil {
-		t.Fatalf("Failed to generate mutants: %v", err)
-	}
-
-	// Log all mutants for debugging
-	for _, m := range mutants {
-		t.Logf("Mutant: %s -> %s (type: %s)", m.Original, m.Mutated, m.Type)
-	}
-
-	// Check that no ordered comparisons were generated for interface type
-	for _, m := range mutants {
-		if m.Type == conditionalBinaryType {
-			if m.Mutated == "<" || m.Mutated == "<=" || m.Mutated == ">" || m.Mutated == ">=" {
-				t.Errorf("Should not generate ordered comparison mutation %s for interface type", m.Mutated)
-			}
-		}
-	}
-
-	// Should only have == mutation (from != original)
-	conditionalCount := 0
-
-	for _, m := range mutants {
-		if m.Type == conditionalBinaryType {
-			conditionalCount++
-		}
-	}
-
-	if conditionalCount != 1 {
-		t.Errorf("Expected 1 conditional mutation (== only), got %d", conditionalCount)
-	}
-}
-
-func TestGenerateMutants_RealEngineFile(t *testing.T) {
-	// Test on the real engine.go file to verify type filtering works
-	engine, err := New()
-	if err != nil {
-		t.Fatalf("Failed to create mutation engine: %v", err)
-	}
-
-	// Use the actual engine.go file
-	mutants, err := engine.GenerateMutants("engine.go")
-	if err != nil {
-		t.Fatalf("Failed to generate mutants: %v", err)
-	}
-
-	t.Logf("Total mutants: %d", len(mutants))
-
-	// Check for ordered comparisons on interface types (err != nil patterns)
-	// These should be filtered out
-	orderedOnInterface := 0
-
-	for _, m := range mutants {
-		if m.Type == "conditionalBinaryType" && m.Original == "!=" {
-			if m.Mutated == "<" || m.Mutated == "<=" || m.Mutated == ">" || m.Mutated == ">=" {
-				t.Logf("Found ordered comparison at line %d: %s -> %s", m.Line, m.Original, m.Mutated)
-
-				orderedOnInterface++
-			}
-		}
-	}
-
-	if orderedOnInterface > 0 {
-		t.Errorf("Found %d ordered comparison mutations that should have been filtered", orderedOnInterface)
-	}
-}
-
-func TestTypeInfoDebug(t *testing.T) {
-	// Debug test to investigate type info contents
-	a, err := analysis.New()
-	if err != nil {
-		t.Fatalf("Failed to create analyzer: %v", err)
-	}
-
-	fileInfo, err := a.ParseFile("engine.go")
-	if err != nil {
-		t.Fatalf("Failed to parse file: %v", err)
-	}
-
-	if fileInfo.TypeInfo == nil {
-		t.Fatal("TypeInfo is nil - this is why type filtering fails")
-	}
-
-	t.Logf("TypeInfo.Types has %d entries", len(fileInfo.TypeInfo.Types))
-	t.Logf("TypeInfo.Uses has %d entries", len(fileInfo.TypeInfo.Uses))
-	t.Logf("TypeInfo.Defs has %d entries", len(fileInfo.TypeInfo.Defs))
-
-	// Find binary expressions and check their type info
-	ast.Inspect(fileInfo.FileAST, func(n ast.Node) bool {
-		be, ok := n.(*ast.BinaryExpr)
-		if !ok {
-			return true
-		}
-
-		// Check if left operand has type info
-		tv, hasType := fileInfo.TypeInfo.Types[be.X]
-		pos := a.GetFileSet().Position(be.Pos())
-
-		if hasType {
-			underlying := tv.Type.Underlying()
-			_, isInterface := underlying.(*types.Interface)
-			t.Logf("Line %d: %T left type (Types): %v (interface=%v)", pos.Line, be.X, tv.Type, isInterface)
-
-			return true
-		}
-
-		// Try Uses map for Ident
-		logTypeFromUsesMap(t, fileInfo, be, pos)
-
-		return true
-	})
-}
-
 func TestGetFileSet(t *testing.T) {
 	engine, err := New()
 	if err != nil {
@@ -515,419 +293,156 @@ func Add(a, b int) int {
 	}
 }
 
-func TestStatusConstants(t *testing.T) {
-	// Test that status constants have expected values
+// TestGenerateMutants_IDsUniqueAndSequential verifies IDs stay unique and gap-free
+// when the type checker rejects some mutants of a node.
+func TestGenerateMutants_IDsUniqueAndSequential(t *testing.T) {
 	tests := []struct {
-		status Status
-		want   string
+		name string
+		code string
 	}{
-		{StatusKilled, "KILLED"},
-		{StatusSurvived, "SURVIVED"},
-		{StatusTimedOut, "TIMED_OUT"},
-		{StatusError, "ERROR"},
-		{StatusNotViable, "NOT_VIABLE"},
-	}
+		{
+			name: "bool equality rejects ordered operators",
+			code: `package main
 
-	for _, tt := range tests {
-		if string(tt.status) != tt.want {
-			t.Errorf("Expected status %v to equal %s, got %s", tt.status, tt.want, string(tt.status))
-		}
-	}
+func Same(a, b bool) bool {
+	return a == b
 }
 
-func TestMutatorApplyIntegration(t *testing.T) {
-	// Integration test that exercises Apply methods of all mutators
-	// This ensures the Apply logic is tested during actual test execution
-	engine, err := New()
-	if err != nil {
-		t.Fatalf("Failed to create mutation engine: %v", err)
+func Differ(a, b bool) bool {
+	return a != b
+}
+
+func Add(a, b int) int {
+	return a + b
+}
+`,
+		},
+		{
+			name: "nil comparison rejects ordered operators",
+			code: `package main
+
+import "errors"
+
+func IsNil(err error) bool {
+	return err == nil
+}
+
+func Div(a, b int) (int, error) {
+	if b == 0 {
+		return 0, errors.New("div by zero")
 	}
 
-	tests := []struct {
-		name      string
-		code      string
-		mutations []struct {
-			mutantType  string
-			mutantValue string
-			expected    bool
-		}
-	}{
-		{
-			name: "arithmetic mutations",
-			code: `package test
-func TestArithmetic() int {
-	return 1 + 2
-}`,
-			mutations: []struct {
-				mutantType  string
-				mutantValue string
-				expected    bool
-			}{
-				{arithmeticBinaryType, "-", true},
-				{arithmeticBinaryType, "*", true},
-				{arithmeticBinaryType, "/", true},
-				{"invalid_type", "+", false},
-			},
-		},
-		{
-			name: "conditional mutations",
-			code: `package test
-func TestConditional(a, b int) bool {
-	return a == b
-}`,
-			mutations: []struct {
-				mutantType  string
-				mutantValue string
-				expected    bool
-			}{
-				{conditionalBinaryType, "!=", true},
-				{conditionalBinaryType, "<", true},
-				{conditionalBinaryType, ">", true},
-				{conditionalBinaryType, "<=", true},
-				{conditionalBinaryType, ">=", true},
-				{"invalid_type", "==", false},
-			},
-		},
-		{
-			name: "logical mutations",
-			code: `package test
-func TestLogical(a, b bool) bool {
-	return a && b
-}`,
-			mutations: []struct {
-				mutantType  string
-				mutantValue string
-				expected    bool
-			}{
-				{logicalBinaryType, "||", true},
-				{"invalid_type", "&&", false},
-			},
-		},
-		{
-			name: "bitwise mutations",
-			code: `package test
-func TestBitwise(a, b int) int {
-	return a & b
-}`,
-			mutations: []struct {
-				mutantType  string
-				mutantValue string
-				expected    bool
-			}{
-				{"bitwise_binary", "|", true},
-				{"bitwise_binary", "^", true},
-				{"bitwise_binary", "&^", true},
-				{"invalid_type", "&", false},
-			},
+	return a / b, nil
+}
+
+func IsEmpty(s []int) bool {
+	return s != nil
+}
+`,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			// Create temporary file
-			tmpDir := t.TempDir()
-			testFile := filepath.Join(tmpDir, "test.go")
-
-			err := os.WriteFile(testFile, []byte(tt.code), 0600)
-			if err != nil {
+			testFile := filepath.Join(t.TempDir(), "test.go")
+			if err := os.WriteFile(testFile, []byte(tt.code), 0600); err != nil {
 				t.Fatalf("Failed to write test file: %v", err)
 			}
 
-			// Generate mutants from the code
+			engine, err := New()
+			if err != nil {
+				t.Fatalf("Failed to create mutation engine: %v", err)
+			}
+
 			mutants, err := engine.GenerateMutants(testFile)
 			if err != nil {
 				t.Fatalf("Failed to generate mutants: %v", err)
 			}
 
 			if len(mutants) == 0 {
-				t.Error("Expected to generate mutants, got 0")
-
-				return
+				t.Fatal("Expected mutants to be generated")
 			}
 
-			// Test each mutation by applying it and verifying the Apply method behavior
-			for _, mutationTest := range tt.mutations {
-				// Find a mutant that matches our test case
-				var targetMutant *Mutant
+			seen := make(map[string]bool, len(mutants))
 
-				for i := range mutants {
-					if mutants[i].Type == mutationTest.mutantType {
-						targetMutant = &mutants[i]
-
-						break
-					}
+			for i, mutant := range mutants {
+				if seen[mutant.ID] {
+					t.Errorf("Duplicate mutant ID: %s", mutant.ID)
 				}
 
-				if mutationTest.expected && targetMutant == nil {
-					t.Errorf("Expected to find mutant of type %s but none found", mutationTest.mutantType)
+				seen[mutant.ID] = true
 
-					continue
-				}
-
-				// Exercise each mutator's Apply method directly
-				for _, mutator := range engine.mutators {
-					if targetMutant == nil {
-						continue
-					}
-
-					// Parse the file to get AST nodes for testing
-					fset := engine.GetFileSet()
-
-					parsedFile, err := parser.ParseFile(fset, testFile, nil, 0)
-					if err != nil {
-						t.Fatalf("Failed to parse file: %v", err)
-					}
-
-					// Find a node that can be mutated by this mutator and get its original operator
-					var (
-						targetNode ast.Node
-						originalOp string
-					)
-
-					findMutableNode(parsedFile, func(node ast.Node) bool {
-						if mutator.CanMutate(node) {
-							targetNode = node
-							// Get the original operator
-							if expr, ok := node.(*ast.BinaryExpr); ok {
-								originalOp = expr.Op.String()
-							} else if stmt, ok := node.(*ast.AssignStmt); ok {
-								originalOp = stmt.Tok.String()
-							} else if stmt, ok := node.(*ast.IncDecStmt); ok {
-								originalOp = stmt.Tok.String()
-							}
-
-							return false // stop searching
-						}
-
-						return true
-					})
-
-					if targetNode == nil {
-						continue
-					}
-
-					// Create a mock mutant for testing Apply behavior
-					testMutant := Mutant{
-						Type:     mutationTest.mutantType,
-						Original: originalOp,
-						Mutated:  mutationTest.mutantValue,
-					}
-
-					// Test the Apply method
-					result := mutator.Apply(targetNode, testMutant)
-					if result != mutationTest.expected && mutator.Name() == getExpectedMutatorName(mutationTest.mutantType) {
-						t.Errorf("Apply method for %s mutator returned %v, expected %v",
-							mutator.Name(), result, mutationTest.expected)
-					}
+				if want := fmt.Sprintf("%s_%d", testFile, i); mutant.ID != want {
+					t.Errorf("mutants[%d].ID = %s, want %s", i, mutant.ID, want)
 				}
 			}
 		})
 	}
 }
 
-// Helper function to determine which mutator should handle which type.
-func getExpectedMutatorName(mutantType string) string {
-	switch {
-	case strings.HasPrefix(mutantType, "arithmetic_"):
-		return "arithmetic"
-	case strings.HasPrefix(mutantType, "branch_"):
-		return "branch"
-	case strings.HasPrefix(mutantType, "conditional_"):
-		return "conditional"
-	case strings.HasPrefix(mutantType, "error_"):
-		return "error_handling"
-	case strings.HasPrefix(mutantType, "logical_"):
-		return "logical"
-	case strings.HasPrefix(mutantType, "bitwise_"):
-		return "bitwise"
-	case strings.HasPrefix(mutantType, "return_"):
-		return "return"
-	default:
-		return ""
+// TestGenerateMutants_StampsMutatorName verifies every mutant carries the Name()
+// of the mutator that produced it, and that each registered mutator is
+// represented across the testdata corpus.
+func TestGenerateMutants_StampsMutatorName(t *testing.T) {
+	inputs, err := readTestdataInputs()
+	if err != nil {
+		t.Fatalf("failed to read testdata: %v", err)
 	}
-}
 
-// Helper function to traverse AST and find mutable nodes.
-func findMutableNode(node ast.Node, fn func(ast.Node) bool) {
-	ast.Inspect(node, fn)
-}
-
-func TestMutatorStringToTokenIntegration(t *testing.T) {
-	// Integration test that exercises stringToToken methods through actual mutation application
 	engine, err := New()
 	if err != nil {
 		t.Fatalf("Failed to create mutation engine: %v", err)
 	}
 
-	testCases := []struct {
-		mutatorName string
-		testCode    string
-		tokenTests  []struct {
-			input    string
-			expected bool // whether stringToToken should return a non-ILLEGAL token
-		}
-	}{
-		{
-			mutatorName: "arithmetic",
-			testCode: `package test
-func Test() int { return 1 + 2 }`,
-			tokenTests: []struct {
-				input    string
-				expected bool
-			}{
-				{"+", true},
-				{"-", true},
-				{"*", true},
-				{"/", true},
-				{"%", true},
-				{"++", true},
-				{"--", true},
-				{"+=", true},
-				{"-=", true},
-				{"*=", true},
-				{"/=", true},
-				{"invalid", false},
-			},
-		},
-		{
-			mutatorName: "conditional",
-			testCode: `package test
-func Test(a, b int) bool { return a == b }`,
-			tokenTests: []struct {
-				input    string
-				expected bool
-			}{
-				{"==", true},
-				{"!=", true},
-				{"<", true},
-				{"<=", true},
-				{">", true},
-				{">=", true},
-				{"invalid", false},
-			},
-		},
-		{
-			mutatorName: "logical",
-			testCode: `package test
-func Test(a, b bool) bool { return a && b }`,
-			tokenTests: []struct {
-				input    string
-				expected bool
-			}{
-				{"&&", true},
-				{"||", true},
-				{"invalid", false},
-			},
-		},
-		{
-			mutatorName: "bitwise",
-			testCode: `package test
-func Test(a, b int) int { return a & b }`,
-			tokenTests: []struct {
-				input    string
-				expected bool
-			}{
-				{"&", true},
-				{"|", true},
-				{"^", true},
-				{"&^", true},
-				{"<<", true},
-				{">>", true},
-				{"&=", true},
-				{"|=", true},
-				{"^=", true},
-				{"<<=", true},
-				{">>=", true},
-				{"invalid", false},
-			},
-		},
+	registered := make(map[string]bool)
+	for _, m := range getAllMutators() {
+		registered[m.Name()] = true
 	}
 
-	for _, tc := range testCases {
-		t.Run(tc.mutatorName+"_stringToToken", func(t *testing.T) {
-			// Create temporary file
-			tmpDir := t.TempDir()
-			testFile := filepath.Join(tmpDir, "test.go")
+	stamped := make(map[string]bool)
 
-			err := os.WriteFile(testFile, []byte(tc.testCode), 0600)
-			if err != nil {
-				t.Fatalf("Failed to write test file: %v", err)
+	for i, input := range inputs {
+		testFile := filepath.Join(t.TempDir(), fmt.Sprintf("input%d.go", i))
+		if err := os.WriteFile(testFile, input, 0600); err != nil {
+			t.Fatalf("Failed to write test file: %v", err)
+		}
+
+		mutants, err := engine.GenerateMutants(testFile)
+		if err != nil {
+			t.Fatalf("Failed to generate mutants for %s: %v", testFile, err)
+		}
+
+		for _, mutant := range mutants {
+			if !registered[mutant.Mutator] {
+				t.Errorf("mutant %s (type %s) has Mutator %q, not a registered mutator name", mutant.ID, mutant.Type, mutant.Mutator)
 			}
 
-			// Generate mutants to trigger stringToToken usage
-			_, err = engine.GenerateMutants(testFile)
-			if err != nil {
-				t.Fatalf("Failed to generate mutants: %v", err)
-			}
+			stamped[mutant.Mutator] = true
+		}
+	}
 
-			// Find the target mutator
-			var targetMutator Mutator
+	for name := range registered {
+		if !stamped[name] {
+			t.Errorf("no mutant stamped with registered mutator %q across testdata", name)
+		}
+	}
+}
 
-			for _, mutator := range engine.mutators {
-				if mutator.Name() == tc.mutatorName {
-					targetMutator = mutator
+func TestMutant_DisplayName(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutant Mutant
+		want   string
+	}{
+		{name: "mutator preferred", mutant: Mutant{Mutator: "arithmetic", Type: "arithmetic_binary"}, want: "arithmetic"},
+		{name: "falls back to type", mutant: Mutant{Type: "arithmetic_binary"}, want: "arithmetic_binary"},
+		{name: "both empty", mutant: Mutant{}, want: ""},
+	}
 
-					break
-				}
-			}
-
-			if targetMutator == nil {
-				t.Fatalf("Mutator %s not found", tc.mutatorName)
-			}
-
-			// Test stringToToken indirectly through Apply method
-			for _, tokenTest := range tc.tokenTests {
-				// Parse file to get nodes for testing
-				fset := engine.GetFileSet()
-
-				parsedFile, err := parser.ParseFile(fset, testFile, nil, 0)
-				if err != nil {
-					continue // Skip on parse error
-				}
-
-				// Find a node that can be mutated and get its original operator
-				var (
-					targetNode ast.Node
-					originalOp string
-				)
-
-				findMutableNode(parsedFile, func(node ast.Node) bool {
-					if targetMutator.CanMutate(node) {
-						targetNode = node
-						// Get the original operator
-						if expr, ok := node.(*ast.BinaryExpr); ok {
-							originalOp = expr.Op.String()
-						} else if stmt, ok := node.(*ast.AssignStmt); ok {
-							originalOp = stmt.Tok.String()
-						} else if stmt, ok := node.(*ast.IncDecStmt); ok {
-							originalOp = stmt.Tok.String()
-						}
-
-						return false
-					}
-
-					return true
-				})
-
-				if targetNode != nil {
-					testMutant := Mutant{
-						Type:     tc.mutatorName + "_binary",
-						Original: originalOp,
-						Mutated:  tokenTest.input,
-					}
-
-					// Apply mutation - this exercises stringToToken
-					result := targetMutator.Apply(targetNode, testMutant)
-
-					// The result should match our expectation:
-					// - Valid tokens should succeed (Apply returns true)
-					// - Invalid tokens should fail (Apply returns false)
-					// Note: Apply returns true even if mutating to the same operator
-					if result != tokenTest.expected {
-						t.Errorf("stringToToken integration test for %s with input %q (original=%q): Apply returned %v, expected %v",
-							tc.mutatorName, tokenTest.input, originalOp, result, tokenTest.expected)
-					}
-				}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.mutant.DisplayName(); got != tt.want {
+				t.Errorf("DisplayName() = %q, want %q", got, tt.want)
 			}
 		})
 	}

@@ -56,7 +56,12 @@ inputs:
     description: 'Base branch for incremental analysis'
     required: false
     default: 'main'
-  
+
+  base-sha:
+    description: 'Base commit SHA for incremental analysis. When set, only the base commit is fetched and no full history is needed (shallow clones work). Defaults to the pull request base SHA; takes precedence over base-branch.'
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+
   # Output Settings
   output:
     description: 'Output format (json, html, console)'
@@ -98,12 +103,16 @@ runs:
       with:
         go-version: ${{ inputs.go-version }}
     
-    - name: Setup git for merge base
+    - name: Fetch base for incremental analysis
       shell: bash
       run: |
         git config --global user.email "action@github.com"
         git config --global user.name "GitHub Action"
-        git fetch origin main:main || git fetch origin main || true
+        if [ -n "${{ inputs.base-sha }}" ]; then
+          git fetch --depth=1 origin "${{ inputs.base-sha }}"
+        else
+          git fetch origin main:main || git fetch origin main || true
+        fi
     
     - name: Cache Go modules
       uses: actions/cache@v3
@@ -167,6 +176,7 @@ runs:
           --threshold=${{ inputs.threshold }} \
           --incremental=${{ inputs.incremental }} \
           --base-branch=${{ inputs.base-branch }} \
+          --base-sha=${{ inputs.base-sha }} \
           --output=${{ inputs.output }} \
           --fail-on-gate=${{ inputs.fail-on-gate }}
         
@@ -174,8 +184,8 @@ runs:
         if [ -f "mutation-report.json" ]; then
           mutation_score=$(jq -r '.mutationScore // 0' mutation-report.json)
           total_mutants=$(jq -r '.totalMutants // 0' mutation-report.json)
-          killed_mutants=$(jq -r '.killed // 0' mutation-report.json)
-          survived_mutants=$(jq -r '.survived // 0' mutation-report.json)
+          killed_mutants=$(jq -r '.killedMutants // 0' mutation-report.json)
+          survived_mutants=$(jq -r '.survivedMutants // 0' mutation-report.json)
           
           echo "mutation-score=$mutation_score" >> $GITHUB_OUTPUT
           echo "total-mutants=$total_mutants" >> $GITHUB_OUTPUT
@@ -183,7 +193,7 @@ runs:
           echo "survived-mutants=$survived_mutants" >> $GITHUB_OUTPUT
           
           echo "✅ Mutation testing completed"
-          echo "📊 Mutation Score: $mutation_score%"
+          echo "📊 Mutation Score: $mutation_score% ((killed + timed out) / (total - not viable - errors))"
           echo "🧬 Total Mutants: $total_mutants"
           echo "⚰️  Killed: $killed_mutants"
           echo "🏃 Survived: $survived_mutants"

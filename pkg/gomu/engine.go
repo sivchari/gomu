@@ -8,10 +8,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/ci"
 	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/history"
@@ -40,11 +42,50 @@ type RunOptions struct {
 	Output      string
 	Incremental bool
 	BaseBranch  string
+	BaseSHA     string // Commit to diff against for incremental analysis; takes precedence over BaseBranch
 	Threshold   float64
 	FailOnGate  bool
 	Verbose     bool
 	CIMode      bool
-	DryRun      bool // Discover mutants per file without executing any mutation
+	DryRun      bool     // Discover mutants per file without executing any mutation
+	TestArgs    []string // Flags forwarded to go test (and, where applicable, go build)
+
+	// IncludeGenerated makes files carrying the standard Go generated-code
+	// marker eligible as mutation targets. They are excluded by default.
+	IncludeGenerated bool
+}
+
+// rejectedTestFlags maps a go test flag name (without leading dashes) that
+// TestArgs must not contain to the reason it conflicts with gomu's mutation
+// overlay execution.
+var rejectedTestFlags = map[string]string{
+	"overlay": "gomu manages the overlay for mutation testing",
+	"c":       "it would compile a test binary instead of running tests",
+	"o":       "it would compile a test binary instead of running tests",
+	"args":    "it would break gomu's positional package argument",
+}
+
+// ValidateTestArgs rejects TestArgs entries that conflict with gomu's
+// mutation overlay execution (-overlay, -c, -o, -args, in -flag/--flag/-flag=value
+// form). It is called by Engine.Run before any mutation runs, so both CLI and
+// library callers get the same actionable error.
+func ValidateTestArgs(testArgs []string) error {
+	for _, arg := range testArgs {
+		name := strings.TrimLeft(arg, "-")
+		if name == arg {
+			continue // not a flag
+		}
+
+		if idx := strings.Index(name, "="); idx >= 0 {
+			name = name[:idx]
+		}
+
+		if reason, rejected := rejectedTestFlags[name]; rejected {
+			return fmt.Errorf("test arg %q is not allowed: %s", arg, reason)
+		}
+	}
+
+	return nil
 }
 
 // MutatorInfo describes a single supported mutator for catalog/listing purposes.
@@ -70,7 +111,7 @@ func SupportedMutators() []MutatorInfo {
 // NewEngine creates a new mutation testing engine.
 func NewEngine(opts *RunOptions) (*Engine, error) {
 	// Create analyzer without ignore parser - it will be set later in Run
-	analyzer, err := analysis.New()
+	analyzer, err := analysis.New(analysis.WithIncludeGenerated(opts != nil && opts.IncludeGenerated))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create analyzer: %w", err)
 	}
@@ -83,6 +124,10 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 	executor, err := execution.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create executor: %w", err)
+	}
+
+	if opts != nil {
+		executor.SetTestArgs(opts.TestArgs)
 	}
 
 	historyFile := ".gomu_history.json"
@@ -220,6 +265,19 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 		e.incrementalAnalyzer.SetIgnoreParser(ignoreParser)
 	}
 
+	e.incrementalAnalyzer.SetIncludeGenerated(opts.IncludeGenerated)
+	e.incrementalAnalyzer.SetBaseSHA(opts.BaseSHA)
+
+	// The same build flags reach discovery, type analysis, the compile check
+	// and go test, so a file the build excludes is never mutated.
+	buildCtx, err := analysis.LoadBuildContext(absPath, buildflags.Discovery(opts.TestArgs), os.Environ())
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to load build configuration: %w", err)
+	}
+
+	e.incrementalAnalyzer.SetBuildContext(buildCtx)
+	e.mutator.SetBuildContext(buildCtx)
+
 	// Perform incremental analysis
 	analysisResults, err := e.incrementalAnalyzer.AnalyzeFiles()
 	if err != nil {
@@ -246,6 +304,11 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 // Run executes mutation testing on the specified path.
 func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	opts = e.setDefaultOptions(opts)
+
+	if err := ValidateTestArgs(opts.TestArgs); err != nil {
+		return err
+	}
+
 	start := time.Now()
 
 	e.logStartupInfo(path, opts)
@@ -274,7 +337,7 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		}
 
 		// Create new analyzer with ignore parser
-		analyzer, err := analysis.New(analysis.WithIgnoreParser(parser))
+		analyzer, err := analysis.New(analysis.WithIgnoreParser(parser), analysis.WithIncludeGenerated(opts.IncludeGenerated))
 		if err != nil {
 			return fmt.Errorf("failed to create analyzer with ignore parser: %w", err)
 		}
@@ -418,7 +481,7 @@ func (e *Engine) processFiles(
 			fileHash = ""
 		}
 
-		testHash := calculateTestHash(file, hasher)
+		testHash := hasher.HashRelatedTests(file)
 		e.history.UpdateFileWithHashes(file, mutants, results, fileHash, testHash)
 
 		processedFiles++
@@ -432,7 +495,12 @@ func (e *Engine) processFiles(
 func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 	if len(files) == 0 {
 		if opts.Incremental {
-			fmt.Fprintf(w, "Dry run: no files to analyze (no changes since %s; use --incremental=false to preview all files)\n", opts.BaseBranch)
+			base := opts.BaseBranch
+			if opts.BaseSHA != "" {
+				base = opts.BaseSHA
+			}
+
+			fmt.Fprintf(w, "Dry run: no files to analyze (no changes since %s; use --incremental=false to preview all files)\n", base)
 		} else {
 			fmt.Fprintln(w, "Dry run: no files to analyze")
 		}
@@ -485,7 +553,7 @@ func writeDryRunFile(w io.Writer, file string, mutants []mutation.Mutant) error 
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, m := range mutants {
-		fmt.Fprintf(tw, "  L%d:%d\t%s\t%s\n", m.Line, m.Column, m.Type, m.Description)
+		fmt.Fprintf(tw, "  L%d:%d\t%s\t%s\n", m.Line, m.Column, m.Mutator, m.Description)
 	}
 
 	if err := tw.Flush(); err != nil {
@@ -549,9 +617,9 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 	var qualityResult *ci.QualityGateResult
 	if e.qualityGate != nil {
 		qualityResult = e.qualityGate.Evaluate(ciSummary)
-		fmt.Printf("Quality Gate: %s (Score: %.1f%%)\n",
+		fmt.Printf("Quality Gate: %s (Score: %.1f%%, %s)\n",
 			map[bool]string{true: "PASSED", false: "FAILED"}[qualityResult.Pass],
-			qualityResult.MutationScore)
+			qualityResult.MutationScore, report.ScoreFormula)
 
 		if !qualityResult.Pass {
 			fmt.Printf("Reason: %s\n", qualityResult.Reason)
@@ -607,16 +675,29 @@ func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
 		}
 
 		for _, result := range results {
-			if result.Status == mutation.StatusKilled {
+			switch result.Status {
+			case mutation.StatusKilled:
 				fileReport.KilledMutants++
 				killedMutants++
+			case mutation.StatusTimedOut:
+				fileReport.TimedOut++
+			case mutation.StatusError:
+				fileReport.Errors++
+			case mutation.StatusNotViable:
+				fileReport.NotViable++
 			}
 
 			totalMutants++
 		}
 
 		if fileReport.TotalMutants > 0 {
-			fileReport.MutationScore = float64(fileReport.KilledMutants) / float64(fileReport.TotalMutants) * 100
+			fileReport.MutationScore = report.MutationScore(report.ScoreInput{
+				Killed:    fileReport.KilledMutants,
+				TimedOut:  fileReport.TimedOut,
+				Total:     fileReport.TotalMutants,
+				NotViable: fileReport.NotViable,
+				Errors:    fileReport.Errors,
+			})
 			// Only add files with mutations to the report
 			files[filePath] = fileReport
 		}
@@ -629,34 +710,6 @@ func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
 		Duration:      summary.Duration,
 		Statistics:    summary.Statistics,
 	}
-}
-
-// calculateTestHash calculates the combined hash of test files related to the given file.
-func calculateTestHash(filePath string, hasher *analysis.FileHasher) string {
-	// Find related test files
-	testFiles := analysis.FindRelatedTestFiles(filePath)
-
-	if len(testFiles) == 0 {
-		return ""
-	}
-
-	// Calculate combined hash
-	var combinedContent []byte
-
-	for _, testFile := range testFiles {
-		content, err := hasher.HashFile(testFile)
-		if err != nil {
-			continue
-		}
-
-		combinedContent = append(combinedContent, []byte(content)...)
-	}
-
-	if len(combinedContent) == 0 {
-		return ""
-	}
-
-	return hasher.HashContent(combinedContent)
 }
 
 // historyStoreWrapper wraps history.Store to implement analysis.HistoryStore interface.
