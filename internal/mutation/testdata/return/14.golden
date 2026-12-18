@@ -21,9 +21,9 @@ func returnString() string {
 }
 
 func returnIdentNil(x int) (int, error) {
-
+	return x, nil
 }
 
 func returnTwo() (int, string) {
-	return 0, "a"
+
 }

@@ -123,3 +123,46 @@ func TestParseFlagName(t *testing.T) {
 		})
 	}
 }
+
+func TestTestBinary(t *testing.T) {
+	tests := []struct {
+		name   string
+		args   []string
+		want   []string
+		wantOK bool
+	}{
+		{name: "none", args: nil, want: nil, wantOK: true},
+		{name: "bool and value flags", args: []string{"-short", "-run", "^TestA$", "-count=1"}, want: []string{"-test.short", "-test.run=^TestA$", "-test.count=1"}, wantOK: true},
+		{name: "double dash", args: []string{"--run=X"}, want: []string{"-test.run=X"}, wantOK: true},
+		{name: "build flags are dropped", args: []string{"-tags=unit", "-race", "-gcflags", "-N", "-v"}, want: []string{"-test.v"}, wantOK: true},
+		{name: "already test form", args: []string{"-test.run=X", "-test.short"}, want: []string{"-test.run=X", "-test.short"}, wantOK: true},
+		{name: "user timeout", args: []string{"-timeout", "5s"}, want: []string{"-test.timeout=5s"}, wantOK: true},
+		{name: "exec cannot be translated", args: []string{"-exec", "x"}, wantOK: false},
+		{name: "json cannot be translated", args: []string{"-json"}, wantOK: false},
+		{name: "positional argument", args: []string{"./..."}, wantOK: false},
+		{name: "missing value", args: []string{"-run"}, wantOK: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := TestBinary(tt.args)
+			if ok != tt.wantOK {
+				t.Fatalf("TestBinary(%v) ok = %v, want %v", tt.args, ok, tt.wantOK)
+			}
+
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("TestBinary(%v) = %v, want %v", tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHasTestFlag(t *testing.T) {
+	if !HasTestFlag([]string{"-timeout=5s"}, "timeout") || !HasTestFlag([]string{"-test.timeout", "5s"}, "timeout") {
+		t.Error("HasTestFlag must see -timeout in both forms")
+	}
+
+	if HasTestFlag([]string{"-short"}, "timeout") {
+		t.Error("HasTestFlag must not report an absent flag")
+	}
+}

@@ -72,7 +72,9 @@ func (a *Analyzer) SetBuildContext(bc *BuildContext) {
 
 // FileInfo represents information about a Go source file.
 type FileInfo struct {
-	Path     string
+	Path string
+	// FileSet resolves the positions of FileAST.
+	FileSet  *token.FileSet
 	FileAST  *ast.File
 	Hash     string
 	TypeInfo *types.Info
@@ -147,6 +149,10 @@ func (a *Analyzer) FindTargetFiles(rootPath string) ([]string, error) {
 }
 
 // ParseFile parses a Go source file and returns its AST.
+//
+// With a build context that type-checked the file's package, the AST and type
+// information come from that load and are shared; otherwise the package is
+// parsed and type-checked here against the standard library only.
 func (a *Analyzer) ParseFile(filePath string) (*FileInfo, error) {
 	src, err := os.ReadFile(filePath)
 	if err != nil {
@@ -155,6 +161,20 @@ func (a *Analyzer) ParseFile(filePath string) (*FileInfo, error) {
 
 	// Calculate file hash for incremental analysis
 	hash := calculateFileHash(src)
+
+	// The build context has already type-checked the package against its real
+	// dependencies, whatever module they come from.
+	if pkg, ok := a.buildContext.Package(filePath); ok {
+		i, _ := pkg.Index(filePath)
+
+		return &FileInfo{
+			Path:     filePath,
+			FileSet:  pkg.Fset,
+			FileAST:  pkg.Files[i],
+			Hash:     hash,
+			TypeInfo: pkg.Info,
+		}, nil
+	}
 
 	// Try to get type information by parsing all package files together
 	fileAST, typeInfo, err := a.parseAndTypeCheck(filePath)
@@ -170,6 +190,7 @@ func (a *Analyzer) ParseFile(filePath string) (*FileInfo, error) {
 
 	return &FileInfo{
 		Path:     filePath,
+		FileSet:  a.fileSet,
 		FileAST:  fileAST,
 		Hash:     hash,
 		TypeInfo: typeInfo,

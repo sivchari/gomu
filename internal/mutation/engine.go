@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"os"
+	"strings"
 
 	"github.com/sivchari/gomu/internal/analysis"
 )
@@ -17,18 +19,39 @@ type Engine struct {
 }
 
 // Mutant represents a single mutation.
+//
+// Line and Column are for display only. A mutant is located in its file by
+// StartOffset, EndOffset and NodeType, which name exactly one AST node even
+// where several nodes begin at the same Line:Column (the operands of
+// "a && b && c", an ExprStmt and its CallExpr, ...).
 type Mutant struct {
-	ID          string `json:"id"`
-	FilePath    string `json:"filePath"`
-	Line        int    `json:"line"`
-	Column      int    `json:"column"`
-	Type        string `json:"type"`
-	Mutator     string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
-	Original    string `json:"original"`
-	Mutated     string `json:"mutated"`
-	Description string `json:"description"`
-	Context     string `json:"context,omitempty"`  // Source code context around the mutation
-	Function    string `json:"function,omitempty"` // Function name containing the mutation
+	ID       string `json:"id"`
+	FilePath string `json:"filePath"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	// StartOffset and EndOffset are the byte offsets [StartOffset, EndOffset)
+	// of the node the mutator was given, and NodeType is its AST type name
+	// without package ("BinaryExpr"). Mutants that carry no NodeType (built by
+	// hand, or read from a report written before these fields existed) are
+	// located by Line:Column alone.
+	StartOffset int    `json:"startOffset,omitempty"`
+	EndOffset   int    `json:"endOffset,omitempty"`
+	NodeType    string `json:"nodeType,omitempty"`
+	// Operand selects which child of the target node is mutated when it has
+	// several candidates, for example the index into a return statement's
+	// results. It is zero for mutators that change the node itself.
+	Operand int    `json:"operand,omitempty"`
+	Type    string `json:"type"`
+	Mutator string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
+	// Mutators lists every mutator that produced this same change, Mutator
+	// first, when mutants of several mutators were merged into this one. It is
+	// empty otherwise: use AllMutators.
+	Mutators    []string `json:"mutators,omitempty"`
+	Original    string   `json:"original"`
+	Mutated     string   `json:"mutated"`
+	Description string   `json:"description"`
+	Context     string   `json:"context,omitempty"`  // Source code context around the mutation
+	Function    string   `json:"function,omitempty"` // Function name containing the mutation
 }
 
 // DisplayName returns the label shown to users for this mutant: the mutator
@@ -41,6 +64,30 @@ func (m Mutant) DisplayName() string {
 	return m.Type
 }
 
+// AllMutators returns the names of every mutator that produced this mutant,
+// Mutator first.
+func (m Mutant) AllMutators() []string {
+	if len(m.Mutators) > 0 {
+		return m.Mutators
+	}
+
+	if m.Mutator == "" {
+		return nil
+	}
+
+	return []string{m.Mutator}
+}
+
+// MutatorLabel returns the mutator names shown to users, joined with "+" when
+// several mutators produced this mutant.
+func (m Mutant) MutatorLabel() string {
+	if len(m.Mutators) > 0 {
+		return strings.Join(m.Mutators, "+")
+	}
+
+	return m.DisplayName()
+}
+
 // Result represents the result of testing a mutant.
 type Result struct {
 	Mutant        Mutant     `json:"mutant"`
@@ -51,6 +98,13 @@ type Result struct {
 	TestsRun      int        `json:"testsRun,omitempty"`      // Number of tests executed
 	TestsFailed   int        `json:"testsFailed,omitempty"`   // Number of tests that failed
 	TestOutput    []TestInfo `json:"testOutput,omitempty"`    // Detailed test execution information
+	// Engine names how the mutant was executed: "schemata" when it was switched
+	// on in a binary built once for its package, "overlay" when it was built
+	// on its own.
+	Engine string `json:"engine,omitempty"`
+	// ExitCode is the exit status of the test binary when it was run directly
+	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
+	ExitCode int `json:"exitCode,omitempty"`
 }
 
 // TestInfo represents information about a specific test execution.
@@ -130,10 +184,18 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 	var allMutants []Mutant
 
+	syntactic := syntacticStatements(fileInfo.FileAST)
+
 	// Walk the AST and apply mutators
 	ast.Inspect(fileInfo.FileAST, func(node ast.Node) bool {
 		if node == nil {
 			return false
+		}
+
+		// Removing or emptying these never compiles, but their operands are
+		// still mutated.
+		if syntactic[node] {
+			return true
 		}
 
 		// Import paths are string literals but must never be mutated; skip
@@ -144,17 +206,16 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 		for _, mutator := range e.mutators {
 			if mutator.CanMutate(node) {
-				mutants := mutator.Mutate(node, e.analyzer.GetFileSet())
+				mutants := mutator.Mutate(node, fileInfo.FileSet)
 
 				// Filter mutants based on type information
 				for i := range mutants {
 					mutants[i].FilePath = filePath
 					mutants[i].Mutator = mutator.Name()
 
-					// The ID is assigned after filtering so rejected mutants
-					// never leave gaps or duplicates.
+					locate(fileInfo.FileSet, node, &mutants[i])
+
 					if typeChecker.IsValidMutation(node, mutants[i]) {
-						mutants[i].ID = fmt.Sprintf("%s_%d", filePath, len(allMutants))
 						allMutants = append(allMutants, mutants[i])
 					}
 				}
@@ -163,6 +224,19 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 		return true
 	})
+
+	src, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
+	}
+
+	allMutants = mergeDuplicates(src, filePath, allMutants)
+
+	// IDs are assigned last so rejected and merged mutants never leave gaps
+	// or duplicates.
+	for i := range allMutants {
+		allMutants[i].ID = fmt.Sprintf("%s_%d", filePath, i)
+	}
 
 	return allMutants, nil
 }
@@ -182,4 +256,27 @@ func (e *Engine) GetMutators() []Mutator {
 // available mutators.
 func SupportedMutators() []Mutator {
 	return getAllMutators()
+}
+
+// syntacticStatements returns the statements that are part of the syntax of
+// their parent rather than statements of a block: the communication of a
+// select case ("<-ch" in "case <-ch:") and the guard of a type switch
+// ("x.(type)" in "switch x.(type)").
+func syntacticStatements(file *ast.File) map[ast.Node]bool {
+	found := make(map[ast.Node]bool)
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CommClause:
+			if n.Comm != nil {
+				found[n.Comm] = true
+			}
+		case *ast.TypeSwitchStmt:
+			found[n.Assign] = true
+		}
+
+		return true
+	})
+
+	return found
 }

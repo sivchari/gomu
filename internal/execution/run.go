@@ -1,0 +1,838 @@
+package execution
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sivchari/gomu/internal/buildflags"
+	"github.com/sivchari/gomu/internal/compilecheck"
+	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/schemata"
+)
+
+// Mode selects how mutants are executed.
+type Mode string
+
+const (
+	// ModeSchemata builds each package once with all of its mutants switchable
+	// at run time, and runs the test binary once per mutant. Mutants that
+	// cannot be switched are run in ModeOverlay.
+	ModeSchemata Mode = "schemata"
+	// ModeOverlay builds a program per mutant with "go test -overlay".
+	ModeOverlay Mode = "overlay"
+)
+
+// ParseMode converts the name used on the command line to a Mode.
+func ParseMode(name string) (Mode, error) {
+	switch Mode(name) {
+	case ModeSchemata, ModeOverlay:
+		return Mode(name), nil
+	case "":
+		return ModeSchemata, nil
+	}
+
+	return "", fmt.Errorf("unknown engine %q (want %q or %q)", name, ModeSchemata, ModeOverlay)
+}
+
+// Stats counts what a run did.
+type Stats struct {
+	// Packages is the number of packages whose mutants were built together.
+	Packages int
+	// Builds is the number of test binaries built, one per package.
+	Builds int
+	// Switched is the number of mutants run from a test binary built once per
+	// package; Overlaid is the number built on their own.
+	Switched int
+	Overlaid int
+	// BuildFailures is the number of packages whose rewritten form did not
+	// build, whose mutants then ran in overlay mode.
+	BuildFailures int
+	// BaselineFailures is the number of packages whose tests failed with no
+	// mutant on; their mutants are reported as errors.
+	BaselineFailures int
+	// Verified is the number of mutants run in both modes, and Mismatches the
+	// number the two modes disagreed on.
+	Verified   int
+	Mismatches int
+	// Fallbacks lists every mutant that was built on its own although the run
+	// is in ModeSchemata, with the reason.
+	Fallbacks []Fallback
+}
+
+// Fallback is a mutant built on its own in ModeSchemata, and why.
+type Fallback struct {
+	Mutant mutation.Mutant
+	Reason string
+}
+
+type statsCounters struct {
+	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
+
+	mu        sync.Mutex
+	fallbacks []Fallback
+}
+
+// fallback records why m is built on its own.
+func (c *statsCounters) fallback(m mutation.Mutant, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.fallbacks = append(c.fallbacks, Fallback{Mutant: m, Reason: reason})
+}
+
+// Stats returns what the runs so far did.
+func (e *Engine) Stats() Stats {
+	return Stats{
+		Packages:         int(e.stats.packages.Load()),
+		Builds:           int(e.stats.builds.Load()),
+		Switched:         int(e.stats.switched.Load()),
+		Overlaid:         int(e.stats.overlaid.Load()),
+		BuildFailures:    int(e.stats.buildFailures.Load()),
+		BaselineFailures: int(e.stats.baselineFailures.Load()),
+		Verified:         int(e.stats.verified.Load()),
+		Mismatches:       int(e.stats.mismatches.Load()),
+		Fallbacks:        e.fallbacks(),
+	}
+}
+
+// fallbacks returns a copy of the recorded fallbacks, in source order.
+func (e *Engine) fallbacks() []Fallback {
+	e.stats.mu.Lock()
+	defer e.stats.mu.Unlock()
+
+	out := slices.Clone(e.stats.fallbacks)
+
+	slices.SortStableFunc(out, func(a, b Fallback) int {
+		return cmp.Or(
+			strings.Compare(a.Mutant.FilePath, b.Mutant.FilePath),
+			a.Mutant.Line-b.Mutant.Line,
+			a.Mutant.Column-b.Mutant.Column,
+		)
+	})
+
+	return out
+}
+
+// SetMode selects how mutants are executed. The default is ModeSchemata.
+func (e *Engine) SetMode(m Mode) {
+	e.mode = m
+}
+
+// SetVerify makes a run execute n of the mutants that ran in a test binary
+// built once per package a second time, built on its own, and compare the two
+// outcomes. Where they differ a warning is written and the second outcome is
+// kept. It has no effect in ModeOverlay.
+func (e *Engine) SetVerify(n int) {
+	e.verify = n
+}
+
+// SetFixedTimeout makes the timeout given to RunAll the limit of every test
+// run. By default it is only an upper bound: a package's mutants are given
+// ten times as long as its tests take without a mutant, at least two seconds.
+func (e *Engine) SetFixedTimeout(fixed bool) {
+	e.fixedTimeout = fixed
+}
+
+// SetWarnWriter sets where warnings go; the default is standard error.
+func (e *Engine) SetWarnWriter(w io.Writer) {
+	e.warn = w
+}
+
+// RunAll runs the tests of every mutant, workers at a time, and returns the
+// results in the order of mutants. Mutants of all packages share one queue, so
+// the build of one package overlaps with the test runs of another.
+//
+// onResult, if not nil, is called once per mutant as soon as its result is
+// known, possibly from several goroutines at once. When ctx ends, running
+// tests are killed with their children and the mutants not yet finished come
+// back with StatusError; the context's error is returned.
+func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers, timeout int, onResult func(int, mutation.Result)) ([]mutation.Result, error) {
+	if len(mutants) == 0 {
+		return nil, nil
+	}
+
+	r := &run{
+		e:        e,
+		ctx:      ctx,
+		timeout:  timeout,
+		mutants:  mutants,
+		results:  make([]mutation.Result, len(mutants)),
+		onResult: onResult,
+		sched:    newScheduler(),
+	}
+
+	for i, m := range mutants {
+		r.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
+	}
+
+	testBinArgs, ok := buildflags.TestBinary(e.testArgs)
+
+	switch {
+	case e.mode != ModeSchemata:
+		r.scheduleOverlay()
+	case !ok:
+		r.scheduleOverlayBecause("a test flag cannot be given to a compiled test binary")
+	case e.bc == nil || e.checker == nil:
+		r.scheduleOverlayBecause("the packages were not type-checked")
+	default:
+		r.testBinArgs = testBinArgs
+		r.ownTimeout = buildflags.HasTestFlag(e.testArgs, "timeout")
+		r.scheduleSchemata()
+	}
+
+	r.sched.run(workers)
+
+	if err := ctx.Err(); err != nil {
+		return r.results, fmt.Errorf("interrupted: %w", err)
+	}
+
+	if e.mode == ModeSchemata && e.verify > 0 {
+		r.verifySample(workers)
+	}
+
+	return r.results, nil
+}
+
+// run is the state of one RunAll.
+type run struct {
+	e       *Engine
+	ctx     context.Context
+	timeout int
+	mutants []mutation.Mutant
+	results []mutation.Result
+
+	onResult func(int, mutation.Result)
+	sched    *scheduler
+
+	testBinArgs []string
+	ownTimeout  bool
+	nextStage   atomic.Int64
+	reportMu    sync.Mutex
+}
+
+// finish records the result of mutant i.
+func (r *run) finish(i int, result mutation.Result) {
+	r.results[i] = result
+
+	if r.onResult != nil {
+		r.reportMu.Lock()
+		r.onResult(i, result)
+		r.reportMu.Unlock()
+	}
+}
+
+// scheduleOverlayBecause is scheduleOverlay for a run that was meant to switch
+// its mutants and cannot, for reason.
+func (r *run) scheduleOverlayBecause(reason string) {
+	for _, m := range r.mutants {
+		r.e.stats.fallback(m, reason)
+	}
+
+	r.scheduleOverlay()
+}
+
+// scheduleOverlay queues, per package, its baseline run and then one go test
+// per mutant.
+func (r *run) scheduleOverlay() {
+	for _, g := range r.groups() {
+		r.sched.submit(prioBuild, func() {
+			if r.ctx.Err() != nil || !r.goBaseline(g) {
+				return
+			}
+
+			for _, i := range g.members {
+				r.sched.submit(prioRun, func() {
+					if r.ctx.Err() != nil {
+						return
+					}
+
+					r.e.stats.overlaid.Add(1)
+					r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, nil))
+				})
+			}
+		})
+	}
+}
+
+// pkgRun is the mutants of one package directory.
+type pkgRun struct {
+	dir     string
+	members []int // indexes into run.mutants
+	paths   []string
+	// verdicts[k] is the compile check of members[k]; done[k] marks a member
+	// whose result is already final.
+	verdicts []compilecheck.Result
+	done     []bool
+	// checks counts the members whose compile check is still outstanding.
+	checks atomic.Int64
+	// outstanding counts the jobs still using the stage directory.
+	outstanding atomic.Int64
+	stageDir    string
+	// goLimit is how long a mutant built on its own may run, from how long
+	// "go test" took on the original package.
+	goLimit time.Duration
+}
+
+// groups collects the mutants by package directory, in order of appearance.
+func (r *run) groups() []*pkgRun {
+	byDir := make(map[string]*pkgRun)
+
+	var order []*pkgRun
+
+	for i, m := range r.mutants {
+		path, err := filepath.Abs(m.FilePath)
+		if err != nil {
+			path = m.FilePath
+		}
+
+		dir := filepath.Dir(path)
+
+		g := byDir[dir]
+		if g == nil {
+			g = &pkgRun{dir: dir}
+			byDir[dir] = g
+			order = append(order, g)
+		}
+
+		g.members = append(g.members, i)
+		g.paths = append(g.paths, path)
+		g.done = append(g.done, false)
+	}
+
+	return order
+}
+
+// limit returns how long a run may take given the baseline's duration.
+func (r *run) limit(baseline time.Duration) time.Duration {
+	configured := time.Duration(r.timeout) * time.Second
+	if r.e.fixedTimeout {
+		return configured
+	}
+
+	return mutantLimit(baseline, configured)
+}
+
+// goBaseline runs "go test" on the original package. It returns true when the
+// tests pass, and sets the time limit of the package's mutants that are built
+// on their own. Otherwise every mutant of g still open is reported as an
+// error, since a failure that was there before the mutation kills nothing.
+func (r *run) goBaseline(g *pkgRun) bool {
+	args := append([]string{"test", "-vet=off", "-failfast"}, r.e.testArgs...)
+	args = append(args, ".")
+
+	base := r.e.goTest(r.ctx, g.dir, args, time.Duration(r.timeout)*time.Second)
+
+	switch {
+	case base.Status == mutation.StatusSurvived:
+		g.goLimit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+
+		return true
+	case r.ctx.Err() != nil:
+		return false
+	}
+
+	r.failPackage(g, base, string(ModeOverlay))
+
+	return false
+}
+
+// failPackage reports every mutant of g that is still open as an error, because
+// the package's tests do not pass on the original code (base is that run).
+func (r *run) failPackage(g *pkgRun, base mutation.Result, engine string) {
+	r.e.stats.baselineFailures.Add(1)
+
+	reason := "the tests of the package do not pass without any mutation (" + string(base.Status)
+	if base.Error != "" {
+		reason += ": " + base.Error
+	}
+
+	reason += ")"
+
+	for k, i := range g.members {
+		if g.done[k] {
+			continue
+		}
+
+		g.done[k] = true
+
+		r.finish(i, mutation.Result{
+			Mutant:   r.mutants[i],
+			Status:   mutation.StatusError,
+			Error:    reason,
+			Output:   base.Output,
+			ExitCode: base.ExitCode,
+			Engine:   engine,
+		})
+	}
+}
+
+// scheduleSchemata groups the mutants by package and queues their compile
+// checks; the rest follows from the jobs that finish.
+func (r *run) scheduleSchemata() {
+	for _, g := range r.groups() {
+		g.verdicts = make([]compilecheck.Result, len(g.members))
+		g.checks.Store(int64(len(g.members)))
+
+		for k := range g.members {
+			r.sched.submit(prioCheck, func() { r.check(g, k) })
+		}
+	}
+}
+
+// check decides whether member k of g compiles, and queues the package's
+// build once every member has been decided.
+func (r *run) check(g *pkgRun, k int) {
+	defer func() {
+		if g.checks.Add(-1) == 0 {
+			r.sched.submit(prioBuild, func() { r.build(g) })
+		}
+	}()
+
+	if r.ctx.Err() != nil {
+		g.done[k] = true
+
+		return
+	}
+
+	i := g.members[k]
+	m := r.mutants[i]
+	base := mutation.Result{Mutant: m, Status: mutation.StatusError}
+
+	path, mutated, err := r.e.overlay.MutatedSource(m)
+	if err != nil {
+		base.Error = fmt.Sprintf("Failed to prepare mutation: %v", err)
+		g.done[k] = true
+
+		r.finish(i, base)
+
+		return
+	}
+
+	g.paths[k] = path
+	g.verdicts[k] = r.e.checker.Check(path, mutated)
+
+	if g.verdicts[k].Verdict == compilecheck.Fails {
+		g.done[k] = true
+
+		r.finish(i, notViable(base, g.verdicts[k].Message))
+	}
+}
+
+// build rewrites g's package, builds it once, and queues a test run for every
+// mutant of it that is still open.
+func (r *run) build(g *pkgRun) {
+	var viable, other []int // indexes into g.members
+
+	// reasons says why a member of other is not switched.
+	reasons := make(map[int]string)
+
+	for k := range g.members {
+		switch {
+		case g.done[k]:
+		case g.verdicts[k].Verdict == compilecheck.Compiles:
+			viable = append(viable, k)
+		default:
+			other = append(other, k)
+
+			reasons[k] = "go/types cannot tell whether it compiles: " + g.verdicts[k].Message
+		}
+	}
+
+	if r.ctx.Err() != nil {
+		return
+	}
+
+	r.e.stats.packages.Add(1)
+
+	plan, planErr := r.plan(g, viable)
+
+	if plan != nil && !plan.noTests && !r.baseline(g, plan) {
+		// The tests do not pass on the original code: every mutant of the
+		// package has been reported, and nothing is left to run.
+		_ = os.RemoveAll(g.stageDir)
+
+		return
+	}
+
+	switch {
+	case plan == nil:
+		other = append(other, viable...)
+
+		for _, k := range viable {
+			reasons[k] = planErr
+		}
+	case plan.noTests:
+		// "go test" has nothing to run in such a package, whichever way its
+		// mutants are built.
+		for _, k := range viable {
+			i := g.members[k]
+
+			r.e.stats.switched.Add(1)
+			r.finish(i, r.runSwitched(g, plan, i, 0))
+		}
+	default:
+		for _, k := range viable {
+			if _, switched := plan.ids[k]; !switched {
+				other = append(other, k)
+
+				reasons[k] = plan.rewritten.Fallback[k]
+				if reasons[k] == "" {
+					reasons[k] = "the mutant is not in the rewritten package"
+				}
+			}
+		}
+	}
+
+	// Mutants built on their own are judged by a go test of their own; its
+	// baseline decides how long they get.
+	if len(other) > 0 && !r.goBaseline(g) {
+		_ = os.RemoveAll(g.stageDir)
+
+		return
+	}
+
+	count := len(other)
+	if plan != nil && !plan.noTests {
+		count += len(plan.ids)
+	}
+
+	g.outstanding.Store(int64(count))
+
+	if count == 0 && g.stageDir != "" {
+		_ = os.RemoveAll(g.stageDir)
+	}
+
+	release := func() {
+		if g.outstanding.Add(-1) == 0 && g.stageDir != "" {
+			_ = os.RemoveAll(g.stageDir)
+		}
+	}
+
+	for _, k := range other {
+		i := g.members[k]
+
+		r.sched.submit(prioRun, func() {
+			defer release()
+
+			if r.ctx.Err() != nil {
+				return
+			}
+
+			r.e.stats.overlaid.Add(1)
+			r.e.stats.fallback(r.mutants[i], reasons[k])
+
+			verdict := g.verdicts[k]
+			r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &verdict))
+		})
+	}
+
+	if plan == nil || plan.noTests {
+		return
+	}
+
+	for k, id := range plan.ids {
+		i := g.members[k]
+
+		r.sched.submit(prioRun, func() {
+			defer release()
+
+			if r.ctx.Err() != nil {
+				return
+			}
+
+			r.e.stats.switched.Add(1)
+			r.finish(i, r.runSwitched(g, plan, i, id))
+		})
+	}
+}
+
+// builtPlan is a package built once.
+type builtPlan struct {
+	bin string
+	// ids maps a member of the package to the GOMU_ACTIVE value of its mutant.
+	ids map[int]int
+	// noTests is set when the package has no test to run.
+	noTests   bool
+	rewritten *schemata.Plan
+	// limit is how long a run with a mutant may take, from the time the
+	// package's tests take without one.
+	limit time.Duration
+}
+
+// mutantLimit returns how long the tests may run with a mutant switched on,
+// given how long they took without one: a mutant that makes a loop run for
+// ever is noticed long before the configured timeout. A floor keeps a fast
+// package from timing out on a slow moment.
+func mutantLimit(baseline, configured time.Duration) time.Duration {
+	limit := max(10*baseline, minMutantLimit)
+	if configured > 0 {
+		limit = min(limit, configured)
+	}
+
+	return limit
+}
+
+// minMutantLimit is the least time a mutant's tests are given.
+const minMutantLimit = 2 * time.Second
+
+// plan rewrites and builds the package of g for the members viable. It returns
+// nil when the package cannot be handled this way, in which case its mutants
+// are run one by one, together with the reason.
+func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
+	if len(viable) == 0 {
+		return nil, ""
+	}
+
+	pkg, err := r.e.bc.LoadPackage(g.paths[viable[0]])
+	if err != nil {
+		return nil, "the package cannot be rewritten: " + err.Error()
+	}
+
+	inputs := make([]schemata.Input, len(viable))
+	for n, k := range viable {
+		inputs[n] = schemata.Input{Index: k, Path: g.paths[k], Mutant: r.mutants[g.members[k]]}
+	}
+
+	rewritten, err := schemata.Build(pkg, inputs)
+	if err != nil {
+		return nil, "the package cannot be rewritten: " + strings.TrimPrefix(err.Error(), "schemata: ")
+	}
+
+	if len(rewritten.ID) == 0 {
+		return nil, "no mutant of the package can be switched at run time"
+	}
+
+	stage := filepath.Join(r.e.overlay.baseDir, "pkg_"+strconv.FormatInt(r.nextStage.Add(1), 10))
+
+	bin, err := r.compile(g, stage, rewritten)
+	if err != nil {
+		r.e.stats.buildFailures.Add(1)
+
+		_ = os.RemoveAll(stage)
+
+		return nil, "the package with its mutants switched in does not build: " + err.Error()
+	}
+
+	g.stageDir = stage
+
+	return &builtPlan{bin: bin, ids: rewritten.ID, noTests: bin == "", rewritten: rewritten}, ""
+}
+
+// firstLine returns the first line of s that is not blank. compile's errors
+// carry the whole output of the go command; the first line is the error.
+func firstLine(s string) string {
+	for line := range strings.SplitSeq(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			return line
+		}
+	}
+
+	return s
+}
+
+// compile writes the rewritten package into stage and builds its test binary.
+// It returns an empty path when the package has no tests.
+func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string, error) {
+	if err := os.MkdirAll(stage, 0o750); err != nil {
+		return "", fmt.Errorf("failed to create the stage directory: %w", err)
+	}
+
+	replace := make(map[string]string, len(rewritten.Files)+1)
+
+	n := 0
+
+	for path, content := range rewritten.Files {
+		n++
+
+		staged := filepath.Join(stage, strconv.Itoa(n)+"_"+filepath.Base(path))
+		if err := os.WriteFile(staged, content, 0o600); err != nil {
+			return "", fmt.Errorf("failed to write the rewritten file: %w", err)
+		}
+
+		replace[path] = staged
+	}
+
+	runtimeFile := filepath.Join(stage, "gomurt.go")
+	if err := os.WriteFile(runtimeFile, rewritten.Runtime, 0o600); err != nil {
+		return "", fmt.Errorf("failed to write the runtime package: %w", err)
+	}
+
+	// A package that exists only in the overlay: the rewritten files import it.
+	replace[rewritten.RuntimePath] = runtimeFile
+
+	config, err := json.Marshal(OverlayConfig{Replace: replace})
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal the overlay: %w", err)
+	}
+
+	overlayPath := filepath.Join(stage, "overlay.json")
+	if err := os.WriteFile(overlayPath, config, 0o600); err != nil {
+		return "", fmt.Errorf("failed to write the overlay: %w", err)
+	}
+
+	bin := filepath.Join(stage, "package.test")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	args := []string{"test", "-c", "-o", bin, "-overlay=" + overlayPath, "-vet=off"}
+	args = append(args, buildflags.Build(r.e.testArgs)...)
+	args = append(args, ".")
+
+	cmd := exec.CommandContext(r.ctx, "go", args...)
+	cmd.Dir = g.dir
+	cmd.Env = cleanEnv(g.dir)
+	isolate(cmd)
+
+	r.e.stats.builds.Add(1)
+
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return "", fmt.Errorf("go test -c failed: %s: %w", firstLine(string(out)), err)
+	}
+
+	if _, err := os.Stat(bin); err != nil {
+		// "go test -c" writes no binary for a package without tests; any
+		// other error means the build's outcome is unknown.
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+
+		return "", fmt.Errorf("failed to find the test binary: %w", err)
+	}
+
+	return bin, nil
+}
+
+// baseline runs the tests of the rewritten package with no mutant on. It
+// returns true when they pass, and sets the time limit of the package's
+// switched mutants from how long they took. Otherwise every mutant of g still
+// open is reported as an error.
+func (r *run) baseline(g *pkgRun, plan *builtPlan) bool {
+	base := runTestBinary(r.ctx, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       r.testBinArgs,
+		active:     plan.rewritten.ActiveValue(0),
+		timeout:    time.Duration(r.timeout) * time.Second,
+		ownTimeout: r.ownTimeout,
+	})
+
+	if base.Status == mutation.StatusSurvived {
+		plan.limit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+
+		return true
+	}
+
+	if r.ctx.Err() != nil {
+		return false
+	}
+
+	r.failPackage(g, base, string(ModeSchemata))
+
+	return false
+}
+
+// runSwitched runs the test binary of g with the mutant of member i switched on.
+func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id int) mutation.Result {
+	m := r.mutants[i]
+
+	if plan.noTests {
+		return mutation.Result{
+			Mutant: m,
+			Status: mutation.StatusSurvived,
+			Output: "no test files",
+			Engine: string(ModeSchemata),
+		}
+	}
+
+	result := runTestBinary(r.ctx, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       r.testBinArgs,
+		active:     plan.rewritten.ActiveValue(id),
+		timeout:    plan.limit,
+		ownTimeout: r.ownTimeout,
+	})
+
+	result.Mutant = m
+	result.Engine = string(ModeSchemata)
+
+	return result
+}
+
+// runOverlay runs m through its own overlay.
+func (e *Engine) runOverlay(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result {
+	if e.overlayRun != nil {
+		return e.overlayRun(ctx, m, timeout)
+	}
+
+	return e.runMutation(ctx, m, timeout, nil)
+}
+
+// verifySample runs a random selection of the mutants that were switched at
+// run time through the overlay as well, and keeps the overlay's outcome where
+// the two differ.
+func (r *run) verifySample(workers int) {
+	var switched []int
+
+	for i, res := range r.results {
+		if res.Engine == string(ModeSchemata) {
+			switched = append(switched, i)
+		}
+	}
+
+	rand.Shuffle(len(switched), func(a, b int) { switched[a], switched[b] = switched[b], switched[a] })
+
+	if len(switched) > r.e.verify {
+		switched = switched[:r.e.verify]
+	}
+
+	sched := newScheduler()
+
+	var mu sync.Mutex
+
+	for _, i := range switched {
+		sched.submit(prioRun, func() {
+			if r.ctx.Err() != nil {
+				return
+			}
+
+			mine := r.results[i]
+			theirs := r.e.runOverlay(r.ctx, r.mutants[i], time.Duration(r.timeout)*time.Second)
+
+			r.e.stats.verified.Add(1)
+
+			if theirs.Status == mine.Status {
+				return
+			}
+
+			r.e.stats.mismatches.Add(1)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			fmt.Fprintf(r.e.warn, "Warning: schemata and overlay disagree on %s:%d:%d (%s): schemata %s, overlay %s; using the overlay's result\n",
+				r.mutants[i].FilePath, r.mutants[i].Line, r.mutants[i].Column, r.mutants[i].Description, mine.Status, theirs.Status)
+
+			r.results[i] = theirs
+		})
+	}
+
+	sched.run(workers)
+}
