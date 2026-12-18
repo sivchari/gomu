@@ -5,23 +5,38 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
+	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
-// Engine handles test execution using overlay-based mutation.
+// Engine runs the tests of mutants, either by building each package once with
+// every mutant switchable at run time (schemata) or by building one program per
+// mutant through the go command's overlay.
 type Engine struct {
 	overlay  *OverlayMutator
 	testArgs []string
 	checker  *compilecheck.Checker
+	bc       *analysis.BuildContext
+
+	mode   Mode
+	verify int
+	// fixedTimeout makes the configured timeout the limit of every run, where
+	// by default the limit follows how long the package's tests take.
+	fixedTimeout bool
+	warn         io.Writer
+	stats        statsCounters
+
+	// overlayRun runs one mutant through its own overlay; tests replace it.
+	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
 }
 
 // New creates a new execution engine.
@@ -33,6 +48,8 @@ func New() (*Engine, error) {
 
 	return &Engine{
 		overlay: overlay,
+		mode:    ModeSchemata,
+		warn:    os.Stderr,
 	}, nil
 }
 
@@ -48,6 +65,14 @@ func (e *Engine) SetTestArgs(args []string) {
 // checker cannot judge, every mutant is compiled with "go build" first.
 func (e *Engine) SetCompileChecker(c *compilecheck.Checker) {
 	e.checker = c
+}
+
+// SetBuildContext gives the engine the type-checked packages of the run. It
+// serves the compile check and, in schemata mode, the rewriting of packages.
+// Without it every mutant is compiled by the go command, one at a time.
+func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
+	e.bc = bc
+	e.checker = compilecheck.New(bc)
 }
 
 // Close cleans up the execution engine.
@@ -66,51 +91,22 @@ func (e *Engine) RunMutations(mutants []mutation.Mutant) ([]mutation.Result, err
 
 // RunMutationsWithOptions executes tests for all mutants in parallel with custom options.
 func (e *Engine) RunMutationsWithOptions(mutants []mutation.Mutant, workers, timeout int) ([]mutation.Result, error) {
-	if len(mutants) == 0 {
-		return nil, nil
-	}
-
-	results := make([]mutation.Result, len(mutants))
-	resultsChan := make(chan indexedResult, len(mutants))
-
-	var wg sync.WaitGroup
-
-	semaphore := make(chan struct{}, workers)
-
-	// Start workers - no file locks needed with overlay approach
-	for i, mutant := range mutants {
-		wg.Go(func() {
-			semaphore <- struct{}{}
-
-			defer func() { <-semaphore }()
-
-			result := e.runSingleMutation(mutant, timeout)
-			resultsChan <- indexedResult{index: i, result: result}
-		})
-	}
-
-	go func() {
-		wg.Wait()
-		close(resultsChan)
-	}()
-
-	for indexedRes := range resultsChan {
-		results[indexedRes.index] = indexedRes.result
-	}
-
-	return results, nil
-}
-
-type indexedResult struct {
-	index  int
-	result mutation.Result
+	return e.RunAll(context.Background(), mutants, workers, timeout, nil)
 }
 
 // runSingleMutation executes tests for a single mutant using overlay.
 func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation.Result {
+	return e.runMutation(context.Background(), mutant, time.Duration(timeout)*time.Second, nil)
+}
+
+// runMutation builds and tests mutant with its own overlay. A verdict from an
+// earlier compile check of the same mutant may be passed in to avoid repeating
+// it.
+func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeout time.Duration, known *compilecheck.Result) mutation.Result {
 	result := mutation.Result{
 		Mutant: mutant,
 		Status: mutation.StatusError,
+		Engine: string(ModeOverlay),
 	}
 
 	// 1. Build the mutated source in memory
@@ -124,7 +120,11 @@ func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation
 	// 2. Check that it compiles. go/types answers for most mutants, so the go
 	// command is started only for the files it cannot judge.
 	verdict := compilecheck.Result{Verdict: compilecheck.Unknown}
-	if e.checker != nil {
+
+	switch {
+	case known != nil:
+		verdict = *known
+	case e.checker != nil:
 		verdict = e.checker.Check(originalPath, mutated)
 	}
 
@@ -147,19 +147,19 @@ func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation
 	}()
 
 	if verdict.Verdict == compilecheck.Unknown {
-		if err := e.checkCompilationWithOverlay(mutCtx); err != nil {
+		if err := e.checkCompilation(ctx, mutCtx); err != nil {
 			return notViable(result, err.Error())
 		}
 	}
 
 	// 4. Run tests using overlay
-	result = e.runTestWithOverlay(mutCtx, mutant, timeout)
+	result = e.runTest(ctx, mutCtx, mutant, timeout)
 
 	// go/types accepts a few programs the compiler rejects. When go test then
 	// reports that the test binary did not build, compile the package to tell
 	// such a mutant from a test package that is broken for its own reasons.
 	if verdict.Verdict == compilecheck.Compiles && result.Status == mutation.StatusError && isTestBinaryFailure(result.Output) {
-		if err := e.checkCompilationWithOverlay(mutCtx); err != nil {
+		if err := e.checkCompilation(ctx, mutCtx); err != nil {
 			return notViable(result, err.Error())
 		}
 	}
@@ -179,14 +179,21 @@ func notViable(result mutation.Result, output string) mutation.Result {
 // checkCompilationWithOverlay verifies that the mutated code compiles using overlay.
 // No timeout is applied because compilation always terminates.
 func (e *Engine) checkCompilationWithOverlay(mutCtx *MutationContext) error {
+	return e.checkCompilation(context.Background(), mutCtx)
+}
+
+// checkCompilation is checkCompilationWithOverlay that gives up when ctx ends.
+func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) error {
 	compileDir := filepath.Dir(mutCtx.OriginalPath)
 
 	// -o discards the binary so a package main does not write into the user's working tree.
 	args := append([]string{"build", "-o", os.DevNull, "-overlay=" + mutCtx.OverlayPath}, buildflags.Build(e.testArgs)...)
 	args = append(args, ".")
 
-	cmd := exec.CommandContext(context.Background(), "go", args...)
+	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = compileDir
+	cmd.Env = cleanEnv(compileDir)
+	isolate(cmd)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -207,31 +214,60 @@ func isTestBinaryFailure(output string) bool {
 // -vet=off keeps go test's vet pass from rejecting a mutant (for example an
 // emptied printf format string) before any test runs, which would be
 // misreported as killed. Unmutated code is vetted by the project's own CI.
+// -failfast stops at the first failing test: that is all it takes to kill a
+// mutant.
 func goTestArgs(overlayPath string, extra []string) []string {
-	args := append([]string{"test", "-overlay=" + overlayPath, "-vet=off"}, extra...)
+	args := append([]string{"test", "-overlay=" + overlayPath, "-vet=off", "-failfast"}, extra...)
 
 	return append(args, ".")
 }
 
 // runTestWithOverlay runs tests using the overlay configuration.
 func (e *Engine) runTestWithOverlay(mutCtx *MutationContext, mutant mutation.Mutant, timeout int) mutation.Result {
+	return e.runTest(context.Background(), mutCtx, mutant, time.Duration(timeout)*time.Second)
+}
+
+// runTest runs "go test" on mutCtx's overlay. The go command, the test binary
+// it starts and that binary's children are killed at the timeout and when
+// parent ends.
+func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout time.Duration) mutation.Result {
+	result := e.goTest(parent, filepath.Dir(mutCtx.OriginalPath), goTestArgs(mutCtx.OverlayPath, e.testArgs), timeout)
+	result.Mutant = mutant
+
+	return result
+}
+
+// goTest runs the go command with args in dir and classifies the outcome the
+// way a mutant's run is judged: success is SURVIVED, a failing test KILLED, a
+// run that exceeds timeout TIMED_OUT, and a package whose tests did not build
+// or did not run ERROR.
+func (e *Engine) goTest(parent context.Context, dir string, args []string, timeout time.Duration) mutation.Result {
 	result := mutation.Result{
-		Mutant: mutant,
 		Status: mutation.StatusError,
+		Engine: string(ModeOverlay),
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	// Get the directory containing the original file for running tests
-	testDir := filepath.Dir(mutCtx.OriginalPath)
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	cmd.Env = cleanEnv(dir)
+	isolate(cmd)
 
-	cmd := exec.CommandContext(ctx, "go", goTestArgs(mutCtx.OverlayPath, e.testArgs)...)
-	cmd.Dir = testDir
-
+	start := time.Now()
 	output, err := cmd.CombinedOutput()
+	result.ExecutionTime = time.Since(start).Milliseconds()
+
+	_ = killGroup(cmd)
 
 	// Analyze test results
+	if parent.Err() != nil {
+		result.Error = "interrupted"
+
+		return result
+	}
+
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		result.Status = mutation.StatusTimedOut
 		result.Error = "Test execution timed out"
@@ -244,6 +280,8 @@ func (e *Engine) runTestWithOverlay(mutCtx *MutationContext, mutant mutation.Mut
 	exitedNonZero := cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0
 
 	switch {
+	case err == nil && strings.Contains(result.Output, "[no tests to run]"):
+		result.Error = "no test ran"
 	case err == nil:
 		result.Status = mutation.StatusSurvived
 	case !exitedNonZero:

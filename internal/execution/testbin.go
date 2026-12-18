@@ -1,0 +1,193 @@
+package execution
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/schemata"
+)
+
+// timeoutGrace is how long past the test timeout a test binary gets to dump
+// its goroutines before it is killed. It is a variable so tests can shorten it.
+var timeoutGrace = 3 * time.Second
+
+// binaryRun describes one execution of a compiled test binary.
+type binaryRun struct {
+	// bin is the test binary and dir the package directory it runs in, as
+	// "go test" would run it.
+	bin, dir string
+	// args are the test binary's flags, without -test.timeout.
+	args []string
+	// active is the value of GOMU_ACTIVE; empty leaves it unset.
+	active string
+	// timeout limits the run; zero means no limit.
+	timeout time.Duration
+	// ownTimeout is set when the user's flags already carry -timeout.
+	ownTimeout bool
+}
+
+// runTestBinary executes the test binary and reports how the mutant fared the
+// way "go test" would have: success is SURVIVED, a failing test (or a crash)
+// KILLED, a run that exceeds the limit TIMED_OUT, and a binary that could not
+// run its tests ERROR. The binary and everything it started are killed at the
+// limit and when ctx ends.
+func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
+	// What go test adds on its own: os.Exit(0) in a test is a failure, and the
+	// first failing test ends the run, since a killed mutant needs only one.
+	args := append([]string{"-test.paniconexit0", "-test.failfast"}, run.args...)
+
+	limit := run.timeout
+	if limit > 0 && !run.ownTimeout {
+		args = append(args, "-test.timeout="+limit.String())
+	}
+
+	runCtx := ctx
+
+	if limit > 0 {
+		var cancel context.CancelFunc
+
+		runCtx, cancel = context.WithTimeout(ctx, limit+timeoutGrace)
+		defer cancel()
+	}
+
+	cmd := exec.CommandContext(runCtx, run.bin, args...)
+	cmd.Dir = run.dir
+	cmd.Env = testEnv(run.dir, run.active)
+	isolate(cmd)
+
+	start := time.Now()
+	out, err := cmd.CombinedOutput()
+	elapsed := time.Since(start)
+
+	// Whatever the test left running dies with it.
+	_ = killGroup(cmd)
+
+	result := mutation.Result{
+		Status:        mutation.StatusError,
+		Output:        string(out),
+		ExecutionTime: elapsed.Milliseconds(),
+	}
+
+	if cmd.ProcessState != nil {
+		result.ExitCode = cmd.ProcessState.ExitCode()
+	}
+
+	output := result.Output
+
+	switch {
+	case ctx.Err() != nil:
+		result.Error = "interrupted"
+	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
+		!run.ownTimeout && limit > 0 && strings.Contains(output, "panic: test timed out after"):
+		result.Status = mutation.StatusTimedOut
+		result.Error = "Test execution timed out"
+		result.Output = ""
+	case err == nil && strings.Contains(output, noTestsWarning):
+		result.Error = "no test ran"
+	case err == nil:
+		result.Status = mutation.StatusSurvived
+	case cmd.ProcessState == nil:
+		result.Error = err.Error()
+	case rejectedFlags(output, cmd.ProcessState.ExitCode()):
+		// A test binary that refused its flags ran no test, so it cannot
+		// have killed the mutant.
+		result.Error = err.Error()
+	default:
+		result.Status = mutation.StatusKilled
+	}
+
+	return result
+}
+
+// noTestsWarning is what a test binary prints when its flags select no test.
+const noTestsWarning = "testing: warning: no tests to run"
+
+// testEnv returns the environment go test gives a test binary: the package
+// directory as PWD, the go command's own directory first in PATH, and
+// GOMU_ACTIVE set to active, or removed. A GOMU_ACTIVE inherited from an outer
+// gomu run must never reach a test.
+func testEnv(dir, active string) []string {
+	env := withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), "PWD")
+	env = append(env, "PWD="+dir)
+
+	if bin := goBinDir(); bin != "" {
+		path := bin
+		if old := os.Getenv("PATH"); old != "" {
+			path += string(os.PathListSeparator) + old
+		}
+
+		env = append(withoutEnv(env, "PATH"), "PATH="+path)
+	}
+
+	if active != "" {
+		env = append(env, schemata.EnvVar+"="+active)
+	}
+
+	return env
+}
+
+// cleanEnv is the environment of a child that is not a test binary, running in
+// dir: it must not see an outer GOMU_ACTIVE either. PWD is set because the go
+// command trusts it to name the working directory, and the paths of an overlay
+// must be spelled the way the caller spelled dir.
+func cleanEnv(dir string) []string {
+	return append(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), "PWD"), "PWD="+dir)
+}
+
+var (
+	goBinOnce sync.Once
+	goBin     string
+)
+
+// goBinDir returns $GOROOT/bin of the go command on PATH, or "".
+func goBinDir() string {
+	goBinOnce.Do(func() {
+		out, err := exec.Command("go", "env", "GOROOT").Output()
+		if err != nil {
+			return
+		}
+
+		if root := strings.TrimSpace(string(out)); root != "" {
+			goBin = filepath.Join(root, "bin")
+		}
+	})
+
+	return goBin
+}
+
+// rejectedFlags reports whether output is the test binary's complaint about
+// its command line, which it prints before running anything and answers with
+// exit status 2.
+func rejectedFlags(output string, exitCode int) bool {
+	if exitCode != 2 {
+		return false
+	}
+
+	for _, prefix := range []string{"flag provided but not defined", "invalid value ", "flag needs an argument"} {
+		if strings.HasPrefix(output, prefix) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// withoutEnv returns env without the variable name.
+func withoutEnv(env []string, name string) []string {
+	kept := make([]string, 0, len(env))
+
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, name+"=") {
+			kept = append(kept, kv)
+		}
+	}
+
+	return kept
+}
