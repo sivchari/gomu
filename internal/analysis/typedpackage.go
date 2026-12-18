@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/importer"
@@ -85,6 +86,7 @@ type typedPackages struct {
 type typedEntry struct {
 	once sync.Once
 	pkg  *TypedPackage
+	err  error
 }
 
 // Package returns the type-checked package that contains the active file
@@ -92,29 +94,37 @@ type typedEntry struct {
 // the active build, or its package uses cgo, or could not be loaded. The
 // package is loaded, once, on first use.
 func (b *BuildContext) Package(path string) (*TypedPackage, bool) {
+	pkg, err := b.LoadPackage(path)
+
+	return pkg, err == nil
+}
+
+// LoadPackage is Package that says why there is no package: the error names
+// the reason.
+func (b *BuildContext) LoadPackage(path string) (*TypedPackage, error) {
 	if b == nil || !b.IsActive(path) {
-		return nil, false
+		return nil, errors.New("the file is not part of the active build")
 	}
 
 	dir := filepath.Dir(path)
 	if _, ok := b.packageFiles[dir]; !ok {
-		return nil, false
+		return nil, errors.New("the package was not resolved by the go command")
 	}
 
-	pkg := b.typed.load(dir)
-	if pkg == nil {
-		return nil, false
+	pkg, err := b.typed.load(dir)
+	if err != nil {
+		return nil, err
 	}
 
 	if _, ok := pkg.Index(path); !ok {
-		return nil, false
+		return nil, errors.New("the file is not part of the type-checked package")
 	}
 
-	return pkg, true
+	return pkg, nil
 }
 
 // load returns the typed package in dir, loading it if this is the first call.
-func (t *typedPackages) load(dir string) *TypedPackage {
+func (t *typedPackages) load(dir string) (*TypedPackage, error) {
 	t.mu.Lock()
 
 	if t.entries == nil {
@@ -129,14 +139,15 @@ func (t *typedPackages) load(dir string) *TypedPackage {
 
 	t.mu.Unlock()
 
-	e.once.Do(func() { e.pkg = t.loadPackage(dir) })
+	e.once.Do(func() { e.pkg, e.err = t.loadPackage(dir) })
 
-	return e.pkg
+	return e.pkg, e.err
 }
 
 // loadPackage loads the package in dir together with its dependencies, and
-// type-checks it from source. It returns nil if the package cannot be handled.
-func (t *typedPackages) loadPackage(dir string) *TypedPackage {
+// type-checks it from source. The error says why the package cannot be
+// handled.
+func (t *typedPackages) loadPackage(dir string) (*TypedPackage, error) {
 	cfg := &packages.Config{
 		// NeedDeps makes the export data of every dependency available;
 		// without NeedTypes nothing is type-checked by the loader.
@@ -148,8 +159,12 @@ func (t *typedPackages) loadPackage(dir string) *TypedPackage {
 	}
 
 	pkgs, err := packages.Load(cfg, ".")
-	if err != nil || len(pkgs) != 1 {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("the go command could not load the package: %w", err)
+	}
+
+	if len(pkgs) != 1 {
+		return nil, fmt.Errorf("the go command resolved %d packages in %s, want 1", len(pkgs), dir)
 	}
 
 	root := pkgs[0]
@@ -172,15 +187,19 @@ func (t *typedPackages) loadPackage(dir string) *TypedPackage {
 }
 
 // typeCheck parses and type-checks the files of root.
-func (t *typedPackages) typeCheck(root *packages.Package) *TypedPackage {
+func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error) {
 	fset := token.NewFileSet()
 	files := make([]*ast.File, 0, len(root.GoFiles))
 	paths := make(map[string]int, len(root.GoFiles))
 
 	for _, name := range root.GoFiles {
 		f, err := parser.ParseFile(fset, name, nil, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil || importsC(f) {
-			return nil
+		if err != nil {
+			return nil, fmt.Errorf("the package does not parse: %w", err)
+		}
+
+		if importsC(f) {
+			return nil, errors.New("the package uses cgo")
 		}
 
 		paths[filepath.Clean(name)] = len(files)
@@ -188,7 +207,7 @@ func (t *typedPackages) typeCheck(root *packages.Package) *TypedPackage {
 	}
 
 	if len(files) == 0 {
-		return nil
+		return nil, errors.New("the package has no Go files in the active build")
 	}
 
 	imports := make(map[string]string, len(root.Imports))
@@ -231,7 +250,7 @@ func (t *typedPackages) typeCheck(root *packages.Package) *TypedPackage {
 	pkg.Types, _ = conf.Check(root.PkgPath, fset, files, pkg.Info)
 	pkg.Clean = errCount == 0 && len(root.Errors) == 0
 
-	return pkg
+	return pkg, nil
 }
 
 // importsC reports whether f imports "C", which makes it a cgo file whose

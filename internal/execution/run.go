@@ -1,16 +1,21 @@
 package execution
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -65,10 +70,30 @@ type Stats struct {
 	// number the two modes disagreed on.
 	Verified   int
 	Mismatches int
+	// Fallbacks lists every mutant that was built on its own although the run
+	// is in ModeSchemata, with the reason.
+	Fallbacks []Fallback
+}
+
+// Fallback is a mutant built on its own in ModeSchemata, and why.
+type Fallback struct {
+	Mutant mutation.Mutant
+	Reason string
 }
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
+
+	mu        sync.Mutex
+	fallbacks []Fallback
+}
+
+// fallback records why m is built on its own.
+func (c *statsCounters) fallback(m mutation.Mutant, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.fallbacks = append(c.fallbacks, Fallback{Mutant: m, Reason: reason})
 }
 
 // Stats returns what the runs so far did.
@@ -82,7 +107,26 @@ func (e *Engine) Stats() Stats {
 		BaselineFailures: int(e.stats.baselineFailures.Load()),
 		Verified:         int(e.stats.verified.Load()),
 		Mismatches:       int(e.stats.mismatches.Load()),
+		Fallbacks:        e.fallbacks(),
 	}
+}
+
+// fallbacks returns a copy of the recorded fallbacks, in source order.
+func (e *Engine) fallbacks() []Fallback {
+	e.stats.mu.Lock()
+	defer e.stats.mu.Unlock()
+
+	out := slices.Clone(e.stats.fallbacks)
+
+	slices.SortStableFunc(out, func(a, b Fallback) int {
+		return cmp.Or(
+			strings.Compare(a.Mutant.FilePath, b.Mutant.FilePath),
+			a.Mutant.Line-b.Mutant.Line,
+			a.Mutant.Column-b.Mutant.Column,
+		)
+	})
+
+	return out
 }
 
 // SetMode selects how mutants are executed. The default is ModeSchemata.
@@ -137,12 +181,19 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 		r.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
 	}
 
-	if testBinArgs, ok := buildflags.TestBinary(e.testArgs); e.mode == ModeSchemata && ok && e.bc != nil && e.checker != nil {
+	testBinArgs, ok := buildflags.TestBinary(e.testArgs)
+
+	switch {
+	case e.mode != ModeSchemata:
+		r.scheduleOverlay()
+	case !ok:
+		r.scheduleOverlayBecause("a test flag cannot be given to a compiled test binary")
+	case e.bc == nil || e.checker == nil:
+		r.scheduleOverlayBecause("the packages were not type-checked")
+	default:
 		r.testBinArgs = testBinArgs
 		r.ownTimeout = buildflags.HasTestFlag(e.testArgs, "timeout")
 		r.scheduleSchemata()
-	} else {
-		r.scheduleOverlay()
 	}
 
 	r.sched.run(workers)
@@ -184,6 +235,16 @@ func (r *run) finish(i int, result mutation.Result) {
 		r.onResult(i, result)
 		r.reportMu.Unlock()
 	}
+}
+
+// scheduleOverlayBecause is scheduleOverlay for a run that was meant to switch
+// its mutants and cannot, for reason.
+func (r *run) scheduleOverlayBecause(reason string) {
+	for _, m := range r.mutants {
+		r.e.stats.fallback(m, reason)
+	}
+
+	r.scheduleOverlay()
 }
 
 // scheduleOverlay queues, per package, its baseline run and then one go test
@@ -378,6 +439,9 @@ func (r *run) check(g *pkgRun, k int) {
 func (r *run) build(g *pkgRun) {
 	var viable, other []int // indexes into g.members
 
+	// reasons says why a member of other is not switched.
+	reasons := make(map[int]string)
+
 	for k := range g.members {
 		switch {
 		case g.done[k]:
@@ -385,6 +449,8 @@ func (r *run) build(g *pkgRun) {
 			viable = append(viable, k)
 		default:
 			other = append(other, k)
+
+			reasons[k] = "go/types cannot tell whether it compiles: " + g.verdicts[k].Message
 		}
 	}
 
@@ -394,7 +460,7 @@ func (r *run) build(g *pkgRun) {
 
 	r.e.stats.packages.Add(1)
 
-	plan := r.plan(g, viable)
+	plan, planErr := r.plan(g, viable)
 
 	if plan != nil && !plan.noTests && !r.baseline(g, plan) {
 		// The tests do not pass on the original code: every mutant of the
@@ -407,6 +473,10 @@ func (r *run) build(g *pkgRun) {
 	switch {
 	case plan == nil:
 		other = append(other, viable...)
+
+		for _, k := range viable {
+			reasons[k] = planErr
+		}
 	case plan.noTests:
 		// "go test" has nothing to run in such a package, whichever way its
 		// mutants are built.
@@ -419,6 +489,11 @@ func (r *run) build(g *pkgRun) {
 		for _, k := range viable {
 			if _, switched := plan.ids[k]; !switched {
 				other = append(other, k)
+
+				reasons[k] = plan.rewritten.Fallback[k]
+				if reasons[k] == "" {
+					reasons[k] = "the mutant is not in the rewritten package"
+				}
 			}
 		}
 	}
@@ -459,6 +534,7 @@ func (r *run) build(g *pkgRun) {
 			}
 
 			r.e.stats.overlaid.Add(1)
+			r.e.stats.fallback(r.mutants[i], reasons[k])
 
 			verdict := g.verdicts[k]
 			r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &verdict))
@@ -516,15 +592,15 @@ const minMutantLimit = 2 * time.Second
 
 // plan rewrites and builds the package of g for the members viable. It returns
 // nil when the package cannot be handled this way, in which case its mutants
-// are run one by one.
-func (r *run) plan(g *pkgRun, viable []int) *builtPlan {
+// are run one by one, together with the reason.
+func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 	if len(viable) == 0 {
-		return nil
+		return nil, ""
 	}
 
-	pkg, ok := r.e.bc.Package(g.paths[viable[0]])
-	if !ok {
-		return nil
+	pkg, err := r.e.bc.LoadPackage(g.paths[viable[0]])
+	if err != nil {
+		return nil, "the package cannot be rewritten: " + err.Error()
 	}
 
 	inputs := make([]schemata.Input, len(viable))
@@ -533,8 +609,12 @@ func (r *run) plan(g *pkgRun, viable []int) *builtPlan {
 	}
 
 	rewritten, err := schemata.Build(pkg, inputs)
-	if err != nil || len(rewritten.ID) == 0 {
-		return nil
+	if err != nil {
+		return nil, "the package cannot be rewritten: " + strings.TrimPrefix(err.Error(), "schemata: ")
+	}
+
+	if len(rewritten.ID) == 0 {
+		return nil, "no mutant of the package can be switched at run time"
 	}
 
 	stage := filepath.Join(r.e.overlay.baseDir, "pkg_"+strconv.FormatInt(r.nextStage.Add(1), 10))
@@ -544,12 +624,24 @@ func (r *run) plan(g *pkgRun, viable []int) *builtPlan {
 		r.e.stats.buildFailures.Add(1)
 		_ = os.RemoveAll(stage)
 
-		return nil
+		return nil, "the package with its mutants switched in does not build: " + firstLine(err.Error())
 	}
 
 	g.stageDir = stage
 
-	return &builtPlan{bin: bin, ids: rewritten.ID, noTests: bin == "", rewritten: rewritten}
+	return &builtPlan{bin: bin, ids: rewritten.ID, noTests: bin == "", rewritten: rewritten}, ""
+}
+
+// firstLine returns the first line of s that is not blank. compile's errors
+// carry the whole output of the go command; the first line is the error.
+func firstLine(s string) string {
+	for line := range strings.SplitSeq(s, "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			return line
+		}
+	}
+
+	return s
 }
 
 // compile writes the rewritten package into stage and builds its test binary.
@@ -609,12 +701,17 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	r.e.stats.builds.Add(1)
 
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Errorf("go test -c failed: %w\n%s", err, out)
+		return "", fmt.Errorf("go test -c failed: %s: %w", firstLine(string(out)), err)
 	}
 
 	if _, err := os.Stat(bin); err != nil {
-		// "go test -c" writes no binary for a package without tests.
-		return "", nil
+		// "go test -c" writes no binary for a package without tests; any
+		// other error means the build's outcome is unknown.
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+
+		return "", fmt.Errorf("failed to find the test binary: %w", err)
 	}
 
 	return bin, nil

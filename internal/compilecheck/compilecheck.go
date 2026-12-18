@@ -57,9 +57,9 @@ func New(bc *analysis.BuildContext) *Checker {
 // Check type-checks the package of filePath with src as the content of
 // filePath. src must be the whole mutated file.
 func (c *Checker) Check(filePath string, src []byte) Result {
-	pkg, ok := c.bc.Package(filePath)
-	if !ok {
-		return Result{Verdict: Unknown, Message: "package was not type-checked from source"}
+	pkg, err := c.bc.LoadPackage(filePath)
+	if err != nil {
+		return Result{Verdict: Unknown, Message: "package was not type-checked from source: " + err.Error()}
 	}
 
 	// A package that is broken before the mutation would make every mutant
