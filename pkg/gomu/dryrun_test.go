@@ -34,6 +34,15 @@ func TestWriteDryRunFile(t *testing.T) {
 			mutants: nil,
 		},
 		{
+			// A mutant several mutators agree on lists all of them.
+			name: "merged_mutators",
+			file: "foo.go",
+			mutants: []mutation.Mutant{
+				{Line: 4, Column: 2, Mutator: "return", Mutators: []string{"return", "string_literal"}, Type: "return_zero_value", Description: `Replace return "x" with return ""`},
+				{Line: 9, Column: 7, Mutator: "arithmetic", Type: "arithmetic_binary", Description: "Replace + with -"},
+			},
+		},
+		{
 			// Mixes short and long Mutator names so tabwriter padding is locked.
 			name: "alignment",
 			file: "bar.go",

@@ -15,6 +15,7 @@ import (
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/ci"
+	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/history"
 	"github.com/sivchari/gomu/internal/ignore"
@@ -269,7 +270,9 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	e.incrementalAnalyzer.SetBaseSHA(opts.BaseSHA)
 
 	// The same build flags reach discovery, type analysis, the compile check
-	// and go test, so a file the build excludes is never mutated.
+	// and go test, so a file the build excludes is never mutated. The packages
+	// are type-checked once here and reused for mutant generation and for
+	// deciding whether a mutant compiles.
 	buildCtx, err := analysis.LoadBuildContext(absPath, buildflags.Discovery(opts.TestArgs), os.Environ())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to load build configuration: %w", err)
@@ -277,6 +280,10 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 
 	e.incrementalAnalyzer.SetBuildContext(buildCtx)
 	e.mutator.SetBuildContext(buildCtx)
+
+	if e.executor != nil {
+		e.executor.SetCompileChecker(compilecheck.New(buildCtx))
+	}
 
 	// Perform incremental analysis
 	analysisResults, err := e.incrementalAnalyzer.AnalyzeFiles()
@@ -542,7 +549,7 @@ func writeDryRunFile(w io.Writer, file string, mutants []mutation.Mutant) error 
 
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	for _, m := range mutants {
-		fmt.Fprintf(tw, "  L%d:%d\t%s\t%s\n", m.Line, m.Column, m.Mutator, m.Description)
+		fmt.Fprintf(tw, "  L%d:%d\t%s\t%s\n", m.Line, m.Column, m.MutatorLabel(), m.Description)
 	}
 
 	if err := tw.Flush(); err != nil {

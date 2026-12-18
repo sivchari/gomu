@@ -19,6 +19,9 @@ type BuildContext struct {
 	packageFiles map[string][]string
 	// activeFiles is the set of all paths in packageFiles.
 	activeFiles map[string]struct{}
+
+	// typed loads and holds the type-checked form of packages on demand.
+	typed typedPackages
 }
 
 // LoadBuildContext resolves, with the Go tool, the production files that the
@@ -56,6 +59,11 @@ func LoadBuildContext(dir string, buildFlags, env []string) (*BuildContext, erro
 	bc := &BuildContext{
 		packageFiles: make(map[string][]string, len(pkgs)),
 		activeFiles:  make(map[string]struct{}),
+		typed: typedPackages{
+			absDir:     absDir,
+			buildFlags: buildFlags,
+			env:        env,
+		},
 	}
 
 	for _, pkg := range pkgs {

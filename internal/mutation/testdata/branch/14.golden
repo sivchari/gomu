@@ -8,7 +8,7 @@ func branch(n int, x bool) {
 	if n == 0 {
 	}
 
-	if false {
+	if true {
 	}
 
 	if true {

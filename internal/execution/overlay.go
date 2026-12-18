@@ -41,28 +41,52 @@ func NewOverlayMutator() (*OverlayMutator, error) {
 	}, nil
 }
 
+// MutatedSource returns the absolute path of mutant's file and its content
+// with mutant applied, without touching the disk.
+func (om *OverlayMutator) MutatedSource(mutant mutation.Mutant) (originalPath string, mutated []byte, err error) {
+	originalPath, err = filepath.Abs(mutant.FilePath)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to get absolute path: %w", err)
+	}
+
+	src, err := os.ReadFile(originalPath)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to create mutated file: failed to read source file: %w", err)
+	}
+
+	mutated, err = mutation.ApplyMutantToSource(src, originalPath, mutant)
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to create mutated file: failed to apply mutant: %w", err)
+	}
+
+	return originalPath, mutated, nil
+}
+
 // PrepareMutation prepares the mutation execution by creating mutated file and overlay.json.
 func (om *OverlayMutator) PrepareMutation(mutant mutation.Mutant) (*MutationContext, error) {
+	originalPath, mutated, err := om.MutatedSource(mutant)
+	if err != nil {
+		return nil, err
+	}
+
+	return om.StageMutation(mutant, originalPath, mutated)
+}
+
+// StageMutation writes mutated, the content of originalPath with mutant
+// applied (see MutatedSource), and the overlay.json that substitutes it.
+func (om *OverlayMutator) StageMutation(mutant mutation.Mutant, originalPath string, mutated []byte) (*MutationContext, error) {
 	// Create unique directory for this mutant
 	mutantDir := filepath.Join(om.baseDir, fmt.Sprintf("mutant_%s", mutant.ID))
 	if err := os.MkdirAll(mutantDir, 0750); err != nil {
 		return nil, fmt.Errorf("failed to create mutant directory: %w", err)
 	}
 
-	// Get absolute path of original file
-	originalPath, err := filepath.Abs(mutant.FilePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get absolute path: %w", err)
-	}
-
-	// Create mutated file
 	mutatedPath := filepath.Join(mutantDir, filepath.Base(mutant.FilePath))
 
-	if err := om.createMutatedFile(mutant, originalPath, mutatedPath); err != nil {
-		// Cleanup on failure
+	if err := os.WriteFile(mutatedPath, mutated, 0600); err != nil {
 		os.RemoveAll(mutantDir)
 
-		return nil, fmt.Errorf("failed to create mutated file: %w", err)
+		return nil, fmt.Errorf("failed to create mutated file: failed to write mutated file: %w", err)
 	}
 
 	// Generate overlay.json
@@ -99,25 +123,6 @@ func (om *OverlayMutator) CleanupMutation(ctx *MutationContext) error {
 func (om *OverlayMutator) Cleanup() error {
 	if err := os.RemoveAll(om.baseDir); err != nil {
 		return fmt.Errorf("failed to cleanup overlay directory: %w", err)
-	}
-
-	return nil
-}
-
-// createMutatedFile creates a mutated version of the source file.
-func (om *OverlayMutator) createMutatedFile(mutant mutation.Mutant, originalPath, mutatedPath string) error {
-	src, err := os.ReadFile(originalPath)
-	if err != nil {
-		return fmt.Errorf("failed to read source file: %w", err)
-	}
-
-	mutated, err := mutation.ApplyMutantToSource(src, originalPath, mutant)
-	if err != nil {
-		return fmt.Errorf("failed to apply mutant: %w", err)
-	}
-
-	if err := os.WriteFile(mutatedPath, mutated, 0600); err != nil {
-		return fmt.Errorf("failed to write mutated file: %w", err)
 	}
 
 	return nil

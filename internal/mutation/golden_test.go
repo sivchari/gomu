@@ -84,7 +84,14 @@ func runGoldenCase(t *testing.T, name string) {
 	var b strings.Builder
 
 	for i, m := range mutants {
-		fmt.Fprintf(&b, "%02d\t%d:%d\t%s\t%q -> %q\t%s\n", i+1, m.Line, m.Column, m.Type, m.Original, m.Mutated, m.Description)
+		fmt.Fprintf(&b, "%02d\t%d:%d\t%s\t%q -> %q\t%s", i+1, m.Line, m.Column, m.Type, m.Original, m.Mutated, m.Description)
+
+		// Mutants several mutators agree on are marked with all of them.
+		if len(m.Mutators) > 0 {
+			fmt.Fprintf(&b, "\t[%s]", strings.Join(m.Mutators, "+"))
+		}
+
+		b.WriteString("\n")
 	}
 
 	assertGolden(t, filepath.Join(caseDir, mutantsGoldenName), []byte(b.String()))

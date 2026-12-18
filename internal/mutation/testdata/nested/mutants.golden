@@ -1,0 +1,13 @@
+01	3:31	empty_block	"{...}" -> "{}"	Remove all statements in block
+02	4:9	logical_binary	"&&" -> "||"	Replace && with ||
+03	4:9	logical_binary	"&&" -> "||"	Replace && with ||
+04	7:27	empty_block	"{...}" -> "{}"	Remove all statements in block
+05	8:9	arithmetic_binary	"+" -> "*"	Replace + with *
+06	8:9	arithmetic_binary	"+" -> "*"	Replace + with *
+07	8:9	arithmetic_binary	"+" -> "-"	Replace + with -
+08	8:9	arithmetic_binary	"+" -> "-"	Replace + with -
+09	8:9	arithmetic_binary	"+" -> "/"	Replace + with /
+10	8:9	arithmetic_binary	"+" -> "/"	Replace + with /
+11	11:30	empty_block	"{...}" -> "{}"	Remove all statements in block
+12	12:2	return_zero_value	"\"x\"" -> "\"\""	Replace return "x" with return ""	[return+string_literal]
+13	12:2	return_zero_value	"\"x\"" -> "\"\""	Replace return "x" with return ""	[return+string_literal]
