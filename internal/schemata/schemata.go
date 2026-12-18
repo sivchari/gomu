@@ -478,7 +478,11 @@ func (b *builder) check() (map[*site]string, error) {
 			added = append(added, fset.File(f.FileStart))
 		}
 
-		return f, err
+		if err != nil {
+			return f, fmt.Errorf("parse %s: %w", path, err)
+		}
+
+		return f, nil
 	}
 
 	files := slices.Clone(b.pkg.Files)

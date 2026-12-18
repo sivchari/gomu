@@ -205,8 +205,10 @@ wait`)
 	}()
 
 	got := runTestBinary(ctx, binaryRun{bin: bin, dir: t.TempDir(), timeout: time.Minute})
-	if got.Status != mutation.StatusError || got.Error != "interrupted" {
-		t.Errorf("a cancelled run must report %q, got %s %q", "interrupted", got.Status, got.Error)
+	want := "interrupted"
+
+	if got.Status != mutation.StatusError || got.Error != want {
+		t.Errorf("a cancelled run must report %q, got %s %q", want, got.Status, got.Error)
 	}
 
 	waitFor(t, "the child to die", func() bool { return gone(readPid(pidFile)) })

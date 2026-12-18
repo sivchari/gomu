@@ -482,6 +482,7 @@ func (r *run) build(g *pkgRun) {
 		// mutants are built.
 		for _, k := range viable {
 			i := g.members[k]
+
 			r.e.stats.switched.Add(1)
 			r.finish(i, r.runSwitched(g, plan, i, 0))
 		}
@@ -622,9 +623,10 @@ func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 	bin, err := r.compile(g, stage, rewritten)
 	if err != nil {
 		r.e.stats.buildFailures.Add(1)
+
 		_ = os.RemoveAll(stage)
 
-		return nil, "the package with its mutants switched in does not build: " + firstLine(err.Error())
+		return nil, "the package with its mutants switched in does not build: " + err.Error()
 	}
 
 	g.stageDir = stage

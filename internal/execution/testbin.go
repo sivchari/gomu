@@ -83,7 +83,7 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 
 	switch {
 	case ctx.Err() != nil:
-		result.Error = "interrupted"
+		result.Error = errInterrupted
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
 		!run.ownTimeout && limit > 0 && strings.Contains(output, "panic: test timed out after"):
 		result.Status = mutation.StatusTimedOut

@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -30,7 +31,7 @@ func copyTree(t *testing.T, src string) string {
 
 		rel, err := filepath.Rel(src, path)
 		if err != nil {
-			return err
+			return fmt.Errorf("rel %s: %w", path, err)
 		}
 
 		target := filepath.Join(dst, rel)
@@ -40,7 +41,7 @@ func copyTree(t *testing.T, src string) string {
 
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			return fmt.Errorf("read %s: %w", path, err)
 		}
 
 		return os.WriteFile(target, data, 0o600)
@@ -303,5 +304,4 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 	if stats.Overlaid == 0 {
 		t.Error("the fixture has constant expressions and loop posts; some mutants must fall back")
 	}
-
 }

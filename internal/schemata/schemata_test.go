@@ -72,6 +72,7 @@ func runActive(t *testing.T, plan *Plan, bin, dir string, id int) (string, bool)
 
 	cmd := exec.Command(bin, "-test.v", "-test.count=1")
 	cmd.Dir = dir
+
 	cmd.Env = append(os.Environ(), EnvVar+"="+plan.ActiveValue(id))
 
 	out, err := cmd.CombinedOutput()
@@ -641,6 +642,7 @@ func TestBuild_IgnoresAnotherBuildsActiveValue(t *testing.T) {
 	for _, value := range []string{"deadbeef:" + strconv.Itoa(id), strconv.Itoa(id), plan.Nonce + ":x", ""} {
 		cmd := exec.Command(bin, "-test.v", "-test.count=1")
 		cmd.Dir = dir
+
 		cmd.Env = append(os.Environ(), EnvVar+"="+value)
 
 		out, err := cmd.CombinedOutput()

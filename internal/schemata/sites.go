@@ -61,6 +61,13 @@ type variant struct {
 }
 
 // span is a half-open range of bytes of a rewritten file.
+// Reasons a mutant cannot be switched, which are shown to the user.
+const (
+	reasonOperatorDiffers     = "the operator differs from the mutant"
+	reasonUnsupportedOperator = "unsupported operator"
+	reasonNotInBlock          = "not a statement of a block"
+)
+
 type span struct{ start, end int }
 
 // site is one AST node that carries one or more mutants and is rewritten into
@@ -183,7 +190,7 @@ func (b *builder) binary(s *site, n *ast.BinaryExpr) string {
 	for i := range s.vars {
 		v := &s.vars[i]
 		if v.in.Mutant.Original != n.Op.String() {
-			return "the operator differs from the mutant"
+			return reasonOperatorDiffers
 		}
 
 		v.tok = tokenOf(v.in.Mutant.Mutated)
@@ -211,12 +218,12 @@ func (b *builder) arith(s *site, n *ast.BinaryExpr) string {
 	}
 
 	if _, ok := opName(n.Op); !ok || n.Op > token.REM {
-		return "unsupported operator"
+		return reasonUnsupportedOperator
 	}
 
 	for _, v := range s.vars {
 		if v.tok < token.ADD || v.tok > token.REM {
-			return "unsupported operator"
+			return reasonUnsupportedOperator
 		}
 
 		if v.tok == token.REM && kind != kindInteger {
@@ -245,11 +252,11 @@ func (b *builder) bitwise(s *site, n *ast.BinaryExpr) string {
 
 	for _, v := range s.vars {
 		if (v.tok == token.SHL || v.tok == token.SHR) != shift {
-			return "unsupported operator"
+			return reasonUnsupportedOperator
 		}
 
 		if _, ok := opName(v.tok); !ok {
-			return "unsupported operator"
+			return reasonUnsupportedOperator
 		}
 	}
 
@@ -310,7 +317,7 @@ func (b *builder) compare(s *site, n *ast.BinaryExpr) string {
 				return "ordering of a type that is not ordered"
 			}
 		default:
-			return "unsupported operator"
+			return reasonUnsupportedOperator
 		}
 	}
 
@@ -338,7 +345,7 @@ func (b *builder) logical(s *site, n *ast.BinaryExpr) string {
 	case n.Op == token.LOR && v.tok == token.LAND:
 		s.form = formOr
 	default:
-		return "unsupported operator"
+		return reasonUnsupportedOperator
 	}
 
 	// The rewritten form yields an untyped bool, which would silently change
@@ -384,7 +391,7 @@ func (b *builder) unary(s *site, n *ast.UnaryExpr) string {
 // assign prepares a site for a compound assignment.
 func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
 	if !nc.inStmtList {
-		return "not a statement of a block"
+		return reasonNotInBlock
 	}
 
 	if len(n.Lhs) != 1 || len(n.Rhs) != 1 || n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
@@ -401,7 +408,7 @@ func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
 		}
 
 		if v.in.Mutant.Original != n.Tok.String() {
-			return "the operator differs from the mutant"
+			return reasonOperatorDiffers
 		}
 
 		tok := tokenOf(v.in.Mutant.Mutated)
@@ -421,7 +428,7 @@ func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
 // incDec prepares a site for x++ and x--.
 func (b *builder) incDec(s *site, n *ast.IncDecStmt, nc nodeContext) string {
 	if !nc.inStmtList {
-		return "not a statement of a block"
+		return reasonNotInBlock
 	}
 
 	if len(s.vars) != 1 || s.vars[0].in.Mutant.Type != typeArithIncDec {
@@ -430,12 +437,12 @@ func (b *builder) incDec(s *site, n *ast.IncDecStmt, nc nodeContext) string {
 
 	v := &s.vars[0]
 	if v.in.Mutant.Original != n.Tok.String() {
-		return "the operator differs from the mutant"
+		return reasonOperatorDiffers
 	}
 
 	tok := tokenOf(v.in.Mutant.Mutated)
 	if (tok != token.INC && tok != token.DEC) || tok == n.Tok {
-		return "unsupported operator"
+		return reasonUnsupportedOperator
 	}
 
 	v.text = tok.String()
@@ -470,7 +477,7 @@ func (b *builder) cond(s *site, cond ast.Expr, typ string, f form) string {
 // branch prepares a site for a break or continue.
 func (b *builder) branch(s *site, n *ast.BranchStmt, nc nodeContext) string {
 	if !nc.inStmtList {
-		return "not a statement of a block"
+		return reasonNotInBlock
 	}
 
 	if n.Label != nil || (n.Tok != token.BREAK && n.Tok != token.CONTINUE) {

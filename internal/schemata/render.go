@@ -50,10 +50,9 @@ func (b *builder) render(fi *fileInfo) {
 // nest links each site to the sites directly inside it and returns the sites
 // that are inside no other. sites must be ordered by start, outer first.
 func nest(sites []*site) []*site {
-	var (
-		top   []*site
-		stack []*site
-	)
+	var top []*site
+
+	stack := make([]*site, 0, len(sites))
 
 	for _, s := range sites {
 		for len(stack) > 0 && stack[len(stack)-1].end <= s.start {
