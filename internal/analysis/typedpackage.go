@@ -33,6 +33,9 @@ type TypedPackage struct {
 	Sizes types.Sizes
 	// GoVersion is the language version of the module ("go1.21"), or empty.
 	GoVersion string
+	// ModulePath and ModuleDir are the import path and the root directory of
+	// the module that holds the package; both are empty outside a module.
+	ModulePath, ModuleDir string
 	// Clean reports that Files type-checked without any error, which is what
 	// allows a mutant's errors to be blamed on the mutant.
 	Clean bool
@@ -210,6 +213,10 @@ func (t *typedPackages) typeCheck(root *packages.Package) *TypedPackage {
 
 	if root.Module != nil && root.Module.GoVersion != "" {
 		pkg.GoVersion = "go" + root.Module.GoVersion
+	}
+
+	if root.Module != nil {
+		pkg.ModulePath, pkg.ModuleDir = root.Module.Path, root.Module.Dir
 	}
 
 	errCount := 0
