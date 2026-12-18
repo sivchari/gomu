@@ -1,0 +1,652 @@
+package schemata
+
+import (
+	"fmt"
+	"go/ast"
+	"go/token"
+	"go/types"
+	"strconv"
+)
+
+// Mutant types the rewriter knows how to switch at run time. They are the Type
+// values of the mutants the corresponding mutators produce.
+const (
+	typeArithBinary  = "arithmetic_binary"
+	typeArithAssign  = "arithmetic_assign"
+	typeArithIncDec  = "arithmetic_incdec"
+	typeBitBinary    = "bitwise_binary"
+	typeBitAssign    = "bitwise_assign"
+	typeCondBinary   = "conditional_binary"
+	typeLogicBinary  = "logical_binary"
+	typeLogicNot     = "logical_not_removal"
+	typeInvertNeg    = "invert_negatives"
+	typeSelfAssign   = "remove_self_assignments"
+	typeBranchCond   = "branch_condition"
+	typeLoopCond     = "loop_condition"
+	typeBreakCont    = "break_continue"
+	typeErrorNilify  = "error_nilify"
+	universeErrorStr = "error"
+)
+
+// form is the shape of the code a site is rewritten to.
+type form int
+
+const (
+	formArith  form = iota // gomuArithI/N(gomuOp(...), x, y)
+	formBit                // gomuBit(gomuOp(...), x, y)
+	formShift              // gomuShift[T](gomuOp(...), x, y)
+	formCmp                // gomuCmpO/E(gomuOp(...), x, y)
+	formCmpXor             // ((x == y) != (gomuActive == id))
+	formAnd                // short-circuit && that becomes ||
+	formOr                 // short-circuit || that becomes &&
+	formNot                // ((x) == (gomuActive == id))
+	formNeg                // gomuNeg(id, x)
+	formAssign             // if gomuActive == id { x -= y } else { x += y }
+	formIncDec             // if gomuActive == id { x-- } else { x++ }
+	formIf                 // if (gomuActive == t) || (gomuActive != f && (cond)) {
+	formFor                // for (gomuActive == t) || (gomuActive != f && (cond)) {
+	formBranch             // if gomuActive == id { continue } else { break }
+	formReturn             // return gomuErr(id, err)
+)
+
+// variant is one mutant of a site.
+type variant struct {
+	in Input
+	// id is the value of GOMU_ACTIVE that switches the variant on.
+	id int
+	// tok is the operator the variant selects through the operator table.
+	tok token.Token
+	// text is the replacement operator for the statement forms.
+	text string
+}
+
+// span is a half-open range of bytes of a rewritten file.
+type span struct{ start, end int }
+
+// site is one AST node that carries one or more mutants and is rewritten into
+// a form that selects between them at run time.
+type site struct {
+	file       *fileInfo
+	node       ast.Node
+	start, end int // byte offsets of node in the original file
+	form       form
+	vars       []variant
+	// fn is the helper called by the expression forms, with type arguments.
+	fn string
+	// orig is the node's own operator, for the forms that pass it to gomuOp.
+	orig token.Token
+	// demoted is why the site is not rewritten; empty while it is.
+	demoted string
+
+	kids  []*site // directly nested live sites, ordered by start
+	spans []span  // where the site was written in the rewritten file
+}
+
+// lo and hi are the first and last ID of the site; its IDs are consecutive.
+func (s *site) lo() int { return s.vars[0].id }
+func (s *site) hi() int { return s.vars[len(s.vars)-1].id }
+
+// newSite builds the site for node from the mutants generated at it, or
+// reports why they cannot be switched at run time. ctx is node's position in
+// the tree.
+func (b *builder) newSite(fi *fileInfo, nc nodeContext, inputs []Input) (*site, string) {
+	if b.callsRecover(nc.node) {
+		// recover only works when called directly by a deferred function, and
+		// the position of a call in a rewritten expression is not worth the risk.
+		return nil, "the code calls recover"
+	}
+
+	s := &site{file: fi, node: nc.node}
+	s.start, s.end, _ = offsets(fi.tok, nc.node)
+
+	for _, in := range inputs {
+		s.vars = append(s.vars, variant{in: in})
+	}
+
+	var reason string
+
+	switch n := nc.node.(type) {
+	case *ast.BinaryExpr:
+		reason = b.binary(s, n)
+	case *ast.UnaryExpr:
+		reason = b.unary(s, n)
+	case *ast.AssignStmt:
+		reason = b.assign(s, n, nc)
+	case *ast.IncDecStmt:
+		reason = b.incDec(s, n, nc)
+	case *ast.IfStmt:
+		reason = b.cond(s, n.Cond, typeBranchCond, formIf)
+	case *ast.ForStmt:
+		reason = b.cond(s, n.Cond, typeLoopCond, formFor)
+	case *ast.BranchStmt:
+		reason = b.branch(s, n, nc)
+	case *ast.ReturnStmt:
+		reason = b.returns(s, n)
+	default:
+		reason = fmt.Sprintf("%T is not rewritten", nc.node)
+	}
+
+	if reason != "" {
+		return nil, reason
+	}
+
+	return s, ""
+}
+
+// callsRecover reports whether n contains a call of the builtin recover.
+func (b *builder) callsRecover(n ast.Node) bool {
+	found := false
+
+	ast.Inspect(n, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return !found
+		}
+
+		if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "recover" {
+			if _, builtin := b.pkg.Info.Uses[id].(*types.Builtin); builtin {
+				found = true
+			}
+		}
+
+		return !found
+	})
+
+	return found
+}
+
+// uniformType returns the single mutant Type of s's variants.
+func uniformType(s *site) (string, bool) {
+	t := s.vars[0].in.Mutant.Type
+	for _, v := range s.vars[1:] {
+		if v.in.Mutant.Type != t {
+			return "", false
+		}
+	}
+
+	return t, true
+}
+
+// binary prepares a site for a binary expression.
+func (b *builder) binary(s *site, n *ast.BinaryExpr) string {
+	if b.isConst(n) {
+		return "constant expression"
+	}
+
+	typ, ok := uniformType(s)
+	if !ok {
+		return "mutants of different kinds at one expression"
+	}
+
+	s.orig = n.Op
+
+	for i := range s.vars {
+		v := &s.vars[i]
+		if v.in.Mutant.Original != n.Op.String() {
+			return "the operator differs from the mutant"
+		}
+
+		v.tok = tokenOf(v.in.Mutant.Mutated)
+	}
+
+	switch typ {
+	case typeArithBinary:
+		return b.arith(s, n)
+	case typeBitBinary:
+		return b.bitwise(s, n)
+	case typeCondBinary:
+		return b.compare(s, n)
+	case typeLogicBinary:
+		return b.logical(s, n)
+	}
+
+	return "unsupported mutant type " + typ
+}
+
+// arith prepares a site for + - * / %.
+func (b *builder) arith(s *site, n *ast.BinaryExpr) string {
+	kind := numKind(b.typeOf(n))
+	if kind == 0 {
+		return "operands are not of a plain numeric type"
+	}
+
+	if _, ok := opName(n.Op); !ok || n.Op > token.REM {
+		return "unsupported operator"
+	}
+
+	for _, v := range s.vars {
+		if v.tok < token.ADD || v.tok > token.REM {
+			return "unsupported operator"
+		}
+
+		if v.tok == token.REM && kind != kindInteger {
+			return "remainder of a non-integer"
+		}
+	}
+
+	s.form = formArith
+	s.fn = rtAlias + ".ArithI"
+
+	if kind != kindInteger {
+		s.fn = rtAlias + ".ArithN"
+	}
+
+	return ""
+}
+
+// bitwise prepares a site for & | ^ &^ << >>.
+func (b *builder) bitwise(s *site, n *ast.BinaryExpr) string {
+	t := b.typeOf(n)
+	if numKind(t) != kindInteger {
+		return "operands are not of a plain integer type"
+	}
+
+	shift := n.Op == token.SHL || n.Op == token.SHR
+
+	for _, v := range s.vars {
+		if (v.tok == token.SHL || v.tok == token.SHR) != shift {
+			return "unsupported operator"
+		}
+
+		if _, ok := opName(v.tok); !ok {
+			return "unsupported operator"
+		}
+	}
+
+	if !shift {
+		s.form = formBit
+		s.fn = rtAlias + ".Bit"
+
+		return ""
+	}
+
+	name, ok := b.typeText(s.file, t)
+	if !ok {
+		return "the type of the shifted operand cannot be written"
+	}
+
+	s.form = formShift
+	s.fn = rtAlias + ".Shift[" + name + "]"
+
+	return ""
+}
+
+// compare prepares a site for == != < <= > >=.
+func (b *builder) compare(s *site, n *ast.BinaryExpr) string {
+	if len(s.vars) == 1 {
+		v := s.vars[0]
+		if (n.Op == token.EQL && v.tok == token.NEQ) || (n.Op == token.NEQ && v.tok == token.EQL) {
+			// Negating a comparison needs no operand type, so it also covers
+			// comparisons with nil.
+			s.form = formCmpXor
+
+			return ""
+		}
+	}
+
+	t := b.typeOf(n.X)
+	if isUntyped(t) {
+		t = b.typeOf(n.Y)
+	}
+
+	if t == nil || isUntyped(t) {
+		return "the operand type is unknown"
+	}
+
+	if _, isParam := types.Unalias(t).(*types.TypeParam); isParam {
+		return "operands of a type parameter type"
+	}
+
+	ordered := false
+	if basic, ok := t.Underlying().(*types.Basic); ok && basic.Info()&types.IsOrdered != 0 {
+		ordered = true
+	}
+
+	for _, v := range s.vars {
+		switch v.tok {
+		case token.EQL, token.NEQ:
+		case token.LSS, token.LEQ, token.GTR, token.GEQ:
+			if !ordered {
+				return "ordering of a type that is not ordered"
+			}
+		default:
+			return "unsupported operator"
+		}
+	}
+
+	s.form = formCmp
+	s.fn = rtAlias + ".CmpE"
+
+	if ordered {
+		s.fn = rtAlias + ".CmpO"
+	}
+
+	return ""
+}
+
+// logical prepares a site for && and ||.
+func (b *builder) logical(s *site, n *ast.BinaryExpr) string {
+	if len(s.vars) != 1 {
+		return "more than one logical mutant at an expression"
+	}
+
+	v := s.vars[0]
+
+	switch {
+	case n.Op == token.LAND && v.tok == token.LOR:
+		s.form = formAnd
+	case n.Op == token.LOR && v.tok == token.LAND:
+		s.form = formOr
+	default:
+		return "unsupported operator"
+	}
+
+	// The rewritten form yields an untyped bool, which would silently change
+	// the type of an expression of a named boolean type.
+	if !isPlainBool(b.typeOf(n)) || !isPlainBool(b.typeOf(n.X)) || !isPlainBool(b.typeOf(n.Y)) {
+		return "operands are not of type bool"
+	}
+
+	return ""
+}
+
+// unary prepares a site for !x and -x.
+func (b *builder) unary(s *site, n *ast.UnaryExpr) string {
+	if b.isConst(n) {
+		return "constant expression"
+	}
+
+	typ, ok := uniformType(s)
+	if !ok || len(s.vars) != 1 {
+		return "more than one mutant at an expression"
+	}
+
+	switch {
+	case typ == typeLogicNot && n.Op == token.NOT:
+		if !isPlainBool(b.typeOf(n)) || !isPlainBool(b.typeOf(n.X)) {
+			return "operand is not of type bool"
+		}
+
+		s.form = formNot
+	case typ == typeInvertNeg && n.Op == token.SUB:
+		if numKind(b.typeOf(n)) == 0 {
+			return "operand is not of a plain numeric type"
+		}
+
+		s.form = formNeg
+	default:
+		return "unsupported mutant type " + typ
+	}
+
+	return ""
+}
+
+// assign prepares a site for a compound assignment.
+func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
+	if !nc.inStmtList {
+		return "not a statement of a block"
+	}
+
+	if len(n.Lhs) != 1 || len(n.Rhs) != 1 || n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
+		return "not a compound assignment"
+	}
+
+	for i := range s.vars {
+		v := &s.vars[i]
+
+		switch v.in.Mutant.Type {
+		case typeArithAssign, typeBitAssign, typeSelfAssign:
+		default:
+			return "unsupported mutant type " + v.in.Mutant.Type
+		}
+
+		if v.in.Mutant.Original != n.Tok.String() {
+			return "the operator differs from the mutant"
+		}
+
+		tok := tokenOf(v.in.Mutant.Mutated)
+		if tok == token.ILLEGAL {
+			return "unknown operator " + v.in.Mutant.Mutated
+		}
+
+		v.text = tok.String()
+	}
+
+	s.form = formAssign
+	s.orig = n.Tok
+
+	return ""
+}
+
+// incDec prepares a site for x++ and x--.
+func (b *builder) incDec(s *site, n *ast.IncDecStmt, nc nodeContext) string {
+	if !nc.inStmtList {
+		return "not a statement of a block"
+	}
+
+	if len(s.vars) != 1 || s.vars[0].in.Mutant.Type != typeArithIncDec {
+		return "unsupported mutant type"
+	}
+
+	v := &s.vars[0]
+	if v.in.Mutant.Original != n.Tok.String() {
+		return "the operator differs from the mutant"
+	}
+
+	tok := tokenOf(v.in.Mutant.Mutated)
+	if (tok != token.INC && tok != token.DEC) || tok == n.Tok {
+		return "unsupported operator"
+	}
+
+	v.text = tok.String()
+	s.form = formIncDec
+	s.orig = n.Tok
+
+	return ""
+}
+
+// cond prepares a site that forces an if or for condition to true or false.
+func (b *builder) cond(s *site, cond ast.Expr, typ string, f form) string {
+	if cond == nil {
+		return "no condition"
+	}
+
+	for i := range s.vars {
+		v := &s.vars[i]
+		if v.in.Mutant.Type != typ {
+			return "unsupported mutant type " + v.in.Mutant.Type
+		}
+
+		if m := v.in.Mutant.Mutated; m != "true" && m != "false" {
+			return "unsupported replacement " + m
+		}
+	}
+
+	s.form = f
+
+	return ""
+}
+
+// branch prepares a site for a break or continue.
+func (b *builder) branch(s *site, n *ast.BranchStmt, nc nodeContext) string {
+	if !nc.inStmtList {
+		return "not a statement of a block"
+	}
+
+	if n.Label != nil || (n.Tok != token.BREAK && n.Tok != token.CONTINUE) {
+		return "not a plain break or continue"
+	}
+
+	if len(s.vars) != 1 || s.vars[0].in.Mutant.Type != typeBreakCont {
+		return "unsupported mutant type"
+	}
+
+	v := &s.vars[0]
+	if v.in.Mutant.Original != n.Tok.String() {
+		return "the keyword differs from the mutant"
+	}
+
+	v.text = v.in.Mutant.Mutated
+	if v.text != "break" && v.text != "continue" || v.text == n.Tok.String() {
+		return "unsupported replacement " + v.text
+	}
+
+	s.form = formBranch
+	s.orig = n.Tok
+
+	return ""
+}
+
+// returns prepares a site that replaces returned errors with nil.
+func (b *builder) returns(s *site, n *ast.ReturnStmt) string {
+	errType := types.Universe.Lookup(universeErrorStr).Type()
+	seen := make(map[int]bool, len(s.vars))
+
+	for _, v := range s.vars {
+		m := v.in.Mutant
+		if m.Type != typeErrorNilify {
+			return "unsupported mutant type " + m.Type
+		}
+
+		if m.Operand < 0 || m.Operand >= len(n.Results) || seen[m.Operand] {
+			return "the result is not there"
+		}
+
+		seen[m.Operand] = true
+
+		ident, ok := n.Results[m.Operand].(*ast.Ident)
+		if !ok || ident.Name != m.Original {
+			return "the result is not the named identifier"
+		}
+
+		if t := b.typeOf(ident); t == nil || !types.Identical(t, errType) {
+			return "the result is not of type error"
+		}
+	}
+
+	s.form = formReturn
+
+	return ""
+}
+
+// typeOf returns the type go/types recorded for e, or nil.
+func (b *builder) typeOf(e ast.Expr) types.Type {
+	tv, ok := b.pkg.Info.Types[e]
+	if !ok {
+		return nil
+	}
+
+	return tv.Type
+}
+
+// isConst reports whether e is a constant expression, which cannot be replaced
+// by a call.
+func (b *builder) isConst(e ast.Expr) bool {
+	tv, ok := b.pkg.Info.Types[e]
+
+	return !ok || tv.Value != nil
+}
+
+const (
+	kindInteger = 1
+	kindOther   = 2
+)
+
+// numKind classifies t as an integer type (kindInteger), a floating-point or
+// complex type (kindOther), or neither (0). Type parameters and untyped
+// values are neither.
+func numKind(t types.Type) int {
+	if t == nil {
+		return 0
+	}
+
+	basic, ok := t.Underlying().(*types.Basic)
+	if !ok {
+		return 0
+	}
+
+	switch info := basic.Info(); {
+	case info&types.IsUntyped != 0:
+		return 0
+	case info&types.IsInteger != 0:
+		return kindInteger
+	case info&(types.IsFloat|types.IsComplex) != 0:
+		return kindOther
+	}
+
+	return 0
+}
+
+// isUntyped reports whether t is an untyped basic type, nil included.
+func isUntyped(t types.Type) bool {
+	basic, ok := t.(*types.Basic)
+
+	return ok && basic.Info()&types.IsUntyped != 0
+}
+
+// isPlainBool reports whether t is bool or untyped bool, but not a named type
+// whose underlying type is bool.
+func isPlainBool(t types.Type) bool {
+	basic, ok := t.(*types.Basic)
+
+	return ok && basic.Info()&types.IsBoolean != 0
+}
+
+// tokenOf returns the operator spelled s, or token.ILLEGAL.
+func tokenOf(s string) token.Token {
+	for tok := token.ADD; tok <= token.TILDE; tok++ {
+		if tok.String() == s {
+			return tok
+		}
+	}
+
+	return token.ILLEGAL
+}
+
+// typeText writes t as it can be named in file fi, for use as a type argument.
+// It reports false for the types it cannot name: unexported types of other
+// packages, types declared inside functions, instantiated generic types and
+// types of packages the file does not import.
+func (b *builder) typeText(fi *fileInfo, t types.Type) (string, bool) {
+	switch t := types.Unalias(t).(type) {
+	case *types.Basic:
+		if t.Info()&types.IsUntyped != 0 || t.Kind() == types.UnsafePointer {
+			return "", false
+		}
+
+		return t.Name(), true
+	case *types.Named:
+		obj := t.Obj()
+		if t.TypeArgs().Len() > 0 || obj.Pkg() == nil || obj.Parent() != obj.Pkg().Scope() {
+			return "", false
+		}
+
+		if obj.Pkg() == b.pkg.Types {
+			return obj.Name(), true
+		}
+
+		if !obj.Exported() {
+			return "", false
+		}
+
+		for _, imp := range fi.ast.Imports {
+			path, err := strconv.Unquote(imp.Path.Value)
+			if err != nil || path != obj.Pkg().Path() {
+				continue
+			}
+
+			switch {
+			case imp.Name == nil:
+				return obj.Pkg().Name() + "." + obj.Name(), true
+			case imp.Name.Name == "_":
+				return "", false
+			case imp.Name.Name == ".":
+				return obj.Name(), true
+			default:
+				return imp.Name.Name + "." + obj.Name(), true
+			}
+		}
+	}
+
+	return "", false
+}
