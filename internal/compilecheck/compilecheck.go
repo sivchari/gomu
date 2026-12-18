@@ -104,9 +104,11 @@ func typeCheck(pkg *analysis.TypedPackage, files []*ast.File) Result {
 			imp, err := pkg.Import(path)
 			if err != nil {
 				missing = err
+
+				return nil, fmt.Errorf("import %q: %w", path, err)
 			}
 
-			return imp, err
+			return imp, nil
 		}),
 		Sizes:     pkg.Sizes,
 		GoVersion: pkg.GoVersion,
