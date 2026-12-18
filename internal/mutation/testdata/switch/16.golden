@@ -12,7 +12,12 @@ func classify(x int) string {
 }
 
 func tagless(x int) string {
+	switch {
+	case x > 0:
 
+	default:
+		return "non-positive"
+	}
 }
 
 func withNilCase(err error) error {

@@ -1096,7 +1096,7 @@ const htmlTemplate = `<!DOCTYPE html>
                         <div class="mutant-header">
                             <div class="mutant-location">{{.Mutant.FilePath}}:{{.Mutant.Line}}:{{.Mutant.Column}}</div>
                             <div class="mutant-badges">
-                                <div class="mutant-type">{{.Mutant.DisplayName}}</div>
+                                <div class="mutant-type">{{.Mutant.MutatorLabel}}</div>
                                 <div class="mutant-status {{.Status}}">{{.Status}}</div>
                             </div>
                         </div>

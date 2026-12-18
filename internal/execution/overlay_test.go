@@ -91,6 +91,12 @@ var stringLiteralSrc string
 //go:embed testdata/stringliteral_empty.go
 var stringLiteralEmptySrc string
 
+//go:embed testdata/stringliteral_var.go
+var stringLiteralVarSrc string
+
+//go:embed testdata/stringliteral_var_empty.go
+var stringLiteralVarEmptySrc string
+
 //go:embed testdata/loopcondition.go
 var loopConditionSrc string
 
@@ -635,12 +641,22 @@ func TestMutateAndApplyIntegration(t *testing.T) {
 			want:       boundaryIncSrc,
 		},
 		{
-			name:       "non-empty string replaced with empty string",
+			// return and string_literal both produce this change, so the one
+			// mutant that is left is the return mutant (it names both).
+			name:       "returned string replaced with empty string",
 			src:        stringLiteralSrc,
-			mutantType: "string_literal",
+			mutantType: "return_zero_value",
 			original:   `"hello"`,
 			mutated:    `""`,
 			want:       stringLiteralEmptySrc,
+		},
+		{
+			name:       "non-empty string replaced with empty string",
+			src:        stringLiteralVarSrc,
+			mutantType: "string_literal",
+			original:   `"hello"`,
+			mutated:    `""`,
+			want:       stringLiteralVarEmptySrc,
 		},
 		{
 			name:       "loop condition replaced with false",

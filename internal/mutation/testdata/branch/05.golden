@@ -5,5 +5,15 @@ func f() int {
 }
 
 func branch(n int, x bool) {
+	if false {
+	}
 
+	if x {
+	}
+
+	if true {
+	}
+
+	if a := f(); a > 0 {
+	}
 }

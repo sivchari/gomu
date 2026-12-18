@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"os"
+	"strings"
 
 	"github.com/sivchari/gomu/internal/analysis"
 )
@@ -38,14 +40,18 @@ type Mutant struct {
 	// Operand selects which child of the target node is mutated when it has
 	// several candidates, for example the index into a return statement's
 	// results. It is zero for mutators that change the node itself.
-	Operand     int    `json:"operand,omitempty"`
-	Type        string `json:"type"`
-	Mutator     string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
-	Original    string `json:"original"`
-	Mutated     string `json:"mutated"`
-	Description string `json:"description"`
-	Context     string `json:"context,omitempty"`  // Source code context around the mutation
-	Function    string `json:"function,omitempty"` // Function name containing the mutation
+	Operand int    `json:"operand,omitempty"`
+	Type    string `json:"type"`
+	Mutator string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
+	// Mutators lists every mutator that produced this same change, Mutator
+	// first, when mutants of several mutators were merged into this one. It is
+	// empty otherwise: use AllMutators.
+	Mutators    []string `json:"mutators,omitempty"`
+	Original    string   `json:"original"`
+	Mutated     string   `json:"mutated"`
+	Description string   `json:"description"`
+	Context     string   `json:"context,omitempty"`  // Source code context around the mutation
+	Function    string   `json:"function,omitempty"` // Function name containing the mutation
 }
 
 // DisplayName returns the label shown to users for this mutant: the mutator
@@ -56,6 +62,30 @@ func (m Mutant) DisplayName() string {
 	}
 
 	return m.Type
+}
+
+// AllMutators returns the names of every mutator that produced this mutant,
+// Mutator first.
+func (m Mutant) AllMutators() []string {
+	if len(m.Mutators) > 0 {
+		return m.Mutators
+	}
+
+	if m.Mutator == "" {
+		return nil
+	}
+
+	return []string{m.Mutator}
+}
+
+// MutatorLabel returns the mutator names shown to users, joined with "+" when
+// several mutators produced this mutant.
+func (m Mutant) MutatorLabel() string {
+	if len(m.Mutators) > 0 {
+		return strings.Join(m.Mutators, "+")
+	}
+
+	return m.DisplayName()
 }
 
 // Result represents the result of testing a mutant.
@@ -178,10 +208,7 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 					locate(fileInfo.FileSet, node, &mutants[i])
 
-					// The ID is assigned after filtering so rejected mutants
-					// never leave gaps or duplicates.
 					if typeChecker.IsValidMutation(node, mutants[i]) {
-						mutants[i].ID = fmt.Sprintf("%s_%d", filePath, len(allMutants))
 						allMutants = append(allMutants, mutants[i])
 					}
 				}
@@ -190,6 +217,19 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 		return true
 	})
+
+	src, err := os.ReadFile(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
+	}
+
+	allMutants = mergeDuplicates(src, filePath, allMutants)
+
+	// IDs are assigned last so rejected and merged mutants never leave gaps
+	// or duplicates.
+	for i := range allMutants {
+		allMutants[i].ID = fmt.Sprintf("%s_%d", filePath, i)
+	}
 
 	return allMutants, nil
 }

@@ -14,7 +14,7 @@ func loopCondition(n int, xs []int) {
 	}
 
 	for true {
-
+		continue
 	}
 
 	for range xs {
