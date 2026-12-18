@@ -63,8 +63,11 @@ func (m *ReturnMutator) Mutate(node ast.Node, fset *token.FileSet) []Mutant {
 
 	var mutants []Mutant
 
-	for _, expr := range stmt.Results {
-		mutants = append(mutants, m.mutateExpr(expr, pos)...)
+	for i, expr := range stmt.Results {
+		for _, mutant := range m.mutateExpr(expr, pos) {
+			mutant.Operand = i
+			mutants = append(mutants, mutant)
+		}
 	}
 
 	return mutants
@@ -127,20 +130,15 @@ func (m *ReturnMutator) mutateBasicLit(lit *ast.BasicLit, pos token.Position) []
 	}}
 }
 
-// Apply applies the mutation to the given AST node.
+// Apply applies the mutation to the result of the return statement selected
+// by mutant.Operand.
 func (m *ReturnMutator) Apply(node ast.Node, mutant Mutant) bool {
 	stmt, ok := node.(*ast.ReturnStmt)
-	if !ok {
+	if !ok || mutant.Operand < 0 || mutant.Operand >= len(stmt.Results) {
 		return false
 	}
 
-	for _, expr := range stmt.Results {
-		if m.applyToExpr(expr, mutant) {
-			return true
-		}
-	}
-
-	return false
+	return m.applyToExpr(stmt.Results[mutant.Operand], mutant)
 }
 
 func (m *ReturnMutator) applyToExpr(expr ast.Expr, mutant Mutant) bool {

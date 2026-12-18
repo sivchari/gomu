@@ -76,14 +76,16 @@ func (tc *TypeChecker) isValidErrorNilifyMutation(node ast.Node, mutant Mutant) 
 		return false
 	}
 
-	var ident *ast.Ident
+	ident := nilifyOperand(stmt, mutant)
+	if ident == nil {
+		// A mutant built without an Operand targets the first result named so.
+		for _, expr := range stmt.Results {
+			id, ok := expr.(*ast.Ident)
+			if ok && id.Name == mutant.Original {
+				ident = id
 
-	for _, expr := range stmt.Results {
-		id, ok := expr.(*ast.Ident)
-		if ok && id.Name == mutant.Original {
-			ident = id
-
-			break
+				break
+			}
 		}
 	}
 

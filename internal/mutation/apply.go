@@ -13,8 +13,11 @@ import (
 
 // ApplyMutantToSource returns src with mutant applied, gofmt-formatted.
 //
-// The target node is the first one whose position equals mutant.Line:Column;
-// the registered mutators are tried in registry order, CursorApplier first.
+// The target node is the one whose byte span and type equal mutant's
+// StartOffset, EndOffset and NodeType, so the inner and outer node of
+// "a && b && c" are told apart. A mutant without a NodeType is matched on
+// Line:Column instead, first node wins. The registered mutators are tried in
+// registry order, CursorApplier first.
 func ApplyMutantToSource(src []byte, filename string, mutant Mutant) ([]byte, error) {
 	fset := token.NewFileSet()
 
@@ -26,6 +29,7 @@ func ApplyMutantToSource(src []byte, filename string, mutant Mutant) ([]byte, er
 	mutators := getAllMutators()
 
 	mutated := false
+	tokFile := fset.File(file.FileStart)
 
 	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
 		if mutated {
@@ -37,8 +41,7 @@ func ApplyMutantToSource(src []byte, filename string, mutant Mutant) ([]byte, er
 			return true
 		}
 
-		pos := fset.Position(node.Pos())
-		if pos.Line == mutant.Line && pos.Column == mutant.Column {
+		if matchesNode(fset, tokFile, node, mutant) {
 			mutated = applyMutantToNode(mutators, node, func(replacement ast.Node) {
 				c.Replace(replacement)
 			}, mutant)
@@ -48,7 +51,8 @@ func ApplyMutantToSource(src []byte, filename string, mutant Mutant) ([]byte, er
 	})
 
 	if !mutated {
-		return nil, fmt.Errorf("failed to find mutation target at %s:%d:%d", filename, mutant.Line, mutant.Column)
+		return nil, fmt.Errorf("failed to find mutation target at %s:%d:%d (%s, bytes %d-%d)",
+			filename, mutant.Line, mutant.Column, mutant.NodeType, mutant.StartOffset, mutant.EndOffset)
 	}
 
 	var buf bytes.Buffer
