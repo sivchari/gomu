@@ -9,10 +9,8 @@
 09	15:31	empty_block	"{...}" -> "{}"	Remove all statements in block
 10	16:2	return_zero_value	"1.5" -> "0"	Replace return 1.5 with return 0
 11	19:28	empty_block	"{...}" -> "{}"	Remove all statements in block
-12	20:2	return_zero_value	"\"s\"" -> "\"\""	Replace return "s" with return ""
-13	20:9	string_literal	"\"s\"" -> "\"\""	Replace string literal "s" with ""
-14	23:41	empty_block	"{...}" -> "{}"	Remove all statements in block
-15	27:32	empty_block	"{...}" -> "{}"	Remove all statements in block
-16	28:2	return_zero_value	"\"a\"" -> "\"\""	Replace return "a" with return ""
-17	28:9	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
-18	28:12	string_literal	"\"a\"" -> "\"\""	Replace string literal "a" with ""
+12	20:2	return_zero_value	"\"s\"" -> "\"\""	Replace return "s" with return ""	[return+string_literal]
+13	23:41	empty_block	"{...}" -> "{}"	Remove all statements in block
+14	27:32	empty_block	"{...}" -> "{}"	Remove all statements in block
+15	28:2	return_zero_value	"\"a\"" -> "\"\""	Replace return "a" with return ""	[return+string_literal]
+16	28:9	boundary_value	"0" -> "1"	Replace integer literal 0 with 1

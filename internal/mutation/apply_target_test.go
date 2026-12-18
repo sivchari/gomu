@@ -228,19 +228,17 @@ func f(ch chan int, x any) {
 }
 `
 
-	var removed []string
+	forbidden := []string{"<-ch", "ch <- 2", "x.(type)", "v := x.(type)"}
+
+	removers := []string{expressionRemovalMutatorName, statementRemovalMutatorName, assignmentRemovalMutatorName}
 
 	for _, m := range generateFromSource(t, src) {
-		switch m.Type {
-		case expressionRemovalType, statementRemovalType, assignmentRemovalType:
-			removed = append(removed, m.Original)
+		if !slices.ContainsFunc(m.AllMutators(), func(name string) bool { return slices.Contains(removers, name) }) {
+			continue
 		}
-	}
 
-	slices.Sort(removed)
-
-	want := []string{"println(1)", "println(2)", "println(3)", "println(v)"}
-	if !slices.Equal(removed, want) {
-		t.Errorf("removable statements = %q, want %q", removed, want)
+		if text := src[m.StartOffset:m.EndOffset]; slices.Contains(forbidden, text) {
+			t.Errorf("%s removes %q, which never compiles", m.Description, text)
+		}
 	}
 }

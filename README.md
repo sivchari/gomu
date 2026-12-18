@@ -128,8 +128,8 @@ gomu run --incremental=false
 ### Forwarding flags to go test
 
 Flags placed after `--` are forwarded to `go test` verbatim, and the subset of them that
-`go build` also understands (such as `-tags` or `-race`) are forwarded to the compile check
-that precedes it, so the build stays consistent across the whole run:
+`go build` also understands (such as `-tags` or `-race`) are forwarded to the package load
+and the compile check that precede it, so the build stays consistent across the whole run:
 
 ```bash
 # Run only tests not guarded by testing.Short()
@@ -171,6 +171,22 @@ testdata/
 # Negate pattern (include previously excluded)
 !cmd/important/
 ```
+
+## How Mutants Are Built and Checked
+
+- **One mutant per distinct program.** Different mutators can produce the same change (for example
+  `return "x"` is rewritten to `return ""` by both `return` and `string_literal`, and a block holding one
+  statement is emptied by both `empty_block` and `statement_removal`). Such mutants are merged into one: it is built,
+  tested and scored once, and lists every mutator that produced it (`--dry-run` shows `return+string_literal`; the
+  JSON report has a `mutators` array next to `mutator`).
+- **Compile errors are found without the go command.** Each package is loaded once together with its
+  dependencies (from any module, not only the standard library) and a mutant is re-type-checked in memory. A mutant that
+  does not compile (missing `return`, an unused variable or import, a duplicate `case`, ...) is reported `NOT_VIABLE`
+  without running `go build` or `go test`. Packages that use cgo, or that do not compile before mutation, are
+  still checked with `go build`.
+- **Mutants are located by source position.** JSON mutants carry `startOffset`, `endOffset` and `nodeType`
+  (and `operand` for a `return` with several results) that identify the exact node, so nested expressions such as
+  `a && b && c` get one mutant per operator, each applied to its own operator.
 
 ## Mutation Types
 

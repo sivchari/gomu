@@ -17,11 +17,11 @@ func returnFloatVal() float64 {
 }
 
 func returnString() string {
-	return ""
+	return "s"
 }
 
 func returnIdentNil(x int) (int, error) {
-	return x, nil
+
 }
 
 func returnTwo() (int, string) {
