@@ -2,10 +2,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/sivchari/gomu/pkg/gomu"
@@ -57,7 +60,12 @@ check that precedes it):
 
   gomu run ./pkg -- -short
   gomu run ./pkg -- -run '^TestUnit'
-  gomu run ./pkg -- -tags=integration`,
+  gomu run ./pkg -- -tags=integration
+
+By default each package is built once, with every mutant it can switch at run
+time compiled in (--engine=schemata). Mutants that cannot be switched, such as
+those in constant expressions, are built one by one. --engine=overlay builds
+one program per mutant, as before; --verify N cross-checks N mutants.`,
 		Args: validateRunArgs,
 		RunE: runMutationTesting,
 		// See rootCmd: cobra's usage dump after a RunE error is noise.
@@ -71,11 +79,13 @@ check that precedes it):
 	cmd.Flags().String("output", "console", "output format (console, json, html, text)")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", 4, "number of parallel workers")
-	cmd.Flags().Int("timeout", 30, "test timeout in seconds")
+	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
 	cmd.Flags().Bool("incremental", true, "skip files unchanged since the last run; false runs all files, ignoring history")
 	cmd.Flags().String("base-branch", "main", "base branch for incremental analysis")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, changed files are computed with a tree diff against it, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
+	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
+	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
 	return cmd
 }
@@ -157,6 +167,8 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
 	failOnGate, _ := cmd.Flags().GetBool("fail-on-gate")
 	includeGenerated, _ := cmd.Flags().GetBool("include-generated")
+	engineName, _ := cmd.Flags().GetString("engine")
+	verify, _ := cmd.Flags().GetInt("verify")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -167,6 +179,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Output: %s\n", output)
 		fmt.Printf("  Incremental: %t\n", incremental)
 		fmt.Printf("  Base Branch: %s\n", baseBranch)
+		fmt.Printf("  Engine: %s\n", engineName)
 
 		if baseSHA != "" {
 			fmt.Printf("  Base SHA: %s\n", baseSHA)
@@ -184,6 +197,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	opts := &gomu.RunOptions{
 		Workers:          workers,
 		Timeout:          timeout,
+		TimeoutSet:       cmd.Flags().Changed("timeout"),
 		Output:           output,
 		Incremental:      incremental,
 		BaseBranch:       baseBranch,
@@ -195,6 +209,8 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		DryRun:           dryRun,
 		IncludeGenerated: includeGenerated,
 		TestArgs:         testArgs,
+		Engine:           engineName,
+		Verify:           verify,
 	}
 
 	engine, err := gomu.NewEngine(opts)
@@ -212,7 +228,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify"}
 
 	var ignored []string
 
@@ -247,7 +263,13 @@ func listMutators(w io.Writer) error {
 }
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
+	// An interrupt cancels the run, which kills the test processes it started;
+	// they run in process groups of their own, so the terminal's Ctrl-C does
+	// not reach them.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
