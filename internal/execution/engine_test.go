@@ -358,7 +358,7 @@ func TestRunSingleMutation(t *testing.T) {
 			}
 			defer engine.Close()
 
-			result := engine.runSingleMutation(tt.mutant, tt.timeout)
+			result := engine.runSingleMutation(t.Context(), tt.mutant, tt.timeout)
 
 			if result.Mutant.ID != tt.mutant.ID {
 				t.Errorf("expected mutant ID %s, got %s", tt.mutant.ID, result.Mutant.ID)
@@ -412,7 +412,7 @@ func TestCheckCompilationWithOverlay(t *testing.T) {
 		}
 		defer engine.overlay.CleanupMutation(ctx)
 
-		err = engine.checkCompilationWithOverlay(ctx)
+		err = engine.checkCompilationWithOverlay(t.Context(), ctx)
 		if err != nil {
 			t.Errorf("unexpected compilation error: %v", err)
 		}
@@ -452,7 +452,7 @@ func TestCheckCompilationWithOverlay_DoesNotWriteBinary(t *testing.T) {
 	}
 	defer engine.overlay.CleanupMutation(mutCtx)
 
-	if err := engine.checkCompilationWithOverlay(mutCtx); err != nil {
+	if err := engine.checkCompilationWithOverlay(t.Context(), mutCtx); err != nil {
 		t.Fatalf("unexpected compilation error: %v", err)
 	}
 
@@ -595,7 +595,7 @@ func TestSetTestArgsForwardedToTestAndBuild(t *testing.T) {
 		Mutated:  "-",
 	}
 
-	result := engine.runSingleMutation(mutant, 30)
+	result := engine.runSingleMutation(t.Context(), mutant, 30)
 
 	// Without -short, TestSlowIntegration always fails, forcing StatusKilled
 	// regardless of the arithmetic mutation. Forwarding -short must skip it so
@@ -634,7 +634,7 @@ func TestNoTestArgsProducesUnchangedArgv(t *testing.T) {
 		Mutated:  "-",
 	}
 
-	result := engine.runSingleMutation(mutant, 30)
+	result := engine.runSingleMutation(t.Context(), mutant, 30)
 	if result.Status != mutation.StatusKilled {
 		t.Errorf("expected status %v, got %v\nOutput: %s", mutation.StatusKilled, result.Status, result.Output)
 	}

@@ -92,7 +92,7 @@ func TestRunSingleMutation_VetFailureIsNotKilled(t *testing.T) {
 		Mutated:  `""`,
 	}
 
-	result := engine.runSingleMutation(mutant, 60)
+	result := engine.runSingleMutation(t.Context(), mutant, 60)
 
 	// The test never inspects the string, so no test can catch this mutant.
 	// A KILLED here means go test's built-in vet pass rejected the package.
