@@ -75,10 +75,10 @@ func TestPick(t *testing.T) {
 }
 `
 
-// checkedModule writes the fixture module and returns its main.go path, the
-// mutants generated for it and a checker for it. Type information comes from
+// checkedModule writes the fixture module and returns the mutants generated for
+// it and a checker for it. Type information comes from
 // the same load the checker uses.
-func checkedModule(t *testing.T, test string) (string, []mutation.Mutant, *compilecheck.Checker) {
+func checkedModule(t *testing.T, test string) ([]mutation.Mutant, *compilecheck.Checker) {
 	t.Helper()
 
 	if testing.Short() {
@@ -111,14 +111,14 @@ func checkedModule(t *testing.T, test string) (string, []mutation.Mutant, *compi
 		t.Fatalf("GenerateMutants: %v", err)
 	}
 
-	return path, mutants, compilecheck.New(bc)
+	return mutants, compilecheck.New(bc)
 }
 
 // TestRunSingleMutation_NotViableWithoutGo checks that mutants go/types
 // rejects are classified without starting the go command: with an empty PATH
 // any attempt to run it would end in StatusError.
 func TestRunSingleMutation_NotViableWithoutGo(t *testing.T) {
-	_, mutants, checker := checkedModule(t, checkedTest)
+	mutants, checker := checkedModule(t, checkedTest)
 
 	engine, err := New()
 	if err != nil {
@@ -174,7 +174,7 @@ func TestRunSingleMutation_NotViableWithoutGo(t *testing.T) {
 // fixture with and without the checker: the status must not depend on whether
 // go/types or go build decided viability.
 func TestRunSingleMutation_CheckerAgreesWithGoBuild(t *testing.T) {
-	_, mutants, checker := checkedModule(t, checkedTest)
+	mutants, checker := checkedModule(t, checkedTest)
 
 	if len(mutants) < 20 {
 		t.Fatalf("only %d mutants generated; the fixture should exercise many mutators", len(mutants))
@@ -224,7 +224,7 @@ func TestRunSingleMutation_CheckerAgreesWithGoBuild(t *testing.T) {
 // failed]", go build accepts the package, so the result is an error and not a
 // killed or not-viable mutant.
 func TestRunSingleMutation_CheckerKeepsTestBuildFailureAnError(t *testing.T) {
-	_, mutants, checker := checkedModule(t, checkedBrokenTest)
+	mutants, checker := checkedModule(t, checkedBrokenTest)
 
 	engine, err := New()
 	if err != nil {

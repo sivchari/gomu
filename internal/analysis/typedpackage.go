@@ -249,7 +249,12 @@ func (t *typedPackages) importPackage(path string) (*types.Package, error) {
 		t.importer = importer.ForCompiler(token.NewFileSet(), "gc", t.lookupExport)
 	}
 
-	return t.importer.Import(path)
+	pkg, err := t.importer.Import(path)
+	if err != nil {
+		return nil, fmt.Errorf("import %q: %w", path, err)
+	}
+
+	return pkg, nil
 }
 
 // lookupExport opens the export data of a package. importMu must be held.
@@ -259,7 +264,12 @@ func (t *typedPackages) lookupExport(path string) (io.ReadCloser, error) {
 		return nil, fmt.Errorf("no export data for package %q", path)
 	}
 
-	return os.Open(file)
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, fmt.Errorf("open export data of %q: %w", path, err)
+	}
+
+	return f, nil
 }
 
 type importerFunc func(path string) (*types.Package, error)

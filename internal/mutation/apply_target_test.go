@@ -36,7 +36,7 @@ func generateFromSource(t *testing.T, src string) []Mutant {
 func appliedReturns(t *testing.T, src string, mutants []Mutant, mutatorType string) []string {
 	t.Helper()
 
-	var out []string
+	out := make([]string, 0, len(mutants))
 
 	for _, m := range mutants {
 		if m.Type != mutatorType {
