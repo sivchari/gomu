@@ -17,11 +17,28 @@ type Engine struct {
 }
 
 // Mutant represents a single mutation.
+//
+// Line and Column are for display only. A mutant is located in its file by
+// StartOffset, EndOffset and NodeType, which name exactly one AST node even
+// where several nodes begin at the same Line:Column (the operands of
+// "a && b && c", an ExprStmt and its CallExpr, ...).
 type Mutant struct {
-	ID          string `json:"id"`
-	FilePath    string `json:"filePath"`
-	Line        int    `json:"line"`
-	Column      int    `json:"column"`
+	ID       string `json:"id"`
+	FilePath string `json:"filePath"`
+	Line     int    `json:"line"`
+	Column   int    `json:"column"`
+	// StartOffset and EndOffset are the byte offsets [StartOffset, EndOffset)
+	// of the node the mutator was given, and NodeType is its AST type name
+	// without package ("BinaryExpr"). Mutants that carry no NodeType (built by
+	// hand, or read from a report written before these fields existed) are
+	// located by Line:Column alone.
+	StartOffset int    `json:"startOffset,omitempty"`
+	EndOffset   int    `json:"endOffset,omitempty"`
+	NodeType    string `json:"nodeType,omitempty"`
+	// Operand selects which child of the target node is mutated when it has
+	// several candidates, for example the index into a return statement's
+	// results. It is zero for mutators that change the node itself.
+	Operand     int    `json:"operand,omitempty"`
 	Type        string `json:"type"`
 	Mutator     string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
 	Original    string `json:"original"`
@@ -150,6 +167,8 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 				for i := range mutants {
 					mutants[i].FilePath = filePath
 					mutants[i].Mutator = mutator.Name()
+
+					locate(e.analyzer.GetFileSet(), node, &mutants[i])
 
 					// The ID is assigned after filtering so rejected mutants
 					// never leave gaps or duplicates.

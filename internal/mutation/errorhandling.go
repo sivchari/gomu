@@ -61,7 +61,7 @@ func (m *ErrorHandlingMutator) Mutate(node ast.Node, fset *token.FileSet) []Muta
 	pos := fset.Position(stmt.Pos())
 	mutants := make([]Mutant, 0, len(stmt.Results))
 
-	for _, expr := range stmt.Results {
+	for i, expr := range stmt.Results {
 		ident, ok := expr.(*ast.Ident)
 		if !ok || !isNilifyCandidate(ident) {
 			continue
@@ -70,6 +70,7 @@ func (m *ErrorHandlingMutator) Mutate(node ast.Node, fset *token.FileSet) []Muta
 		mutants = append(mutants, Mutant{
 			Line:        pos.Line,
 			Column:      pos.Column,
+			Operand:     i,
 			Type:        errorNilifyType,
 			Original:    ident.Name,
 			Mutated:     nilIdentName,
@@ -80,33 +81,37 @@ func (m *ErrorHandlingMutator) Mutate(node ast.Node, fset *token.FileSet) []Muta
 	return mutants
 }
 
-// Apply applies the mutation to the given AST node.
+// Apply replaces the result of the return statement selected by mutant.Operand
+// with nil.
 func (m *ErrorHandlingMutator) Apply(node ast.Node, mutant Mutant) bool {
 	stmt, ok := node.(*ast.ReturnStmt)
-	if !ok {
+	if !ok || mutant.Type != errorNilifyType {
 		return false
 	}
 
-	if mutant.Type != errorNilifyType {
+	ident := nilifyOperand(stmt, mutant)
+	if ident == nil {
 		return false
 	}
 
-	for i, expr := range stmt.Results {
-		ident, ok := expr.(*ast.Ident)
-		if !ok {
-			continue
-		}
+	stmt.Results[mutant.Operand] = &ast.Ident{Name: nilIdentName}
 
-		if ident.Name != mutant.Original {
-			continue
-		}
+	return true
+}
 
-		stmt.Results[i] = &ast.Ident{Name: nilIdentName}
-
-		return true
+// nilifyOperand returns the result of stmt that mutant targets, or nil if
+// the result mutant.Operand is not an identifier named mutant.Original.
+func nilifyOperand(stmt *ast.ReturnStmt, mutant Mutant) *ast.Ident {
+	if mutant.Operand < 0 || mutant.Operand >= len(stmt.Results) {
+		return nil
 	}
 
-	return false
+	ident, ok := stmt.Results[mutant.Operand].(*ast.Ident)
+	if !ok || ident.Name != mutant.Original {
+		return nil
+	}
+
+	return ident
 }
 
 // isNilifyCandidate reports whether expr is an identifier that could plausibly hold an
