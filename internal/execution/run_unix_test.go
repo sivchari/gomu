@@ -57,7 +57,7 @@ func hangEngine(t *testing.T) (*Engine, []mutation.Mutant, string) {
 	hangDir := t.TempDir()
 	t.Setenv("GOMU_HANG_DIR", hangDir)
 
-	_, bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": hangTest}, "a.go")
+	bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": hangTest}, "a.go")
 
 	// -timeout stops the test binary from giving up by itself: it is gomu that
 	// has to end it.

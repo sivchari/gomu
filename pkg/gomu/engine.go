@@ -113,7 +113,7 @@ func ValidateEngineOptions(opts *RunOptions) error {
 
 	mode, err := execution.ParseMode(opts.Engine)
 	if err != nil {
-		return err
+		return fmt.Errorf("invalid engine: %w", err)
 	}
 
 	if opts.Verify < 0 {
@@ -170,7 +170,7 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 
 		mode, err := execution.ParseMode(opts.Engine)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid engine: %w", err)
 		}
 
 		executor.SetMode(mode)
@@ -424,7 +424,6 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	}
 
 	allResults, totalMutants, processedFiles, runErr := e.processFiles(ctx, files, opts)
-
 	if err := e.cleanupAndSave(opts); err != nil {
 		return err
 	}
@@ -468,9 +467,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	var (
 		mutants []mutation.Mutant
-		shares  []*fileMutants
 		owner   []*fileMutants // owner[i] is the share that mutant i belongs to
 	)
+
+	shares := make([]*fileMutants, 0, len(files))
 
 	for i, file := range files {
 		fmt.Printf("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))

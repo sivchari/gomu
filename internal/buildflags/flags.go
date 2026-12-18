@@ -197,13 +197,15 @@ func TestBinary(testArgs []string) ([]string, bool) {
 			continue
 		}
 
+		// The inline value, when the argument has one.
+		_, inline, _ := strings.Cut(arg, "=")
+
 		switch {
 		case testValueFlags[name]:
-			value := ""
+			value := inline
 
 			switch {
 			case hasValue:
-				value = arg[strings.Index(arg, "=")+1:]
 			case i+1 < len(testArgs):
 				i++
 
@@ -215,7 +217,7 @@ func TestBinary(testArgs []string) ([]string, bool) {
 			args = append(args, "-test."+name+"="+value)
 		case testBoolFlags[name]:
 			if hasValue {
-				args = append(args, "-test."+name+arg[strings.Index(arg, "="):])
+				args = append(args, "-test."+name+"="+inline)
 			} else {
 				args = append(args, "-test."+name)
 			}

@@ -203,6 +203,10 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 	return nil
 }
 
+// errInterrupted is the Error of a result whose run was cut short because the
+// run as a whole was cancelled.
+const errInterrupted = "interrupted"
+
 // isTestBinaryFailure reports whether go test output shows that the test
 // binary failed to build or set up, so no test was executed.
 func isTestBinaryFailure(output string) bool {
@@ -220,11 +224,6 @@ func goTestArgs(overlayPath string, extra []string) []string {
 	args := append([]string{"test", "-overlay=" + overlayPath, "-vet=off", "-failfast"}, extra...)
 
 	return append(args, ".")
-}
-
-// runTestWithOverlay runs tests using the overlay configuration.
-func (e *Engine) runTestWithOverlay(mutCtx *MutationContext, mutant mutation.Mutant, timeout int) mutation.Result {
-	return e.runTest(context.Background(), mutCtx, mutant, time.Duration(timeout)*time.Second)
 }
 
 // runTest runs "go test" on mutCtx's overlay. The go command, the test binary
@@ -263,7 +262,7 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 
 	// Analyze test results
 	if parent.Err() != nil {
-		result.Error = "interrupted"
+		result.Error = errInterrupted
 
 		return result
 	}

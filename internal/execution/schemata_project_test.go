@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -244,10 +245,7 @@ func TestSchemata_SaysWhyAPackageIsBuiltOnItsOwn(t *testing.T) {
 		t.Skip("spawns the Go toolchain")
 	}
 
-	files := make(map[string]string, len(projectFiles)+1)
-	for name, content := range projectFiles {
-		files[name] = content
-	}
+	files := maps.Clone(projectFiles)
 
 	// The runtime package would have to be written where this exists.
 	files["internal/gomurt/gomurt.go"] = "package gomurt\n"

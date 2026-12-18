@@ -263,6 +263,12 @@ func listMutators(w io.Writer) error {
 }
 
 func main() {
+	os.Exit(run())
+}
+
+// run executes the command line and returns the exit code, so that the
+// deferred stop runs before the process exits.
+func run() int {
 	// An interrupt cancels the run, which kills the test processes it started;
 	// they run in process groups of their own, so the terminal's Ctrl-C does
 	// not reach them.
@@ -271,6 +277,9 @@ func main() {
 
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+
+		return 1
 	}
+
+	return 0
 }

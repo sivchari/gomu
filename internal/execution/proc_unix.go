@@ -4,6 +4,7 @@ package execution
 
 import (
 	"errors"
+	"fmt"
 	"os/exec"
 	"syscall"
 	"time"
@@ -32,7 +33,7 @@ func killGroup(cmd *exec.Cmd) error {
 
 	err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	if err != nil && !errors.Is(err, syscall.ESRCH) {
-		return err
+		return fmt.Errorf("failed to kill the process group: %w", err)
 	}
 
 	return nil
