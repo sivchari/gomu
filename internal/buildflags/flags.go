@@ -125,3 +125,122 @@ func parseFlagName(arg string) (name string, hasValue bool) {
 
 	return trimmed, false
 }
+
+// testValueFlags are "go test" flags that take a value and that the test
+// binary understands as "-test.<name>".
+var testValueFlags = map[string]bool{
+	"bench":                true,
+	"benchtime":            true,
+	"blockprofile":         true,
+	"blockprofilerate":     true,
+	"count":                true,
+	"coverprofile":         true,
+	"cpu":                  true,
+	"cpuprofile":           true,
+	"fuzz":                 true,
+	"fuzzcachedir":         true,
+	"fuzzminimizetime":     true,
+	"fuzztime":             true,
+	"gocoverdir":           true,
+	"list":                 true,
+	"memprofile":           true,
+	"memprofilerate":       true,
+	"mutexprofile":         true,
+	"mutexprofilefraction": true,
+	"outputdir":            true,
+	"parallel":             true,
+	"run":                  true,
+	"shuffle":              true,
+	"skip":                 true,
+	"timeout":              true,
+	"trace":                true,
+}
+
+// testBoolFlags are "go test" flags without a value that the test binary
+// understands as "-test.<name>".
+var testBoolFlags = map[string]bool{
+	"benchmem": true,
+	"failfast": true,
+	"fullpath": true,
+	"short":    true,
+	"v":        true,
+}
+
+// TestBinary translates testArgs into the flags of a compiled test binary:
+// "-run X" becomes "-test.run=X". Flags that only "go build" understands
+// (see Build) are dropped, since they were applied when the binary was built.
+//
+// It reports false when an argument cannot be handed to a test binary
+// directly, such as -exec, -json or a positional argument; the caller then has
+// to run the tests through the go command instead.
+func TestBinary(testArgs []string) ([]string, bool) {
+	var args []string
+
+	for i := 0; i < len(testArgs); i++ {
+		arg := testArgs[i]
+
+		name, hasValue := parseFlagName(arg)
+		if name == "" {
+			return nil, false
+		}
+
+		// An argument already in the test binary's own form.
+		if rest, ok := strings.CutPrefix(name, "test."); ok && (testValueFlags[rest] || testBoolFlags[rest]) {
+			args = append(args, "-"+strings.TrimLeft(arg, "-"))
+
+			if !hasValue && testValueFlags[rest] && i+1 < len(testArgs) {
+				i++
+
+				args[len(args)-1] += "=" + testArgs[i]
+			}
+
+			continue
+		}
+
+		switch {
+		case testValueFlags[name]:
+			value := ""
+
+			switch {
+			case hasValue:
+				value = arg[strings.Index(arg, "=")+1:]
+			case i+1 < len(testArgs):
+				i++
+
+				value = testArgs[i]
+			default:
+				return nil, false
+			}
+
+			args = append(args, "-test."+name+"="+value)
+		case testBoolFlags[name]:
+			if hasValue {
+				args = append(args, "-test."+name+arg[strings.Index(arg, "="):])
+			} else {
+				args = append(args, "-test."+name)
+			}
+		case buildValueFlags[name]:
+			// Applied at build time; skip its separate value too.
+			if !hasValue && i+1 < len(testArgs) {
+				i++
+			}
+		case buildBoolFlags[name]:
+		default:
+			return nil, false
+		}
+	}
+
+	return args, true
+}
+
+// HasTestFlag reports whether testArgs set the go test flag name, in either
+// "-name", "-name=value" or "-test.name" form.
+func HasTestFlag(testArgs []string, name string) bool {
+	for _, arg := range testArgs {
+		if n, _ := parseFlagName(arg); n == name || n == "test."+name {
+			return true
+		}
+	}
+
+	return false
+}

@@ -98,6 +98,13 @@ type Result struct {
 	TestsRun      int        `json:"testsRun,omitempty"`      // Number of tests executed
 	TestsFailed   int        `json:"testsFailed,omitempty"`   // Number of tests that failed
 	TestOutput    []TestInfo `json:"testOutput,omitempty"`    // Detailed test execution information
+	// Engine names how the mutant was executed: "schemata" when it was switched
+	// on in a binary built once for its package, "overlay" when it was built
+	// on its own.
+	Engine string `json:"engine,omitempty"`
+	// ExitCode is the exit status of the test binary when it was run directly
+	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
+	ExitCode int `json:"exitCode,omitempty"`
 }
 
 // TestInfo represents information about a specific test execution.
