@@ -24,7 +24,6 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
-	"go/version"
 	"os"
 	"path/filepath"
 	"slices"
@@ -101,6 +100,8 @@ type fileInfo struct {
 	tok   *token.File
 	src   []byte
 	sites []*site
+	// constraint is the build constraint the file already has, if any.
+	constraint span
 	// out is the current rewritten content.
 	out []byte
 }
@@ -113,6 +114,9 @@ type builder struct {
 	files  []*fileInfo
 	byPath map[string]*fileInfo
 	plan   *Plan
+	// upgrade is set when the module's language version has no generics, which
+	// the helpers need: each rewritten file then asks for go1.18 by itself.
+	upgrade bool
 }
 
 // Build rewrites the package pkg so that the mutants in inputs can be chosen at
@@ -125,10 +129,6 @@ type builder struct {
 func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
 	if pkg == nil || !pkg.Clean {
 		return nil, errors.New("schemata: the package did not type-check")
-	}
-
-	if pkg.GoVersion != "" && version.Compare(pkg.GoVersion, "go1.18") < 0 {
-		return nil, fmt.Errorf("schemata: language version %s has no generics", pkg.GoVersion)
 	}
 
 	if pkg.Types == nil || len(pkg.Files) == 0 {
@@ -145,9 +145,10 @@ func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
 	}
 
 	b := &builder{
-		nonce:  nonce,
-		pkg:    pkg,
-		byPath: make(map[string]*fileInfo),
+		nonce:   nonce,
+		pkg:     pkg,
+		upgrade: needsGenerics(pkg.GoVersion),
+		byPath:  make(map[string]*fileInfo),
 		plan: &Plan{
 			Files:         make(map[string][]byte),
 			ID:            make(map[int]int),
@@ -220,7 +221,7 @@ func (b *builder) collect(inputs []Input) {
 		for _, in := range ins {
 			m := in.Mutant
 			if !switchable[m.Type] {
-				b.plan.Fallback[in.Index] = "the mutator is not switched at run time"
+				b.plan.Fallback[in.Index] = "the " + m.Type + " mutator is not switched at run time"
 
 				continue
 			}
@@ -317,6 +318,14 @@ func (b *builder) openFile(path string) (*fileInfo, error) {
 	}
 
 	fi := &fileInfo{path: path, index: i, ast: f, tok: tok, src: src}
+
+	if b.upgrade {
+		fi.constraint, err = findConstraint(src, tok.Offset(f.Package))
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	b.files = append(b.files, fi)
 	b.byPath[path] = fi
 
@@ -429,7 +438,7 @@ func (b *builder) checkRuntime() error {
 		return fmt.Errorf("schemata: the runtime package does not parse: %w", err)
 	}
 
-	conf := types.Config{Sizes: b.pkg.Sizes, GoVersion: b.pkg.GoVersion}
+	conf := types.Config{Sizes: b.pkg.Sizes, GoVersion: b.langVersion()}
 
 	b.rtPkg, err = conf.Check(b.plan.RuntimeImport, fset, []*ast.File{f}, nil)
 	if err != nil {
@@ -517,7 +526,7 @@ func (b *builder) check() (map[*site]string, error) {
 			return b.pkg.Import(path)
 		}),
 		Sizes:     b.pkg.Sizes,
-		GoVersion: b.pkg.GoVersion,
+		GoVersion: b.langVersion(),
 		Error: func(err error) {
 			if te, ok := errors.AsType[types.Error](err); ok {
 				typeErrs = append(typeErrs, te)

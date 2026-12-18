@@ -3,6 +3,7 @@ package analysis
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,12 @@ func TestBuildContext_Package(t *testing.T) {
 
 	if _, ok := (*BuildContext)(nil).Package(filepath.Join(dir, "active.go")); ok {
 		t.Error("nil BuildContext must have no packages")
+	}
+
+	// A caller that has to fall back wants to say why.
+	_, err = bc.LoadPackage(filepath.Join(dir, "inactive.go"))
+	if err == nil || !strings.Contains(err.Error(), "not part of the active build") {
+		t.Errorf("LoadPackage(inactive.go) error = %v, want the reason", err)
 	}
 }
 

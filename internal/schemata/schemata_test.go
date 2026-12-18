@@ -684,11 +684,115 @@ func TestBuild_LeavesCodeThatCallsRecover(t *testing.T) {
 	}
 }
 
-func TestBuild_RejectsOldLanguageVersion(t *testing.T) {
-	pkg, _, inputs := loadPackage(t, map[string]string{"a.go": "package m\n\nfunc F(a, b int) int { return a + b }\n", "go.mod": "module example.com/m\n\ngo 1.17\n"})
+// TestBuild_RewritesModulesThatPredateGenerics checks that a module whose go
+// directive is older than go1.18, as many libraries' still is, is rewritten
+// like any other: each rewritten file asks for go1.18 on its own, keeping its
+// own build constraint and the line numbers of the original, and the result
+// builds and switches a mutant on.
+func TestBuild_RewritesModulesThatPredateGenerics(t *testing.T) {
+	const taggedSrc = "//go:build !ignore_me\n// +build !ignore_me\n\n// Package m is old.\npackage m\n\nfunc Tagged(a, b int) int { return a + b }\n"
 
-	if _, err := Build(pkg, inputs); err == nil {
-		t.Error("a module before go 1.18 has no generics; Build must refuse")
+	const test = "package m\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif Sum(1, 2) != 3 || Tagged(1, 2) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n"
+
+	const plainSrc = "// Package m is old.\npackage m\n\nfunc Sum(a, b int) int {\n\treturn a +\n\t\tb\n}\n"
+
+	for name, goMod := range map[string]string{
+		"go1.12":       "module example.com/m\n\ngo 1.12\n",
+		"go1.17":       "module example.com/m\n\ngo 1.17\n",
+		"no directive": "module example.com/m\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dir, inputs, plan := buildPlan(t, map[string]string{
+				"a.go": plainSrc, "b.go": taggedSrc, "a_test.go": test, "go.mod": goMod,
+			})
+
+			plain := string(plan.Files[filepath.Join(dir, "a.go")])
+			if !strings.HasPrefix(plain, "//go:build go1.18\n\n//line :1\n// Package m is old.\npackage m;") {
+				t.Errorf("a file without a constraint must get one that moves no line:\n%s", plain)
+			}
+
+			fset := token.NewFileSet()
+
+			f, err := parser.ParseFile(fset, "a.go", plain, 0)
+			if err != nil {
+				t.Fatalf("the rewritten file does not parse: %v\n%s", err, plain)
+			}
+
+			for _, decl := range f.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "Sum" {
+					if got, want := fset.Position(fn.Pos()).Line, lineOf(t, plainSrc, "func Sum"); got != want {
+						t.Errorf("func Sum is on line %d, want %d", got, want)
+					}
+				}
+			}
+
+			tagged := string(plan.Files[filepath.Join(dir, "b.go")])
+			if !strings.HasPrefix(tagged, "//go:build (!ignore_me) && go1.18\n// +build !ignore_me\n") {
+				t.Errorf("a file with a constraint must keep it:\n%s", tagged)
+			}
+
+			if !strings.HasPrefix(string(plan.Runtime), "//go:build go1.18\n\n") {
+				t.Errorf("the runtime package must ask for generics:\n%.80s", plan.Runtime)
+			}
+
+			install(t, plan)
+
+			bin := compileTests(t, dir)
+
+			if out, ok := runActive(t, plan, bin, dir, 0); !ok {
+				t.Fatalf("the rewritten module fails its tests with no mutant on:\n%s", out)
+			}
+
+			id := idOf(t, plan, inputs, lineOf(t, plainSrc, "return a +"), "+", "-")
+			if out, ok := runActive(t, plan, bin, dir, id); ok {
+				t.Errorf("the mutant of the old module was not killed:\n%s", out)
+			}
+
+			id = idOf(t, plan, inputs, lineOf(t, taggedSrc, "func Tagged"), "+", "-")
+			if out, ok := runActive(t, plan, bin, dir, id); ok {
+				t.Errorf("the mutant of the constrained file was not killed:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestBuild_RefusesAFileConstrainedByPlusBuildOnly checks that a file whose
+// only constraint is the pre-go1.17 form is left to the overlay engine, as a
+// //go:build line added to it would silently replace the constraint.
+func TestBuild_RefusesAFileConstrainedByPlusBuildOnly(t *testing.T) {
+	pkg, _, inputs := loadPackage(t, map[string]string{
+		"a.go":    "package m\n\nfunc Sum(a, b int) int { return a + b }\n",
+		"b.go":    "// +build !ignore_me\n\npackage m\n\nfunc Diff(a, b int) int { return a - b }\n",
+		"go.mod":  "module example.com/m\n\ngo 1.12\n",
+		"doc.txt": "",
+	})
+
+	plan, err := Build(pkg, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var plain, old int
+
+	for i, in := range inputs {
+		_, switched := plan.ID[i]
+
+		switch filepath.Base(in.Path) {
+		case "a.go":
+			if switched {
+				plain++
+			}
+		case "b.go":
+			if switched || !strings.Contains(plan.Fallback[i], "+build") {
+				t.Errorf("a // +build-only file: switched %v, reason %q", switched, plan.Fallback[i])
+			}
+
+			old++
+		}
+	}
+
+	if plain == 0 || old == 0 {
+		t.Errorf("the fixture must have mutants in both files (switched in a.go: %d, in b.go: %d)", plain, old)
 	}
 }
 
