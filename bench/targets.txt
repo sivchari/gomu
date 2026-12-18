@@ -1,0 +1,9 @@
+# name repository commit
+# The commits match nao1215/gomagi's bench/compare, so the numbers can be
+# read next to its published ones.
+pflag https://github.com/spf13/pflag 45c23e5380f6004325d018c001c548012bec00aa
+mux https://github.com/gorilla/mux db9d1d0073d27a0a2d9a8c1bc52aa0af4374d265
+cobra https://github.com/spf13/cobra adbc8813901bba65827259daa8e22ff94ec1f30e
+logrus https://github.com/sirupsen/logrus 954b418844d9dd2b6321f3fa09f8aad97e3015de
+uuid https://github.com/google/uuid 2d3c2a9cc518326daf99a383f07c4d3c44317e4d
+toml https://github.com/BurntSushi/toml d733fc535e4a9f3c454e421a87b90ade5d49bf31
