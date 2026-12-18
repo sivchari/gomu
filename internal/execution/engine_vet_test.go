@@ -19,12 +19,12 @@ func TestGoTestArgs(t *testing.T) {
 		{
 			name:  "no extra args",
 			extra: nil,
-			want:  []string{"test", "-overlay=/tmp/overlay.json", "-vet=off", "."},
+			want:  []string{"test", "-overlay=/tmp/overlay.json", "-vet=off", "-failfast", "."},
 		},
 		{
 			name:  "extra args precede the package",
 			extra: []string{"-short", "-run", "^TestUnit"},
-			want:  []string{"test", "-overlay=/tmp/overlay.json", "-vet=off", "-short", "-run", "^TestUnit", "."},
+			want:  []string{"test", "-overlay=/tmp/overlay.json", "-vet=off", "-failfast", "-short", "-run", "^TestUnit", "."},
 		},
 	}
 
