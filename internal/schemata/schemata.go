@@ -1,0 +1,672 @@
+// Package schemata rewrites a package so that many mutants live in one build
+// and are chosen at run time (mutant schemata).
+//
+// Instead of compiling one program per mutant, Build splices a run-time switch
+// into the original source at each place a mutant applies. The package is then
+// built once, and a mutant is activated by running the resulting test binary
+// with GOMU_ACTIVE set to the mutant's ID; 0 or unset runs the original
+// program.
+//
+// The source is edited by inserting text at the byte offsets of the mutated
+// nodes, never by printing the AST again, so the lines of the original are
+// kept. A mutant that cannot be expressed as a switch (a constant expression,
+// the post statement of a for loop, an operand whose type cannot be inferred,
+// and so on) is left out of the plan; the caller runs it the old way.
+package schemata
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/scanner"
+	"go/token"
+	"go/types"
+	"go/version"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+
+	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/mutation"
+)
+
+// EnvVar is the environment variable that selects the active mutant.
+const EnvVar = "GOMU_ACTIVE"
+
+// maxPasses bounds how many times the rewritten package is type-checked while
+// sites that do not compile are being removed from it.
+const maxPasses = 40
+
+// Input is a mutant handed to Build.
+type Input struct {
+	// Index identifies the mutant to the caller.
+	Index int
+	// Path is the absolute path of the file the mutant is in.
+	Path   string
+	Mutant mutation.Mutant
+}
+
+// Plan is the result of rewriting a package.
+type Plan struct {
+	// Files maps the absolute path of each rewritten file to its new content.
+	Files map[string][]byte
+	// RuntimePath is where the file of the runtime package belongs, a path
+	// that does not exist on disk, and Runtime is its content. The rewritten
+	// files import it as RuntimeImport.
+	RuntimePath   string
+	Runtime       []byte
+	RuntimeImport string
+	// Nonce is part of the value of GOMU_ACTIVE; see ActiveValue.
+	Nonce string
+	// ID maps the Index of each mutant that is switched at run time to its
+	// GOMU_ACTIVE value.
+	ID map[int]int
+	// Fallback maps the Index of each other mutant to the reason it is not.
+	Fallback map[int]string
+}
+
+// switchable lists the mutant types Build can rewrite.
+var switchable = map[string]bool{
+	typeArithBinary: true, typeArithAssign: true, typeArithIncDec: true,
+	typeBitBinary: true, typeBitAssign: true, typeCondBinary: true,
+	typeLogicBinary: true, typeLogicNot: true, typeInvertNeg: true,
+	typeSelfAssign: true, typeBranchCond: true, typeLoopCond: true,
+	typeBreakCont: true, typeErrorNilify: true,
+}
+
+// ActiveValue returns the value of GOMU_ACTIVE that switches mutant id on, or
+// with id 0 none. A run-time package built with another nonce ignores it.
+func (p *Plan) ActiveValue(id int) string {
+	return p.Nonce + ":" + strconv.Itoa(id)
+}
+
+// nodeContext is what Build needs to know about a node's place in its file.
+type nodeContext struct {
+	node ast.Node
+	// inStmtList reports that node is a statement of a block or of a case
+	// clause, where an if statement may stand in its place.
+	inStmtList bool
+}
+
+// fileInfo is a file of the package being rewritten.
+type fileInfo struct {
+	path  string
+	index int
+	ast   *ast.File
+	tok   *token.File
+	src   []byte
+	sites []*site
+	// out is the current rewritten content.
+	out []byte
+}
+
+type builder struct {
+	// rtPkg is the runtime package as go/types sees it.
+	rtPkg  *types.Package
+	nonce  string
+	pkg    *analysis.TypedPackage
+	files  []*fileInfo
+	byPath map[string]*fileInfo
+	plan   *Plan
+}
+
+// Build rewrites the package pkg so that the mutants in inputs can be chosen at
+// run time. All inputs must be mutants of files of pkg whose original program
+// compiles.
+//
+// An error means the package as a whole cannot be rewritten, for example
+// because it does not use generics-capable language version; the caller should
+// run every mutant the old way.
+func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
+	if pkg == nil || !pkg.Clean {
+		return nil, errors.New("schemata: the package did not type-check")
+	}
+
+	if pkg.GoVersion != "" && version.Compare(pkg.GoVersion, "go1.18") < 0 {
+		return nil, fmt.Errorf("schemata: language version %s has no generics", pkg.GoVersion)
+	}
+
+	if pkg.Types == nil || len(pkg.Files) == 0 {
+		return nil, errors.New("schemata: the package has no type information")
+	}
+
+	if pkg.ModulePath == "" || pkg.ModuleDir == "" {
+		return nil, errors.New("schemata: the package is not in a module")
+	}
+
+	nonce, err := newNonce()
+	if err != nil {
+		return nil, err
+	}
+
+	b := &builder{
+		nonce:  nonce,
+		pkg:    pkg,
+		byPath: make(map[string]*fileInfo),
+		plan: &Plan{
+			Files:         make(map[string][]byte),
+			ID:            make(map[int]int),
+			Fallback:      make(map[int]string),
+			Nonce:         nonce,
+			RuntimePath:   filepath.Join(pkg.ModuleDir, filepath.FromSlash(runtimeDir), runtimeName+".go"),
+			RuntimeImport: pkg.ModulePath + "/" + runtimeDir,
+		},
+	}
+
+	if _, err := os.Stat(filepath.Dir(b.plan.RuntimePath)); err == nil {
+		return nil, fmt.Errorf("schemata: %s exists", filepath.Dir(b.plan.RuntimePath))
+	}
+
+	if err := b.checkRuntime(); err != nil {
+		return nil, err
+	}
+
+	b.collect(inputs)
+
+	if len(b.files) == 0 {
+		return b.plan, nil
+	}
+
+	b.assignIDs()
+
+	if err := b.settle(); err != nil {
+		return nil, err
+	}
+
+	b.finish()
+
+	return b.plan, nil
+}
+
+// collect finds the AST node of each mutant and groups the mutants by node
+// into sites.
+func (b *builder) collect(inputs []Input) {
+	type nodeKey struct {
+		start, end int
+		kind       string
+	}
+
+	perFile := make(map[string][]Input)
+
+	var order []string
+
+	for _, in := range inputs {
+		if _, seen := perFile[in.Path]; !seen {
+			order = append(order, in.Path)
+		}
+
+		perFile[in.Path] = append(perFile[in.Path], in)
+	}
+
+	for _, path := range order {
+		ins := perFile[path]
+
+		fi, err := b.openFile(path)
+		if err != nil {
+			for _, in := range ins {
+				b.plan.Fallback[in.Index] = err.Error()
+			}
+
+			continue
+		}
+
+		wanted := make(map[nodeKey][]Input)
+
+		for _, in := range ins {
+			m := in.Mutant
+			if !switchable[m.Type] {
+				b.plan.Fallback[in.Index] = "the mutator is not switched at run time"
+
+				continue
+			}
+
+			if m.NodeType == "" {
+				b.plan.Fallback[in.Index] = "the mutant does not name its node"
+
+				continue
+			}
+
+			k := nodeKey{m.StartOffset, m.EndOffset, m.NodeType}
+			wanted[k] = append(wanted[k], in)
+		}
+
+		found := make(map[nodeKey]nodeContext)
+
+		var stack []ast.Node
+
+		ast.Inspect(fi.ast, func(n ast.Node) bool {
+			if n == nil {
+				stack = stack[:len(stack)-1]
+
+				return true
+			}
+
+			if start, end, ok := offsets(fi.tok, n); ok {
+				k := nodeKey{start, end, kindOf(n)}
+				if _, want := wanted[k]; want {
+					found[k] = nodeContext{node: n, inStmtList: inStmtList(n, stack)}
+				}
+			}
+
+			stack = append(stack, n)
+
+			return true
+		})
+
+		// Keep the order the mutants came in.
+		keys := make([]nodeKey, 0, len(wanted))
+		for k := range wanted {
+			keys = append(keys, k)
+		}
+
+		sort.Slice(keys, func(i, j int) bool { return wanted[keys[i]][0].Index < wanted[keys[j]][0].Index })
+
+		for _, k := range keys {
+			nc, ok := found[k]
+			if !ok {
+				b.fallbackAll(wanted[k], "the mutated node is not in the file")
+
+				continue
+			}
+
+			s, reason := b.newSite(fi, nc, wanted[k])
+			if s == nil {
+				b.fallbackAll(wanted[k], reason)
+
+				continue
+			}
+
+			fi.sites = append(fi.sites, s)
+		}
+	}
+}
+
+// fallbackAll records reason for every input.
+func (b *builder) fallbackAll(inputs []Input, reason string) {
+	for _, in := range inputs {
+		b.plan.Fallback[in.Index] = reason
+	}
+}
+
+// openFile loads the file at path, which must belong to the package.
+func (b *builder) openFile(path string) (*fileInfo, error) {
+	if fi, ok := b.byPath[path]; ok {
+		return fi, nil
+	}
+
+	i, ok := b.pkg.Index(path)
+	if !ok {
+		return nil, errors.New("the file is not part of the type-checked package")
+	}
+
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the file: %w", err)
+	}
+
+	f := b.pkg.Files[i]
+
+	tok := b.pkg.Fset.File(f.FileStart)
+	if tok == nil || tok.Size() != len(src) {
+		return nil, errors.New("the file changed since it was type-checked")
+	}
+
+	fi := &fileInfo{path: path, index: i, ast: f, tok: tok, src: src}
+	b.files = append(b.files, fi)
+	b.byPath[path] = fi
+
+	return fi, nil
+}
+
+// assignIDs gives every site a block of consecutive IDs, starting at 1, in file
+// and source order.
+func (b *builder) assignIDs() {
+	slices.SortFunc(b.files, func(x, y *fileInfo) int { return x.index - y.index })
+
+	next := 1
+
+	for _, fi := range b.files {
+		slices.SortFunc(fi.sites, func(x, y *site) int {
+			if x.start != y.start {
+				return x.start - y.start
+			}
+
+			return y.end - x.end
+		})
+
+		for _, s := range fi.sites {
+			for i := range s.vars {
+				s.vars[i].id = next
+				next++
+			}
+		}
+	}
+}
+
+// settle renders the files and type-checks the result, removing the sites that
+// do not compile, until it does.
+func (b *builder) settle() error {
+	for range maxPasses {
+		for _, fi := range b.files {
+			b.render(fi)
+		}
+
+		bad, err := b.check()
+		if err != nil {
+			return err
+		}
+
+		if len(bad) == 0 {
+			return nil
+		}
+
+		for s, msg := range bad {
+			s.demoted = "does not compile as a switch: " + msg
+		}
+	}
+
+	return errors.New("schemata: the rewritten package still does not type-check")
+}
+
+// finish moves the outcome into the plan.
+func (b *builder) finish() {
+	opTable := make(map[int]token.Token)
+
+	for _, fi := range b.files {
+		live := 0
+
+		for _, s := range fi.sites {
+			if s.demoted != "" {
+				for _, v := range s.vars {
+					b.plan.Fallback[v.in.Index] = s.demoted
+				}
+
+				continue
+			}
+
+			live++
+
+			for _, v := range s.vars {
+				b.plan.ID[v.in.Index] = v.id
+
+				if v.tok != token.ILLEGAL && s.usesTable() {
+					opTable[v.id] = v.tok
+				}
+			}
+		}
+
+		if live > 0 {
+			b.plan.Files[fi.path] = fi.out
+		}
+	}
+
+	b.plan.Runtime = runtimeSource(opTable, b.nonce, false)
+}
+
+// usesTable reports whether the site reads its operator from the operator
+// table.
+func (s *site) usesTable() bool {
+	switch s.form {
+	case formArith, formBit, formShift, formCmp:
+		return true
+	}
+
+	return false
+}
+
+// checkRuntime type-checks the runtime package once, so that the rewritten
+// files can import it.
+func (b *builder) checkRuntime() error {
+	fset := token.NewFileSet()
+
+	f, err := parser.ParseFile(fset, b.plan.RuntimePath, runtimeSource(nil, b.nonce, true), parser.SkipObjectResolution)
+	if err != nil {
+		return fmt.Errorf("schemata: the runtime package does not parse: %w", err)
+	}
+
+	conf := types.Config{Sizes: b.pkg.Sizes, GoVersion: b.pkg.GoVersion}
+
+	b.rtPkg, err = conf.Check(b.plan.RuntimeImport, fset, []*ast.File{f}, nil)
+	if err != nil {
+		return fmt.Errorf("schemata: the runtime package does not type-check: %w", err)
+	}
+
+	return nil
+}
+
+// newNonce returns a random string that identifies one build.
+func newNonce() (string, error) {
+	var raw [8]byte
+
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("schemata: cannot make a nonce: %w", err)
+	}
+
+	return hex.EncodeToString(raw[:]), nil
+}
+
+// check type-checks the rewritten package. It returns the sites whose text the
+// type checker rejects, with the reasons.
+func (b *builder) check() (map[*site]string, error) {
+	fset := b.pkg.Fset
+
+	var added []*token.File
+
+	defer func() {
+		for _, f := range added {
+			fset.RemoveFile(f)
+		}
+	}()
+
+	parse := func(path string, src []byte) (*ast.File, error) {
+		f, err := parser.ParseFile(fset, path, src, parser.SkipObjectResolution)
+		if f != nil {
+			added = append(added, fset.File(f.FileStart))
+		}
+
+		return f, err
+	}
+
+	files := slices.Clone(b.pkg.Files)
+	parsed := make(map[*fileInfo]*ast.File)
+	bad := make(map[*site]string)
+
+	for _, fi := range b.files {
+		f, err := parse(fi.path, fi.out)
+		if err != nil {
+			var list scanner.ErrorList
+			if !errors.As(err, &list) {
+				return nil, fmt.Errorf("schemata: the rewritten file does not parse: %w", err)
+			}
+
+			for _, e := range list {
+				s := fi.siteAt(e.Pos.Offset)
+				if s == nil {
+					return nil, fmt.Errorf("schemata: syntax error outside any site: %w", err)
+				}
+
+				bad[s] = e.Msg
+			}
+
+			continue
+		}
+
+		files[fi.index] = f
+		parsed[fi] = f
+	}
+
+	if len(bad) > 0 {
+		return bad, nil
+	}
+
+	// The runtime package was checked once, in checkRuntime; the operator table
+	// it is given later cannot make a site fail to type-check.
+	var typeErrs []types.Error
+
+	conf := types.Config{
+		Importer: importerFunc(func(path string) (*types.Package, error) {
+			if path == b.plan.RuntimeImport {
+				return b.rtPkg, nil
+			}
+
+			return b.pkg.Import(path)
+		}),
+		Sizes:     b.pkg.Sizes,
+		GoVersion: b.pkg.GoVersion,
+		Error: func(err error) {
+			if te, ok := errors.AsType[types.Error](err); ok {
+				typeErrs = append(typeErrs, te)
+			}
+		},
+	}
+
+	_, _ = conf.Check(b.pkg.Path, fset, files, nil)
+
+	for _, te := range typeErrs {
+		pos := fset.PositionFor(te.Pos, false)
+
+		fi := b.byPath[pos.Filename]
+		if fi == nil {
+			return nil, fmt.Errorf("schemata: %s: %s", pos, te.Msg)
+		}
+
+		if s := fi.siteAt(pos.Offset); s != nil {
+			if _, seen := bad[s]; !seen {
+				bad[s] = te.Msg
+			}
+
+			continue
+		}
+
+		// An error that is not in a site's text, such as "missing return" at
+		// the end of a function, is the effect of some site of that
+		// declaration: give up on all of them.
+		culprits := fi.sitesOfDecl(parsed[fi], fi.tokenFile(fset, parsed[fi]), pos.Offset)
+		if len(culprits) == 0 {
+			return nil, fmt.Errorf("schemata: %s: %s", pos, te.Msg)
+		}
+
+		for _, s := range culprits {
+			if _, seen := bad[s]; !seen {
+				bad[s] = te.Msg
+			}
+		}
+	}
+
+	return bad, nil
+}
+
+// tokenFile returns the position file of the parsed rewritten file f.
+func (fi *fileInfo) tokenFile(fset *token.FileSet, f *ast.File) *token.File {
+	if f == nil {
+		return nil
+	}
+
+	return fset.File(f.FileStart)
+}
+
+// sitesOfDecl returns the live sites written inside the top-level declaration
+// of the rewritten file f that contains the byte offset off.
+func (fi *fileInfo) sitesOfDecl(f *ast.File, tok *token.File, off int) []*site {
+	if f == nil || tok == nil {
+		return nil
+	}
+
+	for _, decl := range f.Decls {
+		start, end, ok := offsets(tok, decl)
+		if !ok || off < start || off >= end {
+			continue
+		}
+
+		var found []*site
+
+		for _, s := range fi.sites {
+			if s.demoted == "" && len(s.spans) > 0 && s.spans[0].start >= start && s.spans[0].end <= end {
+				found = append(found, s)
+			}
+		}
+
+		return found
+	}
+
+	return nil
+}
+
+// siteAt returns the innermost live site whose rewritten text contains the byte
+// offset off of the rewritten file.
+func (fi *fileInfo) siteAt(off int) *site {
+	var (
+		best     *site
+		bestSize int
+	)
+
+	for _, s := range fi.sites {
+		if s.demoted != "" {
+			continue
+		}
+
+		for _, sp := range s.spans {
+			if off < sp.start || off >= sp.end {
+				continue
+			}
+
+			if size := sp.end - sp.start; best == nil || size < bestSize {
+				best, bestSize = s, size
+			}
+		}
+	}
+
+	return best
+}
+
+// importerFunc adapts a function to types.Importer.
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+// kindOf returns the AST type name of n without the package qualifier.
+func kindOf(n ast.Node) string {
+	return fmt.Sprintf("%T", n)[len("*ast."):]
+}
+
+// offsets returns the byte offsets [start, end) of n in f.
+func offsets(f *token.File, n ast.Node) (start, end int, ok bool) {
+	pos, endPos := n.Pos(), n.End()
+	if !pos.IsValid() || endPos < pos || int(pos) < f.Base() || int(endPos) > f.Base()+f.Size() {
+		return 0, 0, false
+	}
+
+	return f.Offset(pos), f.Offset(endPos), true
+}
+
+// inStmtList reports whether n, with ancestors, is a statement of a statement
+// list.
+func inStmtList(n ast.Node, ancestors []ast.Node) bool {
+	if len(ancestors) == 0 {
+		return false
+	}
+
+	parent := ancestors[len(ancestors)-1]
+
+	if labeled, ok := parent.(*ast.LabeledStmt); ok && labeled.Stmt == n {
+		if len(ancestors) < 2 {
+			return false
+		}
+
+		n, parent = parent, ancestors[len(ancestors)-2]
+	}
+
+	switch p := parent.(type) {
+	case *ast.BlockStmt, *ast.CaseClause:
+		return true
+	case *ast.CommClause:
+		return p.Comm != n
+	}
+
+	return false
+}
