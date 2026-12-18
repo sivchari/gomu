@@ -2,10 +2,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/sivchari/gomu/pkg/gomu"
@@ -247,7 +250,22 @@ func listMutators(w io.Writer) error {
 }
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
+	// go test runs in its own process group, so the terminal's Ctrl-C no longer
+	// reaches it. Turning the signal into a context cancellation lets gomu kill
+	// the running test processes before it exits.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+
+	go func() {
+		// Restore the default so a second signal terminates gomu immediately.
+		<-ctx.Done()
+		stop()
+	}()
+
+	err := rootCmd.ExecuteContext(ctx)
+
+	stop()
+
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}

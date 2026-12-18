@@ -27,6 +27,7 @@ type MutationContext struct {
 	MutatedPath  string // Path to the mutated file in temp directory
 	OverlayPath  string // Path to the overlay.json file
 	MutantDir    string // Directory containing this mutant's files
+	GoTmpDir     string // GOTMPDIR for the go commands of this mutant; removed with MutantDir
 }
 
 // NewOverlayMutator creates a new overlay-based mutator.
@@ -47,6 +48,15 @@ func (om *OverlayMutator) PrepareMutation(mutant mutation.Mutant) (*MutationCont
 	mutantDir := filepath.Join(om.baseDir, fmt.Sprintf("mutant_%s", mutant.ID))
 	if err := os.MkdirAll(mutantDir, 0750); err != nil {
 		return nil, fmt.Errorf("failed to create mutant directory: %w", err)
+	}
+
+	// go commands killed mid-run cannot remove their $WORK, so it is placed
+	// under MutantDir to be deleted together with it.
+	goTmpDir := filepath.Join(mutantDir, "gotmp")
+	if err := os.MkdirAll(goTmpDir, 0750); err != nil {
+		os.RemoveAll(mutantDir)
+
+		return nil, fmt.Errorf("failed to create go tmp directory: %w", err)
 	}
 
 	// Get absolute path of original file
@@ -79,6 +89,7 @@ func (om *OverlayMutator) PrepareMutation(mutant mutation.Mutant) (*MutationCont
 		MutatedPath:  mutatedPath,
 		OverlayPath:  overlayPath,
 		MutantDir:    mutantDir,
+		GoTmpDir:     goTmpDir,
 	}, nil
 }
 

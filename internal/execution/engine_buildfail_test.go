@@ -48,7 +48,7 @@ func TestRunSingleMutation_TestBuildFailureIsError(t *testing.T) {
 		Mutated:  "-",
 	}
 
-	result := engine.runSingleMutation(mutant, 60)
+	result := engine.runSingleMutation(t.Context(), mutant, 60)
 
 	if result.Status != mutation.StatusError {
 		t.Errorf("expected status %v, got %v\nError: %s\nOutput: %s",

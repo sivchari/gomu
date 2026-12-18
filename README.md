@@ -153,7 +153,16 @@ of running tests), and `-args` (would break gomu's positional package argument).
 allowed.
 
 gomu's own `--timeout` (a per-mutant execution timeout) still applies on top of any `-timeout`
-forwarded after `--`.
+forwarded after `--`: when it expires, gomu kills `go test` together with the test binary it
+started, and the mutant is reported as timed out.
+
+Unless you forward a `-timeout` yourself, gomu passes `-timeout=<--timeout + 10s>` to `go test`
+(instead of Go's 10 minute default), so a test binary still ends by itself even if gomu is
+killed with SIGKILL and cannot clean up. A `-timeout` you forward is used as is.
+
+`go test` runs in its own process group, and gomu stops every running test process when it
+receives Ctrl-C (SIGINT) or SIGTERM. Go's build scratch space (`GOTMPDIR`) is kept in a
+temporary directory that gomu removes when each mutant finishes and on exit.
 
 ## .gomuignore
 

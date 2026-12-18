@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -57,6 +56,14 @@ func (e *Engine) RunMutations(mutants []mutation.Mutant) ([]mutation.Result, err
 
 // RunMutationsWithOptions executes tests for all mutants in parallel with custom options.
 func (e *Engine) RunMutationsWithOptions(mutants []mutation.Mutant, workers, timeout int) ([]mutation.Result, error) {
+	return e.RunMutationsWithContext(context.Background(), mutants, workers, timeout)
+}
+
+// RunMutationsWithContext is RunMutationsWithOptions with cancellation.
+//
+// When ctx ends, every running go test process tree is killed and the mutants
+// not yet finished are reported with StatusError.
+func (e *Engine) RunMutationsWithContext(ctx context.Context, mutants []mutation.Mutant, workers, timeout int) ([]mutation.Result, error) {
 	if len(mutants) == 0 {
 		return nil, nil
 	}
@@ -75,7 +82,7 @@ func (e *Engine) RunMutationsWithOptions(mutants []mutation.Mutant, workers, tim
 
 			defer func() { <-semaphore }()
 
-			result := e.runSingleMutation(mutant, timeout)
+			result := e.runSingleMutation(ctx, mutant, timeout)
 			resultsChan <- indexedResult{index: i, result: result}
 		})
 	}
@@ -92,16 +99,25 @@ func (e *Engine) RunMutationsWithOptions(mutants []mutation.Mutant, workers, tim
 	return results, nil
 }
 
+// errCanceled is the Result.Error of a mutant that gomu stopped before it finished.
+const errCanceled = "Test execution canceled"
+
 type indexedResult struct {
 	index  int
 	result mutation.Result
 }
 
 // runSingleMutation executes tests for a single mutant using overlay.
-func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation.Result {
+func (e *Engine) runSingleMutation(ctx context.Context, mutant mutation.Mutant, timeout int) mutation.Result {
 	result := mutation.Result{
 		Mutant: mutant,
 		Status: mutation.StatusError,
+	}
+
+	if ctx.Err() != nil {
+		result.Error = errCanceled
+
+		return result
 	}
 
 	// 1. Prepare mutation (create mutated file + overlay.json)
@@ -119,7 +135,7 @@ func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation
 	}()
 
 	// 2. Check if the mutated code compiles using overlay
-	if err := e.checkCompilationWithOverlay(mutCtx); err != nil {
+	if err := e.checkCompilationWithOverlay(ctx, mutCtx); err != nil {
 		result.Status = mutation.StatusNotViable
 		result.Error = fmt.Sprintf("Compilation failed: %v", err)
 		result.Output = err.Error()
@@ -128,20 +144,20 @@ func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation
 	}
 
 	// 3. Run tests using overlay
-	return e.runTestWithOverlay(mutCtx, mutant, timeout)
+	return e.runTestWithOverlay(ctx, mutCtx, mutant, timeout)
 }
 
 // checkCompilationWithOverlay verifies that the mutated code compiles using overlay.
-// No timeout is applied because compilation always terminates.
-func (e *Engine) checkCompilationWithOverlay(mutCtx *MutationContext) error {
+// No timeout is applied because compilation always terminates; only ctx
+// cancellation stops it early.
+func (e *Engine) checkCompilationWithOverlay(ctx context.Context, mutCtx *MutationContext) error {
 	compileDir := filepath.Dir(mutCtx.OriginalPath)
 
 	// -o discards the binary so a package main does not write into the user's working tree.
 	args := append([]string{"build", "-o", os.DevNull, "-overlay=" + mutCtx.OverlayPath}, buildflags.Build(e.testArgs)...)
 	args = append(args, ".")
 
-	cmd := exec.CommandContext(context.Background(), "go", args...)
-	cmd.Dir = compileDir
+	cmd := newGoCommand(ctx, compileDir, mutCtx.GoTmpDir, args...)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -169,24 +185,29 @@ func goTestArgs(overlayPath string, extra []string) []string {
 }
 
 // runTestWithOverlay runs tests using the overlay configuration.
-func (e *Engine) runTestWithOverlay(mutCtx *MutationContext, mutant mutation.Mutant, timeout int) mutation.Result {
+func (e *Engine) runTestWithOverlay(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout int) mutation.Result {
 	result := mutation.Result{
 		Mutant: mutant,
 		Status: mutation.StatusError,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeout)*time.Second)
 	defer cancel()
 
 	// Get the directory containing the original file for running tests
 	testDir := filepath.Dir(mutCtx.OriginalPath)
 
-	cmd := exec.CommandContext(ctx, "go", goTestArgs(mutCtx.OverlayPath, e.testArgs)...)
-	cmd.Dir = testDir
+	cmd := newGoCommand(ctx, testDir, mutCtx.GoTmpDir, goTestArgs(mutCtx.OverlayPath, withTestTimeout(e.testArgs, timeout))...)
 
 	output, err := cmd.CombinedOutput()
 
 	// Analyze test results
+	if parent.Err() != nil {
+		result.Error = errCanceled
+
+		return result
+	}
+
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		result.Status = mutation.StatusTimedOut
 		result.Error = "Test execution timed out"
