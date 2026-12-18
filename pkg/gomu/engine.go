@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"text/tabwriter"
@@ -576,6 +577,8 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 	fmt.Printf("Engine: %s (%d package build(s) for %d mutant(s), %d mutant(s) built on their own)\n",
 		mode, stats.Builds, stats.Switched, stats.Overlaid)
 
+	reportFallbacks(os.Stdout, stats.Fallbacks, opts.Verbose)
+
 	if stats.BuildFailures > 0 {
 		fmt.Printf("Warning: %d package(s) did not build with their mutants switched in; their mutants ran one by one\n", stats.BuildFailures)
 	}
@@ -586,6 +589,67 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 
 	if stats.Verified > 0 {
 		fmt.Printf("Verified %d mutant(s) against the overlay engine: %d disagreed\n", stats.Verified, stats.Mismatches)
+	}
+}
+
+// maxReasons is how many reasons the one-line summary of the mutants built on
+// their own names.
+const maxReasons = 3
+
+// reportFallbacks says how many mutants were built on their own instead of
+// being switched at run time, and why. The mutants are listed one by one when
+// verbose.
+func reportFallbacks(w io.Writer, fallbacks []execution.Fallback, verbose bool) {
+	if len(fallbacks) == 0 {
+		return
+	}
+
+	counts := make(map[string]int)
+
+	var reasons []string
+
+	for _, f := range fallbacks {
+		if counts[f.Reason] == 0 {
+			reasons = append(reasons, f.Reason)
+		}
+
+		counts[f.Reason]++
+	}
+
+	sort.SliceStable(reasons, func(i, j int) bool { return counts[reasons[i]] > counts[reasons[j]] })
+
+	parts := make([]string, 0, maxReasons+1)
+
+	for i, reason := range reasons {
+		if i == maxReasons {
+			rest := 0
+			for _, r := range reasons[i:] {
+				rest += counts[r]
+			}
+
+			parts = append(parts, fmt.Sprintf("%d for %d other reason(s)", rest, len(reasons)-i))
+
+			break
+		}
+
+		parts = append(parts, fmt.Sprintf("%d: %s", counts[reason], reason))
+	}
+
+	fmt.Fprintf(w, "Built on their own: %d mutant(s) (%s)\n", len(fallbacks), strings.Join(parts, "; "))
+
+	if !verbose {
+		return
+	}
+
+	wd, _ := os.Getwd()
+
+	for _, f := range fallbacks {
+		name := f.Mutant.FilePath
+		if rel, err := filepath.Rel(wd, name); wd != "" && err == nil && !strings.HasPrefix(rel, "..") {
+			name = rel
+		}
+
+		fmt.Fprintf(w, "  %s:%d:%d %s: %s\n", name, f.Mutant.Line, f.Mutant.Column, f.Mutant.Description, f.Reason)
 	}
 }
 
