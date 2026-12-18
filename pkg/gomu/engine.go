@@ -365,10 +365,16 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		return nil
 	}
 
-	allResults, totalMutants, processedFiles := e.processFiles(files, opts)
+	allResults, totalMutants, processedFiles := e.processFiles(ctx, files, opts)
 
 	if err := e.cleanupAndSave(opts); err != nil {
 		return err
+	}
+
+	// An interrupted run holds only a partial result set, so no report is
+	// generated from it.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("interrupted: %w", err)
 	}
 
 	summary := e.buildSummary(analysisResults, totalMutants, allResults, processedFiles, start)
@@ -389,7 +395,7 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 }
 
 // processFiles processes all files for mutation testing.
-func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Result, int, int) {
+func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions) ([]mutation.Result, int, int) {
 	var (
 		allResults     []mutation.Result
 		totalMutants   int
@@ -402,6 +408,10 @@ func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Resu
 	fmt.Printf("Processing %d file(s)...\n", totalFiles)
 
 	for i, file := range files {
+		if ctx.Err() != nil {
+			break
+		}
+
 		fmt.Printf("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
 
 		if opts.Verbose {
@@ -437,7 +447,7 @@ func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Resu
 			log.Printf("Generated %d mutants for %s", len(mutants), file)
 		}
 
-		results, err := e.executor.RunMutationsWithOptions(mutants, opts.Workers, opts.Timeout)
+		results, err := e.executor.RunMutationsWithContext(ctx, mutants, opts.Workers, opts.Timeout)
 		if err != nil {
 			fmt.Printf("(execution error: %v)\n", err)
 
@@ -446,6 +456,13 @@ func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Resu
 			}
 
 			continue
+		}
+
+		// Results of mutants cut short by cancellation must not reach the history.
+		if ctx.Err() != nil {
+			fmt.Println("-> interrupted")
+
+			break
 		}
 
 		// Count killed mutants for this file
