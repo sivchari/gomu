@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sivchari/gomu/internal/buildflags"
+	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -20,6 +21,7 @@ import (
 type Engine struct {
 	overlay  *OverlayMutator
 	testArgs []string
+	checker  *compilecheck.Checker
 }
 
 // New creates a new execution engine.
@@ -39,6 +41,13 @@ func New() (*Engine, error) {
 // before RunMutations or RunMutationsWithOptions.
 func (e *Engine) SetTestArgs(args []string) {
 	e.testArgs = args
+}
+
+// SetCompileChecker lets the engine reject a mutant that does not compile
+// without starting the go command. Without a checker, or for a file the
+// checker cannot judge, every mutant is compiled with "go build" first.
+func (e *Engine) SetCompileChecker(c *compilecheck.Checker) {
+	e.checker = c
 }
 
 // Close cleans up the execution engine.
@@ -104,8 +113,27 @@ func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation
 		Status: mutation.StatusError,
 	}
 
-	// 1. Prepare mutation (create mutated file + overlay.json)
-	mutCtx, err := e.overlay.PrepareMutation(mutant)
+	// 1. Build the mutated source in memory
+	originalPath, mutated, err := e.overlay.MutatedSource(mutant)
+	if err != nil {
+		result.Error = fmt.Sprintf("Failed to prepare mutation: %v", err)
+
+		return result
+	}
+
+	// 2. Check that it compiles. go/types answers for most mutants, so the go
+	// command is started only for the files it cannot judge.
+	verdict := compilecheck.Result{Verdict: compilecheck.Unknown}
+	if e.checker != nil {
+		verdict = e.checker.Check(originalPath, mutated)
+	}
+
+	if verdict.Verdict == compilecheck.Fails {
+		return notViable(result, verdict.Message)
+	}
+
+	// 3. Prepare mutation (create mutated file + overlay.json)
+	mutCtx, err := e.overlay.StageMutation(mutant, originalPath, mutated)
 	if err != nil {
 		result.Error = fmt.Sprintf("Failed to prepare mutation: %v", err)
 
@@ -118,17 +146,34 @@ func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation
 		}
 	}()
 
-	// 2. Check if the mutated code compiles using overlay
-	if err := e.checkCompilationWithOverlay(mutCtx); err != nil {
-		result.Status = mutation.StatusNotViable
-		result.Error = fmt.Sprintf("Compilation failed: %v", err)
-		result.Output = err.Error()
-
-		return result
+	if verdict.Verdict == compilecheck.Unknown {
+		if err := e.checkCompilationWithOverlay(mutCtx); err != nil {
+			return notViable(result, err.Error())
+		}
 	}
 
-	// 3. Run tests using overlay
-	return e.runTestWithOverlay(mutCtx, mutant, timeout)
+	// 4. Run tests using overlay
+	result = e.runTestWithOverlay(mutCtx, mutant, timeout)
+
+	// go/types accepts a few programs the compiler rejects. When go test then
+	// reports that the test binary did not build, compile the package to tell
+	// such a mutant from a test package that is broken for its own reasons.
+	if verdict.Verdict == compilecheck.Compiles && result.Status == mutation.StatusError && isTestBinaryFailure(result.Output) {
+		if err := e.checkCompilationWithOverlay(mutCtx); err != nil {
+			return notViable(result, err.Error())
+		}
+	}
+
+	return result
+}
+
+// notViable marks result as a mutant that does not compile.
+func notViable(result mutation.Result, output string) mutation.Result {
+	result.Status = mutation.StatusNotViable
+	result.Error = "Compilation failed: " + output
+	result.Output = output
+
+	return result
 }
 
 // checkCompilationWithOverlay verifies that the mutated code compiles using overlay.

@@ -199,3 +199,48 @@ func TestApplyMutantToSource_NoMatchingNode(t *testing.T) {
 		t.Fatal("expected an error for a span that matches no node")
 	}
 }
+
+// TestGenerateMutants_SkipsSyntacticStatements checks that the communication of
+// a select case and the guard of a type switch are not removed: the result
+// never compiles (#142). Statements inside the cases still are.
+func TestGenerateMutants_SkipsSyntacticStatements(t *testing.T) {
+	t.Parallel()
+
+	const src = `package p
+
+func f(ch chan int, x any) {
+	select {
+	case <-ch:
+		println(1)
+	case ch <- 2:
+		println(2)
+	}
+
+	switch x.(type) {
+	case int:
+		println(3)
+	}
+
+	switch v := x.(type) {
+	case int:
+		println(v)
+	}
+}
+`
+
+	var removed []string
+
+	for _, m := range generateFromSource(t, src) {
+		switch m.Type {
+		case expressionRemovalType, statementRemovalType, assignmentRemovalType:
+			removed = append(removed, m.Original)
+		}
+	}
+
+	slices.Sort(removed)
+
+	want := []string{"println(1)", "println(2)", "println(3)", "println(v)"}
+	if !slices.Equal(removed, want) {
+		t.Errorf("removable statements = %q, want %q", removed, want)
+	}
+}
