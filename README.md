@@ -94,7 +94,9 @@ gomu run --threshold 85.0 --workers 8
 | `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
 | `--threshold` | `80.0` | Minimum mutation score threshold (0-100) |
 | `--workers` | `4` | Number of parallel workers |
-| `--timeout` | `30` | Test timeout in seconds |
+| `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
+| `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
+| `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only test changed files; `false` runs all files and ignores history |
 | `--base-branch` | `main` | Base branch for incremental analysis |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
@@ -155,6 +157,11 @@ allowed.
 gomu's own `--timeout` (a per-mutant execution timeout) still applies on top of any `-timeout`
 forwarded after `--`.
 
+With the default `schemata` engine the forwarded test flags are handed to the compiled test binary
+as `-test.*` flags (`-run X` becomes `-test.run=X`, `-shuffle on` a fixed seed). A flag that a test
+binary cannot take, such as `-json` or `-exec`, makes the whole run use the `overlay` engine instead.
+`-failfast` is always on: the first failing test is all it takes to kill a mutant.
+
 ## .gomuignore
 
 Create a `.gomuignore` file in your project root to exclude files and directories from mutation testing. The syntax is similar to `.gitignore`:
@@ -173,6 +180,25 @@ testdata/
 ```
 
 ## How Mutants Are Built and Checked
+
+- **One build per package (`--engine=schemata`, the default).** Compiling and linking a program for every mutant
+  costs about a second each, most of it not the tests. Instead, gomu rewrites a package so that each place a mutant
+  applies reads a switch, builds the test binary once (`go test -c`), and runs that binary directly for every mutant with
+  `GOMU_ACTIVE=<nonce>:<id>` set. The switch lives in a package that exists only in the build's overlay,
+  `<module>/internal/gomurt`, which is initialized before any variable of the mutated package. The source is edited by
+  inserting text, not by printing the syntax tree again, so line numbers do not move. Operands are evaluated exactly once
+  and in order; `&&` and `||` stay short-circuit. Switched at run time: `arithmetic`, `conditional`, `logical`, `bitwise`,
+  `invert_negatives`, `remove_self_assignments`, `branch`, `loop_condition`, `break_continue` and `error_handling` mutants.
+  Everything else (other mutators, constant expressions, the init and post statement of `for`, the init of `if` and
+  `switch`, operands whose type cannot be written or inferred, code that calls `recover`) is built one mutant at a time as
+  before. A rewritten site that does not type-check is dropped back to that path, and so is a package whose rewritten form does
+  not build.
+- **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
+  binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
+  If they fail, every mutant of the package is reported `ERROR`: nothing is counted as killed by a failure that was there
+  before. The baseline's duration sets the time limit of the mutants.
+- **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
+  an interrupt the group is killed with `SIGKILL`, children included.
 
 - **One mutant per distinct program.** Different mutators can produce the same change (for example
   `return "x"` is rewritten to `return ""` by both `return` and `string_literal`, and a block holding one

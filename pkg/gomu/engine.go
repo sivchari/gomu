@@ -9,13 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/ci"
-	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/history"
 	"github.com/sivchari/gomu/internal/ignore"
@@ -51,6 +51,20 @@ type RunOptions struct {
 	DryRun      bool     // Discover mutants per file without executing any mutation
 	TestArgs    []string // Flags forwarded to go test (and, where applicable, go build)
 
+	// Engine selects how mutants are built and run: "schemata" (the default)
+	// builds each package once with its mutants switchable at run time, and
+	// "overlay" builds one program per mutant.
+	Engine string
+	// TimeoutSet says that Timeout was chosen by the caller. A timeout that
+	// was not is only an upper bound: the limit of a package's mutants follows
+	// from how long its tests take without a mutant.
+	TimeoutSet bool
+
+	// Verify runs this many of the mutants decided by the schemata engine
+	// through the overlay engine as well, and uses the overlay's result where
+	// the two disagree.
+	Verify int
+
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
@@ -84,6 +98,29 @@ func ValidateTestArgs(testArgs []string) error {
 		if reason, rejected := rejectedTestFlags[name]; rejected {
 			return fmt.Errorf("test arg %q is not allowed: %s", arg, reason)
 		}
+	}
+
+	return nil
+}
+
+// ValidateEngineOptions rejects an unknown Engine and a Verify that makes no
+// sense, before any mutation runs.
+func ValidateEngineOptions(opts *RunOptions) error {
+	if opts == nil {
+		return nil
+	}
+
+	mode, err := execution.ParseMode(opts.Engine)
+	if err != nil {
+		return err
+	}
+
+	if opts.Verify < 0 {
+		return fmt.Errorf("verify must not be negative, got %d", opts.Verify)
+	}
+
+	if opts.Verify > 0 && mode != execution.ModeSchemata {
+		return fmt.Errorf("verify needs the %q engine, got %q", execution.ModeSchemata, mode)
 	}
 
 	return nil
@@ -129,6 +166,15 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 
 	if opts != nil {
 		executor.SetTestArgs(opts.TestArgs)
+
+		mode, err := execution.ParseMode(opts.Engine)
+		if err != nil {
+			return nil, err
+		}
+
+		executor.SetMode(mode)
+		executor.SetVerify(opts.Verify)
+		executor.SetFixedTimeout(opts.TimeoutSet)
 	}
 
 	historyFile := ".gomu_history.json"
@@ -282,7 +328,7 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	e.mutator.SetBuildContext(buildCtx)
 
 	if e.executor != nil {
-		e.executor.SetCompileChecker(compilecheck.New(buildCtx))
+		e.executor.SetBuildContext(buildCtx)
 	}
 
 	// Perform incremental analysis
@@ -313,6 +359,10 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	opts = e.setDefaultOptions(opts)
 
 	if err := ValidateTestArgs(opts.TestArgs); err != nil {
+		return err
+	}
+
+	if err := ValidateEngineOptions(opts); err != nil {
 		return err
 	}
 
@@ -372,10 +422,14 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		return nil
 	}
 
-	allResults, totalMutants, processedFiles := e.processFiles(files, opts)
+	allResults, totalMutants, processedFiles, runErr := e.processFiles(ctx, files, opts)
 
 	if err := e.cleanupAndSave(opts); err != nil {
 		return err
+	}
+
+	if runErr != nil {
+		return runErr
 	}
 
 	summary := e.buildSummary(analysisResults, totalMutants, allResults, processedFiles, start)
@@ -395,18 +449,27 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	return nil
 }
 
-// processFiles processes all files for mutation testing.
-func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Result, int, int) {
-	var (
-		allResults     []mutation.Result
-		totalMutants   int
-		processedFiles int
-	)
+// fileMutants is the share of a run's mutants that belongs to one file.
+type fileMutants struct {
+	file    string
+	first   int // index of its first mutant in the run
+	count   int
+	pending atomic.Int64
+	killed  atomic.Int64
+}
 
-	hasher := analysis.NewFileHasher()
+// processFiles generates the mutants of all files, runs them through one
+// shared queue, and records each file's outcome.
+func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions) ([]mutation.Result, int, int, error) {
 	totalFiles := len(files)
 
 	fmt.Printf("Processing %d file(s)...\n", totalFiles)
+
+	var (
+		mutants []mutation.Mutant
+		shares  []*fileMutants
+		owner   []*fileMutants // owner[i] is the share that mutant i belongs to
+	)
 
 	for i, file := range files {
 		fmt.Printf("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
@@ -415,7 +478,7 @@ func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Resu
 			log.Printf("Processing file: %s", file)
 		}
 
-		mutants, err := e.mutator.GenerateMutants(file)
+		generated, err := e.mutator.GenerateMutants(file)
 		if err != nil {
 			fmt.Printf("(error: %v)\n", err)
 
@@ -426,7 +489,7 @@ func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Resu
 			continue
 		}
 
-		if len(mutants) == 0 {
+		if len(generated) == 0 {
 			fmt.Println("(no mutants)")
 
 			if opts.Verbose {
@@ -436,54 +499,94 @@ func (e *Engine) processFiles(files []string, opts *RunOptions) ([]mutation.Resu
 			continue
 		}
 
-		totalMutants += len(mutants)
-
-		fmt.Printf("(%d mutants) ", len(mutants))
+		fmt.Printf("(%d mutants)\n", len(generated))
 
 		if opts.Verbose {
-			log.Printf("Generated %d mutants for %s", len(mutants), file)
+			log.Printf("Generated %d mutants for %s", len(generated), file)
 		}
 
-		results, err := e.executor.RunMutationsWithOptions(mutants, opts.Workers, opts.Timeout)
+		share := &fileMutants{file: file, first: len(mutants), count: len(generated)}
+		share.pending.Store(int64(len(generated)))
+		shares = append(shares, share)
+
+		for range generated {
+			owner = append(owner, share)
+		}
+
+		mutants = append(mutants, generated...)
+	}
+
+	if len(mutants) == 0 {
+		return nil, 0, 0, nil
+	}
+
+	// A file reports once its last mutant has been decided.
+	onResult := func(i int, r mutation.Result) {
+		share := owner[i]
+		if r.Status == mutation.StatusKilled {
+			share.killed.Add(1)
+		}
+
+		if share.pending.Add(-1) == 0 {
+			fmt.Printf("%s -> %d/%d killed\n", filepath.Base(share.file), share.killed.Load(), share.count)
+		}
+	}
+
+	results, err := e.executor.RunAll(ctx, mutants, opts.Workers, opts.Timeout, onResult)
+	if err != nil {
+		return nil, len(mutants), 0, fmt.Errorf("mutation testing was interrupted: %w", err)
+	}
+
+	e.reportEngine(opts)
+
+	hasher := analysis.NewFileHasher()
+	processedFiles := 0
+
+	for _, share := range shares {
+		shareMutants := mutants[share.first : share.first+share.count]
+		shareResults := results[share.first : share.first+share.count]
+
+		fileHash, err := hasher.HashFile(share.file)
 		if err != nil {
-			fmt.Printf("(execution error: %v)\n", err)
-
 			if opts.Verbose {
-				log.Printf("Warning: failed to execute mutations for %s: %v", file, err)
-			}
-
-			continue
-		}
-
-		// Count killed mutants for this file
-		killed := 0
-
-		for _, r := range results {
-			if r.Status == mutation.StatusKilled {
-				killed++
-			}
-		}
-
-		fmt.Printf("-> %d/%d killed\n", killed, len(mutants))
-
-		allResults = append(allResults, results...)
-
-		fileHash, err := hasher.HashFile(file)
-		if err != nil {
-			if opts.Verbose {
-				log.Printf("Warning: failed to hash file %s: %v", file, err)
+				log.Printf("Warning: failed to hash file %s: %v", share.file, err)
 			}
 
 			fileHash = ""
 		}
 
-		testHash := hasher.HashRelatedTests(file)
-		e.history.UpdateFileWithHashes(file, mutants, results, fileHash, testHash)
+		testHash := hasher.HashRelatedTests(share.file)
+		e.history.UpdateFileWithHashes(share.file, shareMutants, shareResults, fileHash, testHash)
 
 		processedFiles++
 	}
 
-	return allResults, totalMutants, processedFiles
+	return results, len(mutants), processedFiles, nil
+}
+
+// reportEngine prints how the run was executed.
+func (e *Engine) reportEngine(opts *RunOptions) {
+	stats := e.executor.Stats()
+
+	mode := opts.Engine
+	if mode == "" {
+		mode = string(execution.ModeSchemata)
+	}
+
+	fmt.Printf("Engine: %s (%d package build(s) for %d mutant(s), %d mutant(s) built on their own)\n",
+		mode, stats.Builds, stats.Switched, stats.Overlaid)
+
+	if stats.BuildFailures > 0 {
+		fmt.Printf("Warning: %d package(s) did not build with their mutants switched in; their mutants ran one by one\n", stats.BuildFailures)
+	}
+
+	if stats.BaselineFailures > 0 {
+		fmt.Printf("Warning: the tests of %d package(s) fail without any mutation; their mutants are reported as errors\n", stats.BaselineFailures)
+	}
+
+	if stats.Verified > 0 {
+		fmt.Printf("Verified %d mutant(s) against the overlay engine: %d disagreed\n", stats.Verified, stats.Mismatches)
+	}
 }
 
 // dryRun reports the mutants that would be generated for each file without
