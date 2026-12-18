@@ -147,10 +147,18 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 	var allMutants []Mutant
 
+	syntactic := syntacticStatements(fileInfo.FileAST)
+
 	// Walk the AST and apply mutators
 	ast.Inspect(fileInfo.FileAST, func(node ast.Node) bool {
 		if node == nil {
 			return false
+		}
+
+		// Removing or emptying these never compiles, but their operands are
+		// still mutated.
+		if syntactic[node] {
+			return true
 		}
 
 		// Import paths are string literals but must never be mutated; skip
@@ -161,14 +169,14 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 		for _, mutator := range e.mutators {
 			if mutator.CanMutate(node) {
-				mutants := mutator.Mutate(node, e.analyzer.GetFileSet())
+				mutants := mutator.Mutate(node, fileInfo.FileSet)
 
 				// Filter mutants based on type information
 				for i := range mutants {
 					mutants[i].FilePath = filePath
 					mutants[i].Mutator = mutator.Name()
 
-					locate(e.analyzer.GetFileSet(), node, &mutants[i])
+					locate(fileInfo.FileSet, node, &mutants[i])
 
 					// The ID is assigned after filtering so rejected mutants
 					// never leave gaps or duplicates.
@@ -201,4 +209,27 @@ func (e *Engine) GetMutators() []Mutator {
 // available mutators.
 func SupportedMutators() []Mutator {
 	return getAllMutators()
+}
+
+// syntacticStatements returns the statements that are part of the syntax of
+// their parent rather than statements of a block: the communication of a
+// select case ("<-ch" in "case <-ch:") and the guard of a type switch
+// ("x.(type)" in "switch x.(type)").
+func syntacticStatements(file *ast.File) map[ast.Node]bool {
+	found := make(map[ast.Node]bool)
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CommClause:
+			if n.Comm != nil {
+				found[n.Comm] = true
+			}
+		case *ast.TypeSwitchStmt:
+			found[n.Assign] = true
+		}
+
+		return true
+	})
+
+	return found
 }
