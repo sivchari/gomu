@@ -40,7 +40,7 @@ func (b *builder) render(fi *fileInfo) {
 	// The import goes on the line of the package clause, so no line moves.
 	_, clauseEnd, _ := offsets(fi.tok, fi.ast.Name)
 
-	r.buf.Write(fi.src[:clauseEnd])
+	r.header(clauseEnd)
 	r.lit("; import %s %q", rtAlias, b.plan.RuntimeImport)
 	r.text(clauseEnd, len(fi.src), nest(live))
 
