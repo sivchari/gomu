@@ -286,16 +286,16 @@ func Add(a, b int) int {
 
 		seenIDs[mutant.ID] = true
 
-		// ID should start with file path
-		if !strings.HasPrefix(mutant.ID, testFile) {
-			t.Errorf("Mutant ID should start with file path, got: %s", mutant.ID)
+		if !idPattern.MatchString(mutant.ID) {
+			t.Errorf("Mutant ID should be %d hex characters, got: %s", idLength, mutant.ID)
 		}
 	}
 }
 
-// TestGenerateMutants_IDsUniqueAndSequential verifies IDs stay unique and gap-free
-// when the type checker rejects some mutants of a node.
-func TestGenerateMutants_IDsUniqueAndSequential(t *testing.T) {
+// TestGenerateMutants_IDsUniqueAndStable verifies IDs stay unique, and the same
+// from one generation to the next, when the type checker rejects some mutants of
+// a node.
+func TestGenerateMutants_IDsUniqueAndStable(t *testing.T) {
 	tests := []struct {
 		name string
 		code string
@@ -363,6 +363,11 @@ func IsEmpty(s []int) bool {
 				t.Fatal("Expected mutants to be generated")
 			}
 
+			again, err := engine.GenerateMutants(testFile)
+			if err != nil {
+				t.Fatalf("Failed to generate mutants again: %v", err)
+			}
+
 			seen := make(map[string]bool, len(mutants))
 
 			for i, mutant := range mutants {
@@ -372,8 +377,8 @@ func IsEmpty(s []int) bool {
 
 				seen[mutant.ID] = true
 
-				if want := fmt.Sprintf("%s_%d", testFile, i); mutant.ID != want {
-					t.Errorf("mutants[%d].ID = %s, want %s", i, mutant.ID, want)
+				if again[i].ID != mutant.ID {
+					t.Errorf("mutants[%d].ID = %s, then %s", i, mutant.ID, again[i].ID)
 				}
 			}
 		})
