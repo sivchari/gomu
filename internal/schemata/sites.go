@@ -26,27 +26,43 @@ const (
 	typeBreakCont    = "break_continue"
 	typeErrorNilify  = "error_nilify"
 	universeErrorStr = "error"
+
+	typeEmptyBlock    = "empty_block"
+	typeStmtRemoval   = "statement_removal"
+	typeExprRemoval   = "expression_removal"
+	typeAssignRemoval = "assignment_removal"
+	typeSwitchBody    = "switch_case_body_removal"
+	typeStringLit     = "string_literal"
+	typeBoundary      = "boundary_value"
+	typeReturnZero    = "return_zero_value"
+	typeReturnBool    = "return_bool_literal"
 )
 
 // form is the shape of the code a site is rewritten to.
 type form int
 
 const (
-	formArith  form = iota // gomuArithI/N(gomuOp(...), x, y)
-	formBit                // gomuBit(gomuOp(...), x, y)
-	formShift              // gomuShift[T](gomuOp(...), x, y)
-	formCmp                // gomuCmpO/E(gomuOp(...), x, y)
-	formCmpXor             // ((x == y) != (gomuActive == id))
-	formAnd                // short-circuit && that becomes ||
-	formOr                 // short-circuit || that becomes &&
-	formNot                // ((x) == (gomuActive == id))
-	formNeg                // gomuNeg(id, x)
-	formAssign             // if gomuActive == id { x -= y } else { x += y }
-	formIncDec             // if gomuActive == id { x-- } else { x++ }
-	formIf                 // if (gomuActive == t) || (gomuActive != f && (cond)) {
-	formFor                // for (gomuActive == t) || (gomuActive != f && (cond)) {
-	formBranch             // if gomuActive == id { continue } else { break }
-	formReturn             // return gomuErr(id, err)
+	formArith         form = iota // gomuArithI/N(gomuOp(...), x, y)
+	formBit                       // gomuBit(gomuOp(...), x, y)
+	formShift                     // gomuShift[T](gomuOp(...), x, y)
+	formCmp                       // gomuCmpO/E(gomuOp(...), x, y)
+	formCmpXor                    // ((x == y) != (gomuActive == id))
+	formAnd                       // short-circuit && that becomes ||
+	formOr                        // short-circuit || that becomes &&
+	formNot                       // ((x) == (gomuActive == id))
+	formNeg                       // gomuNeg(id, x)
+	formAssign                    // if gomuActive == id { x -= y } else { x += y }
+	formIncDec                    // if gomuActive == id { x-- } else { x++ }
+	formIf                        // if (gomuActive == t) || (gomuActive != f && (cond)) {
+	formFor                       // for (gomuActive == t) || (gomuActive != f && (cond)) {
+	formBranch                    // if gomuActive == id { continue } else { break }
+	formReturn                    // return gomuErr(id, err)
+	formPlain                     // the statement itself, behind the removal check
+	formBlockWrap                 // { if gomuActive != id { ... } }
+	formBlockReturn               // { if gomuActive == id { return }; ... }
+	formBlockContinue             // { if gomuActive == id { continue }; ... }
+	formCaseBreak                 // case x: if gomuActive == id { break }; ...
+	formSel                       // gomuSel[T](id, orig, alt)
 )
 
 // variant is one mutant of a site.
@@ -56,8 +72,18 @@ type variant struct {
 	id int
 	// tok is the operator the variant selects through the operator table.
 	tok token.Token
-	// text is the replacement operator for the statement forms.
+	// text is the replacement operator for the statement forms, and the
+	// replacement literal for the literal forms.
 	text string
+	// typ is the type argument of the literal helper.
+	typ string
+}
+
+// rejection is a mutant of a site that cannot be switched while the rest of
+// the site can.
+type rejection struct {
+	in     Input
+	reason string
 }
 
 // span is a half-open range of bytes of a rewritten file.
@@ -66,6 +92,13 @@ const (
 	reasonOperatorDiffers     = "the operator differs from the mutant"
 	reasonUnsupportedOperator = "unsupported operator"
 	reasonNotInBlock          = "not a statement of a block"
+	reasonUnsupportedMutant   = "unsupported mutant type"
+)
+
+// Spellings of the boolean constants in mutants.
+const (
+	litTrue  = "true"
+	litFalse = "false"
 )
 
 type span struct{ start, end int }
@@ -85,8 +118,55 @@ type site struct {
 	// demoted is why the site is not rewritten; empty while it is.
 	demoted string
 
+	// rm is the variant that removes the statement, which wraps whatever the
+	// rest of the site writes. It is not in vars.
+	rm *variant
+	// rejected are the mutants of the node that are left to the overlay.
+	rejected []rejection
+	// fnBody is the body of the function that contains the site, when that
+	// function returns values.
+	fnBody *ast.BlockStmt
+
 	kids  []*site // directly nested live sites, ordered by start
 	spans []span  // where the site was written in the rewritten file
+}
+
+// members returns every variant of s: those in vars, then the removal.
+func (s *site) members() []*variant {
+	out := make([]*variant, 0, len(s.vars)+1)
+
+	for i := range s.vars {
+		out = append(out, &s.vars[i])
+	}
+
+	if s.rm != nil {
+		out = append(out, s.rm)
+	}
+
+	return out
+}
+
+// takeRemoval moves the variant of type typ out of vars into rm.
+func (s *site) takeRemoval(typ string) string {
+	rest := s.vars[:0:0]
+
+	for _, v := range s.vars {
+		if v.in.Mutant.Type != typ {
+			rest = append(rest, v)
+
+			continue
+		}
+
+		if s.rm != nil {
+			return "more than one removal of a statement"
+		}
+
+		s.rm = &variant{in: v.in}
+	}
+
+	s.vars = rest
+
+	return ""
 }
 
 // lo and hi are the first and last ID of the site; its IDs are consecutive.
@@ -103,7 +183,7 @@ func (b *builder) newSite(fi *fileInfo, nc nodeContext, inputs []Input) (*site, 
 		return nil, "the code calls recover"
 	}
 
-	s := &site{file: fi, node: nc.node}
+	s := &site{file: fi, node: nc.node, fnBody: nc.valuedFunc()}
 	s.start, s.end, _ = offsets(fi.tok, nc.node)
 
 	for _, in := range inputs {
@@ -128,7 +208,17 @@ func (b *builder) newSite(fi *fileInfo, nc nodeContext, inputs []Input) (*site, 
 	case *ast.BranchStmt:
 		reason = b.branch(s, n, nc)
 	case *ast.ReturnStmt:
-		reason = b.returns(s, n)
+		reason = b.returns(s, n, nc)
+	case *ast.BlockStmt:
+		reason = b.block(s, n, nc)
+	case *ast.CaseClause:
+		reason = b.caseBody(s, n)
+	case *ast.BasicLit:
+		reason = b.literal(s, n, nc)
+	case *ast.ExprStmt:
+		reason = b.removal(s, nc, typeExprRemoval)
+	case *ast.DeferStmt, *ast.GoStmt, *ast.SendStmt:
+		reason = b.removal(s, nc, typeStmtRemoval)
 	default:
 		reason = fmt.Sprintf("%T is not rewritten", nc.node)
 	}
@@ -394,6 +484,20 @@ func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
 		return reasonNotInBlock
 	}
 
+	if reason := s.takeRemoval(typeAssignRemoval); reason != "" {
+		return reason
+	}
+
+	if s.rm != nil && n.Tok == token.DEFINE {
+		return "a short variable declaration cannot be removed"
+	}
+
+	if len(s.vars) == 0 {
+		s.form = formPlain
+
+		return ""
+	}
+
 	if len(n.Lhs) != 1 || len(n.Rhs) != 1 || n.Tok == token.ASSIGN || n.Tok == token.DEFINE {
 		return "not a compound assignment"
 	}
@@ -431,8 +535,18 @@ func (b *builder) incDec(s *site, n *ast.IncDecStmt, nc nodeContext) string {
 		return reasonNotInBlock
 	}
 
+	if reason := s.takeRemoval(typeStmtRemoval); reason != "" {
+		return reason
+	}
+
+	if len(s.vars) == 0 {
+		s.form = formPlain
+
+		return ""
+	}
+
 	if len(s.vars) != 1 || s.vars[0].in.Mutant.Type != typeArithIncDec {
-		return "unsupported mutant type"
+		return reasonUnsupportedMutant
 	}
 
 	v := &s.vars[0]
@@ -464,7 +578,7 @@ func (b *builder) cond(s *site, cond ast.Expr, typ string, f form) string {
 			return "unsupported mutant type " + v.in.Mutant.Type
 		}
 
-		if m := v.in.Mutant.Mutated; m != "true" && m != "false" {
+		if m := v.in.Mutant.Mutated; m != litTrue && m != litFalse {
 			return "unsupported replacement " + m
 		}
 	}
@@ -485,7 +599,7 @@ func (b *builder) branch(s *site, n *ast.BranchStmt, nc nodeContext) string {
 	}
 
 	if len(s.vars) != 1 || s.vars[0].in.Mutant.Type != typeBreakCont {
-		return "unsupported mutant type"
+		return reasonUnsupportedMutant
 	}
 
 	v := &s.vars[0]
@@ -504,36 +618,121 @@ func (b *builder) branch(s *site, n *ast.BranchStmt, nc nodeContext) string {
 	return ""
 }
 
-// returns prepares a site that replaces returned errors with nil.
-func (b *builder) returns(s *site, n *ast.ReturnStmt) string {
-	errType := types.Universe.Lookup(universeErrorStr).Type()
+// returns prepares a site for the results of a return statement: returned
+// errors become nil, and literal results become their mutated value. A result
+// that cannot be switched is left to the overlay without giving up the others.
+func (b *builder) returns(s *site, n *ast.ReturnStmt, nc nodeContext) string {
 	seen := make(map[int]bool, len(s.vars))
 
+	var kept []variant
+
+	first := ""
+
 	for _, v := range s.vars {
-		m := v.in.Mutant
-		if m.Type != typeErrorNilify {
-			return "unsupported mutant type " + m.Type
+		reason := b.result(s.file, &v, n, nc, seen)
+		if reason == "" {
+			kept = append(kept, v)
+
+			continue
 		}
 
-		if m.Operand < 0 || m.Operand >= len(n.Results) || seen[m.Operand] {
-			return "the result is not there"
+		if first == "" {
+			first = reason
 		}
 
-		seen[m.Operand] = true
+		s.rejected = append(s.rejected, rejection{in: v.in, reason: reason})
+	}
 
-		ident, ok := n.Results[m.Operand].(*ast.Ident)
+	if len(kept) == 0 {
+		s.rejected = nil
+
+		return first
+	}
+
+	s.vars = kept
+	s.form = formReturn
+
+	return ""
+}
+
+// result prepares v, a mutant of one result of n.
+func (b *builder) result(fi *fileInfo, v *variant, n *ast.ReturnStmt, nc nodeContext, seen map[int]bool) string {
+	m := v.in.Mutant
+
+	if m.Operand < 0 || m.Operand >= len(n.Results) || seen[m.Operand] {
+		return "the result is not there"
+	}
+
+	seen[m.Operand] = true
+
+	expr := n.Results[m.Operand]
+
+	switch m.Type {
+	case typeErrorNilify:
+		ident, ok := expr.(*ast.Ident)
 		if !ok || ident.Name != m.Original {
 			return "the result is not the named identifier"
 		}
 
-		if t := b.typeOf(ident); t == nil || !types.Identical(t, errType) {
+		if t := b.typeOf(ident); t == nil || !types.Identical(t, types.Universe.Lookup(universeErrorStr).Type()) {
 			return "the result is not of type error"
 		}
+	case typeReturnZero:
+		lit, ok := expr.(*ast.BasicLit)
+		if !ok || lit.Value != m.Original {
+			return "the result is not the literal"
+		}
+
+		if lit.Kind == token.FLOAT && b.resultIsInterface(nc, len(n.Results), m.Operand) {
+			// 0 would be an int where the float was.
+			return "a float literal returned as an interface"
+		}
+
+		return b.setLiteral(fi, v, lit)
+	case typeReturnBool:
+		ident, ok := expr.(*ast.Ident)
+		if !ok || ident.Name != m.Original || (m.Original != litTrue && m.Original != litFalse) {
+			return "the result is not the boolean literal"
+		}
+
+		if c, ok := b.pkg.Info.Uses[ident].(*types.Const); !ok || c.Parent() != types.Universe {
+			return "true or false is redefined"
+		}
+
+		v.text = m.Mutated
+	default:
+		return "unsupported mutant type " + m.Type
 	}
 
-	s.form = formReturn
-
 	return ""
+}
+
+// resultIsInterface reports whether result i of the return statement, which has
+// n results, is returned as an interface value.
+func (b *builder) resultIsInterface(nc nodeContext, n, i int) bool {
+	for k := range nc.parents {
+		var sig types.Type
+
+		switch f := nc.ancestor(k).(type) {
+		case *ast.FuncLit:
+			sig = b.typeOf(f)
+		case *ast.FuncDecl:
+			if obj := b.pkg.Info.Defs[f.Name]; obj != nil {
+				sig = obj.Type()
+			}
+		default:
+			continue
+		}
+
+		sg, ok := sig.(*types.Signature)
+		if !ok || sg.Results().Len() != n {
+			return true
+		}
+
+		return types.IsInterface(sg.Results().At(i).Type())
+	}
+
+	return true
 }
 
 // typeOf returns the type go/types recorded for e, or nil.

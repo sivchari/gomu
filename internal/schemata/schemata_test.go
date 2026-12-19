@@ -309,7 +309,17 @@ func TestBuild_EvaluatesOperandsOnce(t *testing.T) {
 
 	incDecID := idOf(t, plan, inputs, lineOf(t, onceSrc, "calls[i]++"), "++", "--")
 
-	for _, id := range append([]int{0}, mapValues(plan.ID)...) {
+	// The mutants that replace an operand or remove a statement change what
+	// the test counts on purpose; this checks the operator mutants.
+	operators := []int{0}
+
+	for _, in := range inputs {
+		if id, ok := plan.ID[in.Index]; ok && operatorTypes[in.Mutant.Type] {
+			operators = append(operators, id)
+		}
+	}
+
+	for _, id := range operators {
 		out, ok := runActive(t, plan, bin, dir, id)
 		if !ok {
 			t.Fatalf("mutant %d: tests failed:\n%s", id, out)
@@ -330,15 +340,14 @@ func TestBuild_EvaluatesOperandsOnce(t *testing.T) {
 	}
 }
 
-func mapValues(m map[int]int) []int {
-	out := make([]int, 0, len(m))
-	for _, v := range m {
-		out = append(out, v)
-	}
-
-	slices.Sort(out)
-
-	return out
+// operatorTypes are the mutant types that change an operator or a condition
+// and leave the operands as they are.
+var operatorTypes = map[string]bool{
+	typeArithBinary: true, typeArithAssign: true, typeArithIncDec: true,
+	typeBitBinary: true, typeBitAssign: true, typeCondBinary: true,
+	typeLogicBinary: true, typeLogicNot: true, typeInvertNeg: true,
+	typeSelfAssign: true, typeBranchCond: true, typeLoopCond: true,
+	typeBreakCont: true, typeErrorNilify: true,
 }
 
 const compileSrc = `package m
@@ -819,7 +828,23 @@ func Other(a, b int) int { return a + b }
 // return, an error that is reported at the closing brace rather than in the
 // text of any site. The function's sites go; the rest stays.
 func TestBuild_DemotesAFunctionWhoseErrorIsInNoSite(t *testing.T) {
-	_, _, inputs, plan := buildPlan(t, map[string]string{"a.go": missingReturnSrc})
+	// Only the mutants that change an operator or a condition: a function with
+	// a statement that is skipped at run time ends in a terminator instead
+	// (see TestBuild_EndsAFunctionThatSkipsStatementsInAPanic).
+	pkg, _, all := loadPackage(t, map[string]string{"a.go": missingReturnSrc})
+
+	var inputs []Input
+
+	for _, in := range all {
+		if operatorTypes[in.Mutant.Type] {
+			inputs = append(inputs, in)
+		}
+	}
+
+	plan, err := Build(pkg, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	forever := lineOf(t, missingReturnSrc, "x > 0")
 
