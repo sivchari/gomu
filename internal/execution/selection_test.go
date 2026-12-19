@@ -245,7 +245,7 @@ func TestSelection_RunsOnlyTheTestsThatReachAMutant(t *testing.T) {
 	// An example with an output comment runs, and a literal it prints is
 	// caught by the tests that run it.
 	hello := at(`func Hello()`, `"hi"`, `""`)
-	if hello.Status != mutation.StatusKilled || !slices.Contains(hello.CoveredBy, "ExampleHello") {
+	if hello.Status != mutation.StatusKilled || !sameSet(hello.CoveredBy, []string{"ExampleHello", "TestHello"}) {
 		t.Errorf("Hello's literal: %s covered by %v", hello.Status, hello.CoveredBy)
 	}
 
