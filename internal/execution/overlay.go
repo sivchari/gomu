@@ -42,8 +42,15 @@ func NewOverlayMutator() (*OverlayMutator, error) {
 }
 
 // MutatedSource returns the absolute path of mutant's file and its content
-// with mutant applied, without touching the disk.
+// with mutant applied, without touching the disk. Only the code the mutant
+// changes is written again, so the lines of the file do not move.
 func (om *OverlayMutator) MutatedSource(mutant mutation.Mutant) (originalPath string, mutated []byte, err error) {
+	return om.apply(mutant, mutation.ApplyMutantToSourceKeepingLines)
+}
+
+// apply returns mutant's file and its content with mutant applied by
+// applyMutant.
+func (om *OverlayMutator) apply(mutant mutation.Mutant, applyMutant func([]byte, string, mutation.Mutant) ([]byte, error)) (originalPath string, mutated []byte, err error) {
 	originalPath, err = filepath.Abs(mutant.FilePath)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to get absolute path: %w", err)
@@ -54,7 +61,7 @@ func (om *OverlayMutator) MutatedSource(mutant mutation.Mutant) (originalPath st
 		return "", nil, fmt.Errorf("failed to create mutated file: failed to read source file: %w", err)
 	}
 
-	mutated, err = mutation.ApplyMutantToSource(src, originalPath, mutant)
+	mutated, err = applyMutant(src, originalPath, mutant)
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to create mutated file: failed to apply mutant: %w", err)
 	}
@@ -62,9 +69,11 @@ func (om *OverlayMutator) MutatedSource(mutant mutation.Mutant) (originalPath st
 	return originalPath, mutated, nil
 }
 
-// PrepareMutation prepares the mutation execution by creating mutated file and overlay.json.
+// PrepareMutation stages the whole file of mutant's package printed again by
+// gofmt, with mutant applied, and the overlay.json that substitutes it. The
+// engine stages MutatedSource instead, which keeps the lines.
 func (om *OverlayMutator) PrepareMutation(mutant mutation.Mutant) (*MutationContext, error) {
-	originalPath, mutated, err := om.MutatedSource(mutant)
+	originalPath, mutated, err := om.apply(mutant, mutation.ApplyMutantToSource)
 	if err != nil {
 		return nil, err
 	}
