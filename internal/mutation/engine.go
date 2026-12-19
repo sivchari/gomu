@@ -16,6 +16,7 @@ import (
 type Engine struct {
 	analyzer *analysis.Analyzer
 	mutators []Mutator
+	root     string
 }
 
 // Mutant represents a single mutation.
@@ -25,6 +26,9 @@ type Engine struct {
 // where several nodes begin at the same Line:Column (the operands of
 // "a && b && c", an ExprStmt and its CallExpr, ...).
 type Mutant struct {
+	// ID names the mutant across runs. It is derived from the file, the
+	// enclosing function, the change and its occurrence in the function, and
+	// not from where in the file the mutant is (see assignIDs).
 	ID       string `json:"id"`
 	FilePath string `json:"filePath"`
 	Line     int    `json:"line"`
@@ -51,7 +55,7 @@ type Mutant struct {
 	Mutated     string   `json:"mutated"`
 	Description string   `json:"description"`
 	Context     string   `json:"context,omitempty"`  // Source code context around the mutation
-	Function    string   `json:"function,omitempty"` // Function name containing the mutation
+	Function    string   `json:"function,omitempty"` // Enclosing function ("Name" or "Recv.Name"); empty outside any function
 }
 
 // DisplayName returns the label shown to users for this mutant: the mutator
@@ -244,11 +248,9 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 	allMutants = mergeDuplicates(src, filePath, allMutants)
 
-	// IDs are assigned last so rejected and merged mutants never leave gaps
-	// or duplicates.
-	for i := range allMutants {
-		allMutants[i].ID = fmt.Sprintf("%s_%d", filePath, i)
-	}
+	// IDs are assigned last so that mutants merged into another do not count
+	// as an occurrence of their change.
+	assignIDs(e.moduleRelative(filePath), functionSpans(fileInfo.FileSet, fileInfo.FileAST), allMutants)
 
 	return allMutants, nil
 }

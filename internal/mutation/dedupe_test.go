@@ -2,7 +2,6 @@ package mutation
 
 import (
 	"encoding/json"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -106,7 +105,7 @@ func TestGenerateMutants_MergedMutantCountsOnce(t *testing.T) {
 
 // TestGenerateMutants_NoDuplicateSources checks, over the whole testdata
 // corpus, that no two generated mutants of a file produce the same source, and
-// that IDs stay sequential after merging.
+// that IDs stay unique after merging.
 func TestGenerateMutants_NoDuplicateSources(t *testing.T) {
 	t.Parallel()
 
@@ -138,11 +137,18 @@ func TestGenerateMutants_NoDuplicateSources(t *testing.T) {
 		}
 
 		seen := make(map[string]string)
+		ids := make(map[string]string)
 
 		for i, m := range mutants {
-			if want := fmt.Sprintf("%s_%d", path, i); m.ID != want {
-				t.Errorf("%s: mutant %d has ID %q, want %q", entry.Name(), i, m.ID, want)
+			if !idPattern.MatchString(m.ID) {
+				t.Errorf("%s: mutant %d has ID %q, want %d hex characters", entry.Name(), i, m.ID, idLength)
 			}
+
+			if prev, dup := ids[m.ID]; dup {
+				t.Errorf("%s: %q and %q share the ID %s", entry.Name(), prev, m.Description, m.ID)
+			}
+
+			ids[m.ID] = m.Description
 
 			out, err := ApplyMutantToSource(src, path, m)
 			if err != nil {
