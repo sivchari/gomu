@@ -27,6 +27,8 @@ type binaryRun struct {
 	args []string
 	// active is the value of GOMU_ACTIVE; empty leaves it unset.
 	active string
+	// record is the value of GOMU_RECORD; empty leaves it unset.
+	record string
 	// timeout limits the run; zero means no limit.
 	timeout time.Duration
 	// ownTimeout is set when the user's flags already carry -timeout.
@@ -59,7 +61,7 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 
 	cmd := exec.CommandContext(runCtx, run.bin, args...)
 	cmd.Dir = run.dir
-	cmd.Env = testEnv(run.dir, run.active)
+	cmd.Env = testEnv(run.dir, run.active, run.record)
 	isolate(cmd)
 
 	start := time.Now()
@@ -87,7 +89,13 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
 		!run.ownTimeout && limit > 0 && strings.Contains(output, "panic: test timed out after"):
 		result.Status = mutation.StatusTimedOut
-		result.Error = "Test execution timed out"
+		result.Error = errTimedOut
+		result.Output = ""
+	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == schemata.LoopExitCode && strings.Contains(output, schemata.LoopMessage):
+		// The runtime of the mutant's site counted its passes and stopped
+		// the run, which is what the timeout would have done much later.
+		result.Status = mutation.StatusTimedOut
+		result.Error = "The mutated code ran in a loop"
 		result.Output = ""
 	case err == nil && strings.Contains(output, noTestsWarning):
 		result.Error = "no test ran"
@@ -106,15 +114,18 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	return result
 }
 
+// errTimedOut is the Error of a result whose tests ran out of time.
+const errTimedOut = "Test execution timed out"
+
 // noTestsWarning is what a test binary prints when its flags select no test.
 const noTestsWarning = "testing: warning: no tests to run"
 
 // testEnv returns the environment go test gives a test binary: the package
 // directory as PWD, the go command's own directory first in PATH, and
-// GOMU_ACTIVE set to active, or removed. A GOMU_ACTIVE inherited from an outer
-// gomu run must never reach a test.
-func testEnv(dir, active string) []string {
-	env := withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), "PWD")
+// GOMU_ACTIVE and GOMU_RECORD set to active and record, or removed. Neither
+// variable inherited from an outer gomu run must reach a test.
+func testEnv(dir, active, record string) []string {
+	env := withoutEnv(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), schemata.EnvRecord), "PWD")
 	env = append(env, "PWD="+dir)
 
 	if bin := goBinDir(); bin != "" {
@@ -130,6 +141,10 @@ func testEnv(dir, active string) []string {
 		env = append(env, schemata.EnvVar+"="+active)
 	}
 
+	if record != "" {
+		env = append(env, schemata.EnvRecord+"="+record)
+	}
+
 	return env
 }
 
@@ -138,7 +153,9 @@ func testEnv(dir, active string) []string {
 // command trusts it to name the working directory, and the paths of an overlay
 // must be spelled the way the caller spelled dir.
 func cleanEnv(dir string) []string {
-	return append(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), "PWD"), "PWD="+dir)
+	env := withoutEnv(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), schemata.EnvRecord), "PWD")
+
+	return append(env, "PWD="+dir)
 }
 
 var (

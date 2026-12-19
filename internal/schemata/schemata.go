@@ -41,10 +41,10 @@ const (
 	// sites it passes.
 	EnvRecord = "GOMU_RECORD"
 	// LoopExitCode is the exit status of a test binary that passed the site
-	// of the active mutant more often than it was allowed to, and LoopMessage
-	// is what it prints before it exits.
+	// of the active mutant more often than it was allowed to.
 	LoopExitCode = 87
-	LoopMessage  = "gomu: the mutated site was passed more often than allowed"
+	// LoopMessage is what such a test binary prints before it exits.
+	LoopMessage = "gomu: the mutated site was passed more often than allowed"
 )
 
 // maxPasses bounds how many times the rewritten package is type-checked while

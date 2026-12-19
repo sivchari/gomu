@@ -31,6 +31,9 @@ import (
 
 // TestHang records its pid and that of a child it started, then waits.
 func TestHang(t *testing.T) {
+	// The mutant is only run against a test that reaches it.
+	_ = Add(1, 2)
+
 	// The baseline run, with no mutant on, must pass.
 	if v := os.Getenv("GOMU_ACTIVE"); v == "" || strings.HasSuffix(v, ":0") {
 		return

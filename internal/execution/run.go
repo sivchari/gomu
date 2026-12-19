@@ -70,6 +70,13 @@ type Stats struct {
 	// number the two modes disagreed on.
 	Verified   int
 	Mismatches int
+	// Selected is the number of packages whose mutants run only against the
+	// tests that run their code, and SelectionFailures the number of packages
+	// where that could not be done and every test runs for each mutant.
+	Selected          int
+	SelectionFailures int
+	// NotCovered is the number of mutants no test runs.
+	NotCovered int
 	// Fallbacks lists every mutant that was built on its own although the run
 	// is in ModeSchemata, with the reason.
 	Fallbacks []Fallback
@@ -83,6 +90,7 @@ type Fallback struct {
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
+	selected, selectionFailures, notCovered                                                     atomic.Int64
 
 	mu        sync.Mutex
 	fallbacks []Fallback
@@ -107,7 +115,11 @@ func (e *Engine) Stats() Stats {
 		BaselineFailures: int(e.stats.baselineFailures.Load()),
 		Verified:         int(e.stats.verified.Load()),
 		Mismatches:       int(e.stats.mismatches.Load()),
-		Fallbacks:        e.fallbacks(),
+
+		Selected:          int(e.stats.selected.Load()),
+		SelectionFailures: int(e.stats.selectionFailures.Load()),
+		NotCovered:        int(e.stats.notCovered.Load()),
+		Fallbacks:         e.fallbacks(),
 	}
 }
 
@@ -149,9 +161,24 @@ func (e *Engine) SetFixedTimeout(fixed bool) {
 	e.fixedTimeout = fixed
 }
 
+// SetTestSelection chooses whether a mutant is run only against the tests that
+// run its code, which are found by running each test alone once per package.
+// The default is true. It has no effect in ModeOverlay.
+func (e *Engine) SetTestSelection(on bool) {
+	e.selectTests = on
+}
+
 // SetWarnWriter sets where warnings go; the default is standard error.
 func (e *Engine) SetWarnWriter(w io.Writer) {
 	e.warn = w
+}
+
+// warnf writes a warning, one at a time.
+func (e *Engine) warnf(format string, args ...any) {
+	e.warnMu.Lock()
+	defer e.warnMu.Unlock()
+
+	fmt.Fprintf(e.warn, format, args...)
 }
 
 // RunAll runs the tests of every mutant, workers at a time, and returns the
@@ -193,6 +220,14 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 	default:
 		r.testBinArgs = testBinArgs
 		r.ownTimeout = buildflags.HasTestFlag(e.testArgs, "timeout")
+		r.selecting = e.selectTests
+
+		if reason := selectionBlocker(e.testArgs); r.selecting && reason != "" {
+			r.selecting = false
+
+			e.warnf("Note: every test runs for each mutant: %s\n", reason)
+		}
+
 		r.scheduleSchemata()
 	}
 
@@ -222,8 +257,10 @@ type run struct {
 
 	testBinArgs []string
 	ownTimeout  bool
-	nextStage   atomic.Int64
-	reportMu    sync.Mutex
+	// selecting is set when the tests a mutant runs against are chosen.
+	selecting bool
+	nextStage atomic.Int64
+	reportMu  sync.Mutex
 }
 
 // finish records the result of mutant i.
@@ -470,6 +507,22 @@ func (r *run) build(g *pkgRun) {
 		return
 	}
 
+	if plan != nil && !plan.noTests && r.selecting {
+		r.recordThen(g, plan, func(sel *selection) {
+			plan.sel = sel
+
+			r.dispatch(g, plan, planErr, viable, other, reasons)
+		})
+
+		return
+	}
+
+	r.dispatch(g, plan, planErr, viable, other, reasons)
+}
+
+// dispatch queues the test runs of the members of g: those switched in plan
+// and, in other, those built on their own for the reasons given.
+func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other []int, reasons map[int]string) {
 	switch {
 	case plan == nil:
 		other = append(other, viable...)
@@ -484,7 +537,7 @@ func (r *run) build(g *pkgRun) {
 			i := g.members[k]
 
 			r.e.stats.switched.Add(1)
-			r.finish(i, r.runSwitched(g, plan, i, 0))
+			r.finish(i, r.runSwitched(g, plan, i, 0, 0))
 		}
 	default:
 		for _, k := range viable {
@@ -548,6 +601,7 @@ func (r *run) build(g *pkgRun) {
 
 	for k, id := range plan.ids {
 		i := g.members[k]
+		key := plan.rewritten.Key[k]
 
 		r.sched.submit(prioRun, func() {
 			defer release()
@@ -557,7 +611,7 @@ func (r *run) build(g *pkgRun) {
 			}
 
 			r.e.stats.switched.Add(1)
-			r.finish(i, r.runSwitched(g, plan, i, id))
+			r.finish(i, r.runSwitched(g, plan, i, id, key))
 		})
 	}
 }
@@ -570,6 +624,9 @@ type builtPlan struct {
 	// noTests is set when the package has no test to run.
 	noTests   bool
 	rewritten *schemata.Plan
+	// sel says which tests run the code of each mutant; nil runs all of them
+	// for every mutant.
+	sel *selection
 	// limit is how long a run with a mutant may take, from the time the
 	// package's tests take without one.
 	limit time.Duration
@@ -748,8 +805,9 @@ func (r *run) baseline(g *pkgRun, plan *builtPlan) bool {
 	return false
 }
 
-// runSwitched runs the test binary of g with the mutant of member i switched on.
-func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id int) mutation.Result {
+// runSwitched runs the test binary of g with the mutant i, whose ID is id and
+// whose site is recorded as key, switched on.
+func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
 	m := r.mutants[i]
 
 	if plan.noTests {
@@ -759,6 +817,10 @@ func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id int) mutation.Result
 			Output: "no test files",
 			Engine: string(ModeSchemata),
 		}
+	}
+
+	if plan.sel != nil {
+		return r.runSelected(g, plan, i, id, key)
 	}
 
 	result := runTestBinary(r.ctx, binaryRun{
@@ -818,7 +880,8 @@ func (r *run) verifySample(workers int) {
 
 			r.e.stats.verified.Add(1)
 
-			if theirs.Status == mine.Status {
+			// A mutant no test runs is one the overlay's run lets survive.
+			if theirs.Status == mine.Status || (mine.Status == mutation.StatusNotCovered && theirs.Status == mutation.StatusSurvived) {
 				return
 			}
 
