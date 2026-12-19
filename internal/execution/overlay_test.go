@@ -46,14 +46,20 @@ var bitwiseOrSrc string
 //go:embed testdata/conditional.go
 var conditionalSrc string
 
-//go:embed testdata/conditional_neq.go
-var conditionalNeqSrc string
+//go:embed testdata/conditional_le.go
+var conditionalLeSrc string
+
+//go:embed testdata/conditional_false.go
+var conditionalFalseSrc string
 
 //go:embed testdata/logical.go
 var logicalSrc string
 
-//go:embed testdata/logical_or.go
-var logicalOrSrc string
+//go:embed testdata/logical_eq.go
+var logicalEqSrc string
+
+//go:embed testdata/logical_left.go
+var logicalLeftSrc string
 
 //go:embed testdata/logical_not.go
 var logicalNotSrc string
@@ -585,20 +591,36 @@ func TestMutateAndApplyIntegration(t *testing.T) {
 			want:       bitwiseOrSrc,
 		},
 		{
-			name:       "conditional eq replaced with neq",
+			name:       "conditional eq replaced with le",
 			src:        conditionalSrc,
 			mutantType: "conditional_binary",
 			original:   "==",
-			mutated:    "!=",
-			want:       conditionalNeqSrc,
+			mutated:    "<=",
+			want:       conditionalLeSrc,
 		},
 		{
-			name:       "logical and replaced with or",
+			name:       "conditional eq replaced with false",
+			src:        conditionalSrc,
+			mutantType: "conditional_binary",
+			original:   "==",
+			mutated:    "false",
+			want:       conditionalFalseSrc,
+		},
+		{
+			name:       "logical and replaced with eq",
 			src:        logicalSrc,
 			mutantType: "logical_binary",
 			original:   "&&",
-			mutated:    "||",
-			want:       logicalOrSrc,
+			mutated:    "==",
+			want:       logicalEqSrc,
+		},
+		{
+			name:       "logical and replaced with its left operand",
+			src:        logicalSrc,
+			mutantType: "logical_binary",
+			original:   "&&",
+			mutated:    "left operand",
+			want:       logicalLeftSrc,
 		},
 		{
 			name:       "logical not removed",
