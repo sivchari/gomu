@@ -542,6 +542,10 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		names[n] = sel.units[p.unit].name
 	}
 
+	if decided, ok := r.killerFirst(g, plan, id, key, result, names); ok {
+		return decided
+	}
+
 	// The tests that reach the mutant run in one process, in the order the
 	// test binary has them, so a test sees what the ones before it left.
 	args := slices.Clone(r.testBinArgs)
@@ -571,6 +575,51 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	}
 
 	return run
+}
+
+// killerFirst runs the test that killed the mutant in an earlier run, alone. It
+// returns the mutant's result and true when that test fails again, since one
+// failing test is all it takes to kill. In every other case the selected tests
+// run as usual, all of them: when the killer survives or times out this time
+// they are what decides, in the order the binary has them.
+func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, names []string) (mutation.Result, bool) {
+	prior := r.e.priorKillers[result.Mutant.ID]
+	if prior == "" || len(names) < 2 {
+		return mutation.Result{}, false
+	}
+
+	sel := plan.sel
+
+	at := slices.Index(names, prior)
+	if at < 0 {
+		return mutation.Result{}, false
+	}
+
+	run := r.runBinary(PhaseMutants, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       append(slices.Clone(r.testBinArgs), runPattern(prior)),
+		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+		timeout:    r.limit(sel.units[sel.passes[key][at].unit].took),
+		ownTimeout: r.ownTimeout,
+	})
+
+	if run.Status != mutation.StatusKilled {
+		return mutation.Result{}, false
+	}
+
+	run.Mutant = result.Mutant
+	run.Engine = result.Engine
+	run.CoveredBy = result.CoveredBy
+	run.KilledBy = prior
+
+	if sel.recordedTogether && !r.passAlone(g, plan, prior, names) {
+		return r.runEverything(g, plan, run, id), true
+	}
+
+	r.e.stats.killerFirst.Add(1)
+
+	return run, true
 }
 
 // passAlone reports whether the test that killed a mutant, or every test that

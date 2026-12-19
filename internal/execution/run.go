@@ -117,6 +117,9 @@ type Stats struct {
 	// where that could not be done and every test runs for each mutant.
 	Selected          int
 	SelectionFailures int
+	// KillerFirst is the number of mutants decided by running the test that
+	// killed them in an earlier run, alone.
+	KillerFirst int
 	// RecordedEach is the number of packages whose tests had to be run one by
 	// one to record what they pass, because the stack of a single run does not
 	// say it.
@@ -138,7 +141,7 @@ type Fallback struct {
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
-	selected, selectionFailures, notCovered, recordedEach                                       atomic.Int64
+	selected, selectionFailures, notCovered, recordedEach, killerFirst                          atomic.Int64
 
 	phases [numPhases]phaseCounter
 
@@ -176,6 +179,7 @@ func (e *Engine) Stats() Stats {
 		SelectionFailures: int(e.stats.selectionFailures.Load()),
 		NotCovered:        int(e.stats.notCovered.Load()),
 		RecordedEach:      int(e.stats.recordedEach.Load()),
+		KillerFirst:       int(e.stats.killerFirst.Load()),
 		Fallbacks:         e.fallbacks(),
 	}
 }
@@ -223,6 +227,15 @@ func (e *Engine) SetFixedTimeout(fixed bool) {
 // The default is true. It has no effect in ModeOverlay.
 func (e *Engine) SetTestSelection(on bool) {
 	e.selectTests = on
+}
+
+// SetPriorKillers gives, by mutant ID, the test that killed each mutant in an
+// earlier run. A mutant that has to run again runs that test first, alone, and
+// when it fails the mutant is killed without running the other tests that
+// reach it. It only speeds up a run and never changes a verdict, and has no
+// effect where tests are not selected.
+func (e *Engine) SetPriorKillers(killers map[string]string) {
+	e.priorKillers = killers
 }
 
 // SetNoteWriter sets where the reasons a package's tests are recorded one by
