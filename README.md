@@ -187,12 +187,15 @@ testdata/
   `GOMU_ACTIVE=<nonce>:<id>` set. The switch lives in a package that exists only in the build's overlay,
   `<module>/internal/gomurt`, which is initialized before any variable of the mutated package. The source is edited by
   inserting text, not by printing the syntax tree again, so line numbers do not move. Operands are evaluated exactly once
-  and in order; `&&` and `||` stay short-circuit. Switched at run time: `arithmetic`, `conditional`, `logical`, `bitwise`,
-  `invert_negatives`, `remove_self_assignments`, `branch`, `loop_condition`, `break_continue` and `error_handling` mutants.
-  Everything else (other mutators, constant expressions, the init and post statement of `for`, the init of `if` and
-  `switch`, operands whose type cannot be written or inferred, code that calls `recover`) is built one mutant at a time as
-  before. A rewritten site that does not type-check is dropped back to that path, and so is a package whose rewritten form does
-  not build.
+  and in order; `&&` and `||` stay short-circuit. Every mutator is switched at run time where it can be: operators and
+  conditions, removed statements and blocks (a removed statement runs only while its mutant is off, a removed function or
+  loop body is left by a `return` or `continue`, a removed case body by a `break`), and replaced literals and results
+  (`string_literal`, `boundary_value`, `return`). What stays built one mutant at a time as before: constant expressions
+  and literals that have to be constant (constant and array declarations, case values, struct tags, array indexes), the
+  init and post statement of `for`, the init of `if` and `switch`, the body of a `switch` or `select` as a whole,
+  operands whose type cannot be written or inferred, and code that calls `recover`. A rewritten site that does not
+  type-check is dropped back to that path, and so is a package whose rewritten form does not build. The mutants built
+  on their own are written by replacing only the code they change, so their line numbers do not move either.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, every mutant of the package is reported `ERROR`: nothing is counted as killed by a failure that was there

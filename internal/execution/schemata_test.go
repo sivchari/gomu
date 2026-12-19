@@ -98,22 +98,37 @@ func fixtureMutants(t *testing.T, dir string, bc *analysis.BuildContext) []mutat
 	return mutants
 }
 
-// thinOut keeps every mutant of the kinds that can be switched at run time and
-// the first keep of the others.
+// thinOut keeps every mutant of the kinds that can be switched at run time,
+// except that only every third mutant that shifts an integer literal is kept:
+// there are many, and each is also built on its own to compare. Of the other
+// kinds, the first keep are kept.
 func thinOut(mutants []mutation.Mutant, keep int) []mutation.Mutant {
 	switched := map[string]bool{
 		"arithmetic_binary": true, "arithmetic_assign": true, "arithmetic_incdec": true,
 		"bitwise_binary": true, "conditional_binary": true, "logical_binary": true,
 		"logical_not_removal": true, "invert_negatives": true, "remove_self_assignments": true,
 		"branch_condition": true, "loop_condition": true, "break_continue": true, "error_nilify": true,
+		"empty_block": true, "statement_removal": true, "expression_removal": true,
+		"assignment_removal": true, "switch_case_body_removal": true, "string_literal": true,
+		"boundary_value": true, "return_zero_value": true, "return_bool_literal": true,
 	}
 
-	var out []mutation.Mutant
+	var (
+		out        []mutation.Mutant
+		boundaries int
+	)
 
 	for _, m := range mutants {
-		if switched[m.Type] {
+		switch {
+		case m.Type == "boundary_value":
+			if boundaries%3 == 0 {
+				out = append(out, m)
+			}
+
+			boundaries++
+		case switched[m.Type]:
 			out = append(out, m)
-		} else if keep > 0 {
+		case keep > 0:
 			out = append(out, m)
 			keep--
 		}
@@ -201,8 +216,9 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		t.Fatal("the fixture produced no mutants")
 	}
 
-	// The other mutators are always built on their own; a few of them show
-	// that both kinds share a package, and keep the test short.
+	// Every mutator can be switched at run time; the few that are not in the
+	// list of thinOut show that mutants built on their own share a package
+	// with switched ones.
 	mutants = thinOut(mutants, 12)
 
 	log := goWrapper(t)
@@ -263,8 +279,20 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 
 	switchedByType := map[string]int{}
 	statuses := map[mutation.Status]int{}
+	notViable := 0
 
 	for i, m := range mutants {
+		// A mutant that does not compile on its own is NOT_VIABLE whichever
+		// way the package is built, even where a switch around the removed
+		// code would compile.
+		if (got[i].Status == mutation.StatusNotViable) != (want[i].Status == mutation.StatusNotViable) {
+			t.Errorf("%s:%d:%d %s (%s): schemata %s, overlay %s", filepath.Base(m.FilePath), m.Line, m.Column, m.Description, m.Type, got[i].Status, want[i].Status)
+		}
+
+		if want[i].Status == mutation.StatusNotViable {
+			notViable++
+		}
+
 		if got[i].Engine != string(ModeSchemata) {
 			continue
 		}
@@ -291,6 +319,8 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		"arithmetic_binary", "arithmetic_assign", "arithmetic_incdec", "bitwise_binary",
 		"conditional_binary", "logical_binary", "logical_not_removal", "invert_negatives",
 		"remove_self_assignments", "branch_condition", "loop_condition", "break_continue", "error_nilify",
+		"empty_block", "statement_removal", "expression_removal", "assignment_removal",
+		"switch_case_body_removal", "string_literal", "boundary_value", "return_zero_value", "return_bool_literal",
 	} {
 		if switchedByType[typ] == 0 {
 			t.Errorf("no %s mutant was switched at run time", typ)
@@ -301,7 +331,30 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		t.Errorf("the fixture should both kill and let survive switched mutants: %v", statuses)
 	}
 
+	if notViable == 0 {
+		t.Error("the fixture should have mutants that do not compile on their own")
+	}
+
+	for _, f := range stats.Fallbacks {
+		if f.Reason == "" {
+			t.Errorf("%s:%d: a mutant is built on its own and nobody says why", filepath.Base(f.Mutant.FilePath), f.Mutant.Line)
+		}
+	}
+
+	t.Logf("built on their own: %v", fallbackReasons(stats.Fallbacks))
+
 	if stats.Overlaid == 0 {
 		t.Error("the fixture has constant expressions and loop posts; some mutants must fall back")
 	}
+}
+
+// fallbackReasons counts the mutants built on their own by the reason.
+func fallbackReasons(fallbacks []Fallback) map[string]int {
+	counts := map[string]int{}
+
+	for _, f := range fallbacks {
+		counts[f.Reason]++
+	}
+
+	return counts
 }
