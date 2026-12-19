@@ -183,6 +183,10 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 		executor.SetVerify(opts.Verify)
 		executor.SetFixedTimeout(opts.TimeoutSet)
 		executor.SetTestSelection(!opts.NoTestSelection)
+
+		if opts.Verbose {
+			executor.SetNoteWriter(os.Stdout)
+		}
 	}
 
 	historyFile := ".gomu_history.json"
@@ -598,11 +602,23 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 		fmt.Printf("Test selection: %d package(s) run only the tests that cover a mutant, %d mutant(s) are not covered by any test",
 			stats.Selected, stats.NotCovered)
 
+		if stats.RecordedEach > 0 {
+			fmt.Printf(", %d package(s) recorded test by test", stats.RecordedEach)
+		}
+
 		if stats.SelectionFailures > 0 {
 			fmt.Printf(", %d package(s) run every test for each mutant", stats.SelectionFailures)
 		}
 
 		fmt.Println()
+	}
+
+	if opts.Verbose {
+		for p, s := range stats.Phases {
+			if s.Processes > 0 {
+				fmt.Printf("  %-8s %5d test process(es), %v in all\n", execution.Phase(p), s.Processes, s.Time.Round(time.Millisecond))
+			}
+		}
 	}
 
 	if stats.Verified > 0 {

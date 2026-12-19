@@ -34,6 +34,7 @@ type Engine struct {
 	// by default the limit follows how long the package's tests take.
 	fixedTimeout bool
 	warn         io.Writer
+	note         io.Writer
 	warnMu       sync.Mutex
 	stats        statsCounters
 	// selectTests makes a mutant run only against the tests that run its code.

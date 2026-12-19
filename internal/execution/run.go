@@ -50,6 +50,48 @@ func ParseMode(name string) (Mode, error) {
 	return "", fmt.Errorf("unknown engine %q (want %q or %q)", name, ModeSchemata, ModeOverlay)
 }
 
+// Phase names a stage of a run that starts test binaries.
+type Phase int
+
+// The stages of a run, in order.
+const (
+	// PhaseBaseline is the run of all tests with no mutant on.
+	PhaseBaseline Phase = iota
+	// PhaseList lists the tests of a package.
+	PhaseList
+	// PhaseRecord runs the tests to record which sites they pass.
+	PhaseRecord
+	// PhaseMutants runs the tests with a mutant on.
+	PhaseMutants
+	// PhaseAlone runs a test that killed a mutant alone, with no mutant on.
+	PhaseAlone
+	numPhases
+)
+
+func (p Phase) String() string {
+	return [...]string{"baseline", "list", "record", "mutants", "alone"}[p]
+}
+
+// PhaseStats is how many test processes a stage started and how long they ran,
+// added up over all workers.
+type PhaseStats struct {
+	Processes int
+	Time      time.Duration
+}
+
+type phaseCounter struct{ runs, nanos atomic.Int64 }
+
+// runBinary runs a test binary and counts the process in phase.
+func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
+	start := time.Now()
+	res := runTestBinary(r.ctx, b)
+
+	r.e.stats.phases[phase].runs.Add(1)
+	r.e.stats.phases[phase].nanos.Add(int64(time.Since(start)))
+
+	return res
+}
+
 // Stats counts what a run did.
 type Stats struct {
 	// Packages is the number of packages whose mutants were built together.
@@ -75,8 +117,14 @@ type Stats struct {
 	// where that could not be done and every test runs for each mutant.
 	Selected          int
 	SelectionFailures int
+	// RecordedEach is the number of packages whose tests had to be run one by
+	// one to record what they pass, because the stack of a single run does not
+	// say it.
+	RecordedEach int
 	// NotCovered is the number of mutants no test runs.
 	NotCovered int
+	// Phases counts the test processes of each stage.
+	Phases [numPhases]PhaseStats
 	// Fallbacks lists every mutant that was built on its own although the run
 	// is in ModeSchemata, with the reason.
 	Fallbacks []Fallback
@@ -90,7 +138,9 @@ type Fallback struct {
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
-	selected, selectionFailures, notCovered                                                     atomic.Int64
+	selected, selectionFailures, notCovered, recordedEach                                       atomic.Int64
+
+	phases [numPhases]phaseCounter
 
 	mu        sync.Mutex
 	fallbacks []Fallback
@@ -106,7 +156,13 @@ func (c *statsCounters) fallback(m mutation.Mutant, reason string) {
 
 // Stats returns what the runs so far did.
 func (e *Engine) Stats() Stats {
+	var phases [numPhases]PhaseStats
+	for i := range phases {
+		phases[i] = PhaseStats{int(e.stats.phases[i].runs.Load()), time.Duration(e.stats.phases[i].nanos.Load())}
+	}
+
 	return Stats{
+		Phases:           phases,
 		Packages:         int(e.stats.packages.Load()),
 		Builds:           int(e.stats.builds.Load()),
 		Switched:         int(e.stats.switched.Load()),
@@ -119,6 +175,7 @@ func (e *Engine) Stats() Stats {
 		Selected:          int(e.stats.selected.Load()),
 		SelectionFailures: int(e.stats.selectionFailures.Load()),
 		NotCovered:        int(e.stats.notCovered.Load()),
+		RecordedEach:      int(e.stats.recordedEach.Load()),
 		Fallbacks:         e.fallbacks(),
 	}
 }
@@ -166,6 +223,24 @@ func (e *Engine) SetFixedTimeout(fixed bool) {
 // The default is true. It has no effect in ModeOverlay.
 func (e *Engine) SetTestSelection(on bool) {
 	e.selectTests = on
+}
+
+// SetNoteWriter sets where the reasons a package's tests are recorded one by
+// one go; the default is to discard them.
+func (e *Engine) SetNoteWriter(w io.Writer) {
+	e.note = w
+}
+
+// noteEach says why the tests of dir are recorded one by one.
+func (e *Engine) noteEach(dir, reason string) {
+	if e.note == nil {
+		return
+	}
+
+	e.warnMu.Lock()
+	defer e.warnMu.Unlock()
+
+	fmt.Fprintf(e.note, "Note: the tests of %s are recorded one by one: %s\n", dir, reason)
 }
 
 // SetWarnWriter sets where warnings go; the default is standard error.
@@ -321,6 +396,8 @@ type pkgRun struct {
 	// outstanding counts the jobs still using the stage directory.
 	outstanding atomic.Int64
 	stageDir    string
+	// baselineFailed is set when the tests of g fail with no mutant on.
+	baselineFailed atomic.Bool
 	// goLimit is how long a mutant built on its own may run, from how long
 	// "go test" took on the original package.
 	goLimit time.Duration
@@ -499,6 +576,12 @@ func (r *run) build(g *pkgRun) {
 
 	plan, planErr := r.plan(g, viable)
 
+	if plan != nil && !plan.noTests && r.selecting {
+		r.baselineAndRecord(g, plan, func() { r.dispatch(g, plan, planErr, viable, other, reasons) })
+
+		return
+	}
+
 	if plan != nil && !plan.noTests && !r.baseline(g, plan) {
 		// The tests do not pass on the original code: every mutant of the
 		// package has been reported, and nothing is left to run.
@@ -507,17 +590,47 @@ func (r *run) build(g *pkgRun) {
 		return
 	}
 
-	if plan != nil && !plan.noTests && r.selecting {
-		r.recordThen(g, plan, func(sel *selection) {
-			plan.sel = sel
+	r.dispatch(g, plan, planErr, viable, other, reasons)
+}
 
-			r.dispatch(g, plan, planErr, viable, other, reasons)
-		})
+// baselineAndRecord runs the baseline of g while its tests are recorded by
+// other workers, and calls next once both are done, unless the baseline failed.
+func (r *run) baselineAndRecord(g *pkgRun, plan *builtPlan, next func()) {
+	var (
+		pending    atomic.Int64
+		baselineOK bool
+	)
 
-		return
+	pending.Store(2)
+
+	join := func() {
+		if pending.Add(-1) != 0 {
+			return
+		}
+
+		if !baselineOK {
+			// The tests do not pass on the original code: every mutant of
+			// the package has been reported, and nothing is left to run.
+			_ = os.RemoveAll(g.stageDir)
+
+			return
+		}
+
+		next()
 	}
 
-	r.dispatch(g, plan, planErr, viable, other, reasons)
+	r.recordThen(g, plan, func(sel *selection) {
+		plan.sel = sel
+
+		join()
+	})
+
+	baselineOK = r.baseline(g, plan)
+	if !baselineOK {
+		g.baselineFailed.Store(true)
+	}
+
+	join()
 }
 
 // dispatch queues the test runs of the members of g: those switched in plan
@@ -781,7 +894,7 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 // switched mutants from how long they took. Otherwise every mutant of g still
 // open is reported as an error.
 func (r *run) baseline(g *pkgRun, plan *builtPlan) bool {
-	base := runTestBinary(r.ctx, binaryRun{
+	base := r.runBinary(PhaseBaseline, binaryRun{
 		bin:        plan.bin,
 		dir:        g.dir,
 		args:       r.testBinArgs,
@@ -823,7 +936,7 @@ func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		return r.runSelected(g, plan, i, id, key)
 	}
 
-	result := runTestBinary(r.ctx, binaryRun{
+	result := r.runBinary(PhaseMutants, binaryRun{
 		bin:        plan.bin,
 		dir:        g.dir,
 		args:       r.testBinArgs,

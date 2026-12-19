@@ -68,6 +68,14 @@ func TestSubtests(t *testing.T) {
 	t.Run("a", func(t *testing.T) { t.Parallel(); _ = Mul(2, 3) })
 }
 
+func TestBig(t *testing.T) { _ = Loop(10000) }
+
+func runCase(t *testing.T, f func()) {
+	t.Run("case", func(t *testing.T) { f() })
+}
+
+func TestHelper(t *testing.T) { runCase(t, func() { _ = Mul(1, 1) }) }
+
 func TestExit(t *testing.T) {
 	_ = Sub(5, 4)
 	os.Exit(3)
@@ -198,7 +206,7 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 // an error, not an empty record.
 func TestReadRecord_NeedsTheStartLine(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "record")
-	if err := os.WriteFile(file, []byte("N 1 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("7 N 1 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -212,7 +220,7 @@ func TestReadRecord_NeedsTheStartLine(t *testing.T) {
 func TestReadRecord_ToleratesATornLine(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "record")
 
-	if err := os.WriteFile(file, []byte("S\nT 4\nN 4 8\nN 4 1"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("7 S\n7 U 4 TestX\n7 N 4 8\n9 U 5 TestY\n7 N 4 1"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -221,7 +229,7 @@ func TestReadRecord_ToleratesATornLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Test[4] || got.Count[4] != 8 {
+	if !got.Units[4]["TestX"] || got.Count[4] != 8 || !got.Descendant[5] || got.Passed(6) {
 		t.Errorf("ReadRecord = %+v", got)
 	}
 }
@@ -255,5 +263,56 @@ func TestBuild_StopsAMutantThatLoopsOnTheLimit(t *testing.T) {
 	// The limit is the site's, so a limit it stays under changes nothing.
 	if out, code := run(plan.ActiveLimited(0, 1)); code != 0 {
 		t.Errorf("no mutant on, limit 1: exit %d\n%s", code, out)
+	}
+}
+
+// TestBuild_RecordsWhoPassesEachSiteInOneRun runs several tests in one process:
+// each site is credited to the test whose stack it was passed on, sites passed
+// from elsewhere are global, a site passed very often is hot, and a test whose
+// name the stack does not give is ambiguous.
+func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
+	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
+	install(t, plan)
+
+	bin := compileTests(t, dir)
+
+	add := keyAt(t, plan, inputs, lineOf(t, recordSrc, "func Add"), "+")
+	sub := keyAt(t, plan, inputs, lineOf(t, recordSrc, "func Sub"), "-")
+	mul := keyAt(t, plan, inputs, lineOf(t, recordSrc, "func Mul"), "*")
+	spawn := keyAt(t, plan, inputs, lineOf(t, recordSrc, "ch <- k"), "*")
+	incr := keyAt(t, plan, inputs, lineOf(t, recordSrc, "\t\ti++"), "++")
+
+	got, err := recordRun(t, plan, bin, dir, "^(TestAdd|TestSub|TestSubtests|TestSpawn|TestBig)$")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !got.Units[add]["TestAdd"] || len(got.Units[add]) != 1 {
+		t.Errorf("Add is passed by TestAdd only: %v", got.Units[add])
+	}
+
+	if !got.Units[sub]["TestSub"] || len(got.Units[sub]) != 1 {
+		t.Errorf("Sub is passed by TestSub only: %v", got.Units[sub])
+	}
+
+	if !got.Units[mul]["TestSubtests"] {
+		t.Errorf("a parallel subtest belongs to its test: %v", got.Units[mul])
+	}
+
+	if !got.Global[spawn] {
+		t.Errorf("a goroutine of a test is global: global %v units %v", got.Global[spawn], got.Units[spawn])
+	}
+
+	if !got.Hot[incr] || len(got.Ambiguous) != 0 {
+		t.Errorf("10000 passes make the site hot: hot %v, ambiguous %v", got.Hot[incr], got.Ambiguous)
+	}
+
+	got, err = recordRun(t, plan, bin, dir, "^(TestAdd|TestHelper)$")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !got.Ambiguous[mul] {
+		t.Errorf("a subtest written by a helper cannot be named: %v %v", got.Ambiguous, got.Units[mul])
 	}
 }

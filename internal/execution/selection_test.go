@@ -340,6 +340,10 @@ func TestSelection_StateLeftByAnEarlierTest(t *testing.T) {
 	}
 }
 
+const dependentSrc = addSrc + `
+func Same(x int) int { return x * 1 }
+`
+
 const dependentTest = `package m
 
 import "testing"
@@ -350,16 +354,19 @@ func TestMake(t *testing.T) { made = 1 }
 
 // TestUse needs TestMake to have run, and fails alone.
 func TestUse(t *testing.T) {
-	if made != 1 || Add(1, 2) != 3 {
+	if made != 1 || Add(1, 2) != 3 || Same(5) != 5 {
 		t.Fatal("TestUse")
 	}
 }
 `
 
-// TestSelection_GivesUpWhenATestFailsAlone shows that a package whose tests
-// depend on each other is run the way it always was, and says why.
-func TestSelection_GivesUpWhenATestFailsAlone(t *testing.T) {
-	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": dependentTest}, "a.go")
+// TestSelection_RunsEverythingWhenTheKillerNeedsAnotherTest shows that a test
+// that only passes after another is not trusted: the tests ran together when
+// the sites were recorded, so nothing said TestUse fails alone, and it fails
+// alone with every mutant on, which is no kill. A mutant it appears to kill is
+// run against every test of the package instead.
+func TestSelection_RunsEverythingWhenTheKillerNeedsAnotherTest(t *testing.T) {
+	bc, mutants := module(t, map[string]string{"a.go": dependentSrc, "a_test.go": dependentTest}, "a.go")
 
 	results, e, warnings := selectionRun(t, bc, mutants, true)
 
@@ -367,18 +374,67 @@ func TestSelection_GivesUpWhenATestFailsAlone(t *testing.T) {
 		t.Errorf("no reason was given: %q", warnings)
 	}
 
-	if stats := e.Stats(); stats.Selected != 0 || stats.SelectionFailures != 1 {
-		t.Errorf("stats = %+v", stats)
+	stats := e.Stats()
+	if stats.Selected != 1 || stats.SelectionFailures != 0 || stats.Phases[PhaseAlone].Processes != 1 {
+		t.Errorf("stats = %+v; want one selection and TestUse run alone once", stats)
 	}
 
-	for _, r := range results {
-		if r.Status == mutation.StatusNotCovered || len(r.CoveredBy) != 0 {
-			t.Errorf("%s %s: %s covered by %v; every test should have run", r.Mutant.Original, r.Mutant.Mutated, r.Status, r.CoveredBy)
+	// Not a kill: the original passes the whole suite, and so does the mutant.
+	same := results[mutantAt(t, mutants, dependentSrc, "func Same", "*", "/")]
+	if same.Status != mutation.StatusSurvived {
+		t.Errorf("Same's equivalent mutant: %s, want SURVIVED", same.Status)
+	}
+
+	// A kill the whole suite agrees with.
+	add := results[mutantAt(t, mutants, dependentSrc, "func Add", "+", "-")]
+	if add.Status != mutation.StatusKilled || add.KilledBy != "TestUse" {
+		t.Errorf("Add's mutant: %s killed by %q", add.Status, add.KilledBy)
+	}
+}
+
+// TestSelection_RecordsOneByOneWhenTheStackDoesNotSayWhichTest checks the
+// fallback for a subtest that a helper function writes.
+func TestSelection_RecordsOneByOneWhenTheStackDoesNotSayWhichTest(t *testing.T) {
+	const helperTest = `package m
+
+import "testing"
+
+func check(t *testing.T, f func()) { t.Run("case", func(t *testing.T) { f() }) }
+
+func TestAdd(t *testing.T) {
+	check(t, func() {
+		if Add(1, 2) != 3 {
+			t.Fatal("Add")
 		}
+	})
+}
+
+func TestSub(t *testing.T) {
+	if Sub(3, 1) != 2 {
+		t.Fatal("Sub")
+	}
+}
+`
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": helperTest}, "a.go")
+
+	e := engineFor(t, bc, ModeSchemata)
+
+	var notes bytes.Buffer
+
+	e.SetNoteWriter(&notes)
+
+	results, err := e.RunAll(context.Background(), mutants, 2, 60, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	if got := results[mutantAt(t, mutants, addSrc, "func Add", "+", "-")]; got.Status != mutation.StatusKilled {
-		t.Errorf("Add's mutant: %s", got.Status)
+	if !strings.Contains(notes.String(), "recorded one by one") || e.Stats().RecordedEach != 1 {
+		t.Errorf("notes %q, stats %+v", notes.String(), e.Stats())
+	}
+
+	if got := results[mutantAt(t, mutants, addSrc, "func Add", "+", "-")]; got.Status != mutation.StatusKilled || !slices.Equal(got.CoveredBy, []string{"TestAdd"}) {
+		t.Errorf("Add's mutant: %s covered by %v", got.Status, got.CoveredBy)
 	}
 }
 
@@ -523,5 +579,94 @@ func TestLoopLimit_FollowsTheCountAboveAFloor(t *testing.T) {
 
 	if got := loopLimit(1_000_000); got != loopFactor*1_000_000 {
 		t.Errorf("loopLimit(1e6) = %d", got)
+	}
+}
+
+const sharedSrc = `package m
+
+func Dbl(x int) int { return x + x }
+
+func Other() int { return 1 }
+`
+
+const sharedTest = `package m
+
+import "testing"
+
+func TestSecond(t *testing.T) {
+	if Dbl(2) != 4 {
+		t.Fatal("Dbl(2)")
+	}
+}
+
+func TestFirst(t *testing.T) {
+	if Dbl(1) != 2 {
+		t.Fatal("Dbl(1)")
+	}
+}
+
+func TestOther(t *testing.T) {
+	if Other() != 1 {
+		t.Fatal("Other")
+	}
+}
+`
+
+// TestSelection_RunsTheSelectedTestsInOneProcess checks that a mutant reached by
+// several tests starts one process, not one for each, and that the test the
+// binary names as the first failure is the one that killed it.
+func TestSelection_RunsTheSelectedTestsInOneProcess(t *testing.T) {
+	bc, mutants := module(t, map[string]string{"a.go": sharedSrc, "a_test.go": sharedTest}, "a.go")
+
+	i := mutantAt(t, mutants, sharedSrc, "func Dbl", "+", "-")
+
+	results, e, _ := selectionRun(t, bc, mutants[i:i+1], true)
+
+	got := results[0]
+	if got.Status != mutation.StatusKilled || !sameSet(got.CoveredBy, []string{"TestFirst", "TestSecond"}) {
+		t.Fatalf("status %s covered by %v", got.Status, got.CoveredBy)
+	}
+
+	// The tests run in the order of the binary, which is the order they are
+	// written in.
+	if got.KilledBy != "TestSecond" {
+		t.Errorf("killed by %q, want TestSecond, the first of them to fail", got.KilledBy)
+	}
+
+	if n := e.Stats().Phases[PhaseMutants].Processes; n != 1 {
+		t.Errorf("%d test processes ran with the mutant on, want 1", n)
+	}
+}
+
+func TestKiller(t *testing.T) {
+	out := "--- FAIL: TestB (0.00s)\n    b_test.go:1: no\n--- FAIL: TestA (0.00s)\nFAIL\n"
+
+	cases := []struct {
+		name   string
+		names  []string
+		output string
+		want   string
+	}{
+		{"one test is the killer", []string{"TestA"}, "", "TestA"},
+		{"the first failure among the selected", []string{"TestA", "TestB"}, out, "TestB"},
+		{"a failure that was not selected is not named", []string{"TestA"}, "--- FAIL: TestZ (0s)\n", "TestA"},
+		{"subtests are not tests", []string{"TestA", "TestB"}, "    --- FAIL: TestA/x (0s)\n--- FAIL: TestB (0s)\n", "TestB"},
+		{"a crash names nobody", []string{"TestA", "TestB"}, "panic: boom\n", ""},
+	}
+
+	for _, c := range cases {
+		if got := killer(c.names, c.output); got != c.want {
+			t.Errorf("%s: killer = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestRunPatternOf(t *testing.T) {
+	if got, want := runPatternOf([]string{"TestA"}), "-test.run=^TestA$"; got != want {
+		t.Errorf("one name: %q, want %q", got, want)
+	}
+
+	if got, want := runPatternOf([]string{"TestA", "Example.B"}), `-test.run=^(TestA|Example\.B)$`; got != want {
+		t.Errorf("two names: %q, want %q", got, want)
 	}
 }
