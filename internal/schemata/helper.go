@@ -85,6 +85,15 @@ func Fn(key int) {
 	}
 }
 
+// OpQ is Op for a site that marks its passes itself, with Hit or HitB.
+func OpQ(lo, hi, orig int) int {
+	if Active >= lo && Active <= hi {
+		return int(Mut[Active])
+	}
+
+	return orig
+}
+
 //go:noinline
 func op(lo, orig int) int {
 	pass(lo)
