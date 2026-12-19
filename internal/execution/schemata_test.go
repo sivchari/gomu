@@ -300,7 +300,8 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		switchedByType[m.Type]++
 		statuses[got[i].Status]++
 
-		if got[i].Status != want[i].Status {
+		// A mutant no test runs is not run, and the overlay lets it survive.
+		if !sameVerdict(got[i].Status, want[i].Status) {
 			t.Errorf("%s:%d:%d %s (%s): schemata %s, overlay %s\nschemata output: %s\noverlay output: %s",
 				filepath.Base(m.FilePath), m.Line, m.Column, m.Description, m.Type,
 				got[i].Status, want[i].Status, got[i].Output, want[i].Output)
@@ -327,7 +328,7 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		}
 	}
 
-	if statuses[mutation.StatusKilled] == 0 || statuses[mutation.StatusSurvived] == 0 {
+	if statuses[mutation.StatusKilled] == 0 || undetected(statuses) == 0 {
 		t.Errorf("the fixture should both kill and let survive switched mutants: %v", statuses)
 	}
 
@@ -346,6 +347,17 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 	if stats.Overlaid == 0 {
 		t.Error("the fixture has constant expressions and loop posts; some mutants must fall back")
 	}
+}
+
+// sameVerdict reports whether the two engines agree on a mutant. A mutant no
+// test runs is not run, and the overlay lets it survive.
+func sameVerdict(got, want mutation.Status) bool {
+	return got == want || (got == mutation.StatusNotCovered && want == mutation.StatusSurvived)
+}
+
+// undetected counts the mutants the tests let through.
+func undetected(statuses map[mutation.Status]int) int {
+	return statuses[mutation.StatusSurvived] + statuses[mutation.StatusNotCovered]
 }
 
 // fallbackReasons counts the mutants built on their own by the reason.

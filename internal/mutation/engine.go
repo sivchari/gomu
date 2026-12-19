@@ -105,6 +105,14 @@ type Result struct {
 	// ExitCode is the exit status of the test binary when it was run directly
 	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
 	ExitCode int `json:"exitCode,omitempty"`
+	// KilledBy is the test that failed with the mutant on, when the engine
+	// ran the tests one at a time (see CoveredBy).
+	KilledBy string `json:"killedBy,omitempty"`
+	// CoveredBy lists the tests that run the mutated code, shortest first.
+	// Only these were run with the mutant on. It is empty when the engine ran
+	// all tests whatever they cover, and, with StatusNotCovered, when no test
+	// reaches the code.
+	CoveredBy []string `json:"coveredBy,omitempty"`
 }
 
 // TestInfo represents information about a specific test execution.
@@ -128,6 +136,10 @@ const (
 	StatusTimedOut Status = "TIMED_OUT" // Tests timed out
 	// StatusError indicates a build or runtime error.
 	StatusError Status = "ERROR" // Build or runtime error
+	// StatusNotCovered indicates that no test runs the mutated code, so none
+	// was run. Like a survivor it was not detected, and it counts as one in
+	// the score.
+	StatusNotCovered Status = "NOT_COVERED" // No test runs the mutated code
 	// StatusNotViable indicates that a mutant causes compilation failure.
 	StatusNotViable Status = "NOT_VIABLE" // Mutant causes compilation failure
 )

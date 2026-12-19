@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
@@ -33,7 +34,10 @@ type Engine struct {
 	// by default the limit follows how long the package's tests take.
 	fixedTimeout bool
 	warn         io.Writer
+	warnMu       sync.Mutex
 	stats        statsCounters
+	// selectTests makes a mutant run only against the tests that run its code.
+	selectTests bool
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
@@ -47,9 +51,10 @@ func New() (*Engine, error) {
 	}
 
 	return &Engine{
-		overlay: overlay,
-		mode:    ModeSchemata,
-		warn:    os.Stderr,
+		overlay:     overlay,
+		mode:        ModeSchemata,
+		warn:        os.Stderr,
+		selectTests: true,
 	}, nil
 }
 
@@ -269,7 +274,7 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		result.Status = mutation.StatusTimedOut
-		result.Error = "Test execution timed out"
+		result.Error = errTimedOut
 
 		return result
 	}

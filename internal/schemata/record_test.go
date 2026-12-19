@@ -86,6 +86,7 @@ func recordRun(t *testing.T, plan *Plan, bin, dir, pattern string) (*Record, err
 
 	cmd := exec.Command(bin, "-test.run", pattern, "-test.count=1")
 	cmd.Dir = dir
+
 	cmd.Env = append(os.Environ(), EnvRecord+"="+plan.RecordValue(file))
 
 	_ = cmd.Run() // TestExit exits with 3
@@ -238,6 +239,7 @@ func TestBuild_StopsAMutantThatLoopsOnTheLimit(t *testing.T) {
 	run := func(value string) (string, int) {
 		cmd := exec.Command(bin, "-test.run", "^TestLoop$", "-test.count=1")
 		cmd.Dir = dir
+
 		cmd.Env = append(os.Environ(), EnvVar+"="+value)
 
 		out, _ := cmd.CombinedOutput()
