@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"slices"
 	"strings"
 )
@@ -173,15 +174,24 @@ func (s *site) write(r *renderer) {
 // writeForm emits s without the check that removes it.
 func (s *site) writeForm(r *renderer) {
 	switch s.form {
-	case formArith, formBit, formShift, formCmp:
-		n, _ := s.node.(*ast.BinaryExpr)
-		name, _ := opName(s.orig)
+	case formArith, formBit, formShift:
+		s.writeTable(r, "Op")
+	case formCmp:
+		// A variant that forces the result marks the pass itself, so the
+		// operator lookup does not.
+		t, f := s.forcedIDs()
+		if t == 0 && f == 0 {
+			s.writeTable(r, "Op")
 
-		r.lit("%s(gomuRT.Op(%d, %d, %s), ", s.fn, s.lo(), s.hi(), name)
-		r.node(n.X, s.kids)
-		r.lit(", ")
-		r.node(n.Y, s.kids)
-		r.lit(")")
+			break
+		}
+
+		s.writeForced(r, t, f, func() { s.writeTable(r, "OpQ") })
+	case formForce:
+		t, f := s.forcedIDs()
+		s.writeForced(r, t, f, func() { r.text(s.start, s.end, s.kids) })
+	case formLogic:
+		s.writeLogic(r)
 	case formCmpXor:
 		r.lit("((")
 		r.text(s.start, s.end, s.kids)
@@ -260,6 +270,149 @@ func (s *site) writeForm(r *renderer) {
 		for i := len(s.vars) - 1; i >= 0; i-- {
 			r.lit(", %s)", s.vars[i].text)
 		}
+	}
+}
+
+// writeTable writes the call of the helper of s, which takes the operator
+// from the operator table through the lookup function lookup.
+func (s *site) writeTable(r *renderer, lookup string) {
+	n, _ := s.node.(*ast.BinaryExpr)
+	name, _ := opName(s.orig)
+
+	r.lit("%s(gomuRT.%s(%d, %d, %s), ", s.fn, lookup, s.lo(), s.hi(), name)
+	r.node(n.X, s.kids)
+	r.lit(", ")
+	r.node(n.Y, s.kids)
+	r.lit(")")
+}
+
+// writeForced writes the expression that is true while the variant t is on,
+// false while the variant f is on, and what write writes otherwise. write is
+// not run while t or f is on, so nothing in the original is evaluated then.
+// A variant that is 0 does not exist.
+func (s *site) writeForced(r *renderer, t, f int, write func()) {
+	r.lit("(%s.HitB(%d, %d) && (", rtAlias, s.lo(), s.hi())
+
+	switch {
+	case t != 0 && f != 0:
+		r.lit("(gomuRT.Active == %d) || (gomuRT.Active != %d && (", t, f)
+		write()
+		r.lit("))")
+	case t != 0:
+		r.lit("(gomuRT.Active == %d) || (", t)
+		write()
+		r.lit(")")
+	default:
+		r.lit("(gomuRT.Active != %d) && (", f)
+		write()
+		r.lit(")")
+	}
+
+	r.lit("))")
+}
+
+// writeLogic writes "x && y" or "x || y" with the variants that replace it by
+// x, by y, by a constant, or by a comparison of x and y.
+//
+// Each operand is written once, with the sites inside it, and runs only where
+// the active variant needs it: x is skipped while y or the constant is on, y
+// while x or the constant is on. The comparison needs both operands whatever
+// they are, which the short-circuit form cannot give, so it has a copy of the
+// operands as they are in the original. Only one variant is on at a time, so
+// no site inside the copy can be.
+func (s *site) writeLogic(r *renderer) {
+	n, _ := s.node.(*ast.BinaryExpr)
+	and := n.Op == token.LAND
+
+	var left, right, force, cmp int
+
+	for i := range s.vars {
+		v := &s.vars[i]
+
+		switch m := v.in.Mutant.Mutated; {
+		case m == litLeft:
+			left = v.id
+		case m == litRight:
+			right = v.id
+		case v.forces():
+			force = v.id
+		default:
+			cmp = v.id
+		}
+	}
+
+	xGuards, yGuards := logicGuards(and, left, right, force)
+
+	r.lit("(%s.HitB(%d, %d) && (", rtAlias, s.lo(), s.hi())
+
+	if cmp != 0 {
+		r.lit("(gomuRT.Active != %d && ", cmp)
+	}
+
+	r.lit("(")
+	s.writeGuarded(r, n.X, xGuards)
+	r.lit(" %s ", n.Op)
+	s.writeGuarded(r, n.Y, yGuards)
+	r.lit(")")
+
+	if cmp != 0 {
+		op := token.EQL
+		if !and {
+			op = token.NEQ
+		}
+
+		r.lit(") || (gomuRT.Active == %d && (", cmp)
+		r.lit("(")
+		r.node(n.X, nil)
+		r.lit(") %s (", op)
+		r.node(n.Y, nil)
+		r.lit("))")
+		r.lit(")")
+	}
+
+	r.lit("))")
+}
+
+// logicGuards returns the guards of the operands x and y of a conjunction or,
+// if and is false, of a disjunction, for the variants that keep x (left), keep
+// y (right) or replace the expression by a constant (force).
+//
+// A conjunction is true for the operand it does not look at, so the variant
+// that keeps y makes x true, and the one that keeps x makes y true. A
+// disjunction is false for it. The constant is the other value.
+func logicGuards(and bool, left, right, force int) (x, y []string) {
+	guard := func(id int, format string) []string {
+		if id == 0 {
+			return nil
+		}
+
+		return []string{fmt.Sprintf(format, id)}
+	}
+
+	if and {
+		x = append(guard(right, "gomuRT.Active == %d || "), guard(force, "gomuRT.Active != %d && ")...)
+		y = guard(left, "gomuRT.Active == %d || ")
+	} else {
+		x = append(guard(force, "gomuRT.Active == %d || "), guard(right, "gomuRT.Active != %d && ")...)
+		y = guard(left, "gomuRT.Active != %d && ")
+	}
+
+	return x, y
+}
+
+// writeGuarded writes operand behind the guards, the first one outermost: each
+// is "<condition> || " or "<condition> && ".
+func (s *site) writeGuarded(r *renderer, operand ast.Expr, guards []string) {
+	for _, g := range guards {
+		r.lit("(%s", g)
+	}
+
+	r.lit("(")
+	r.node(operand, s.kids)
+	r.lit(")")
+
+	for range guards {
+		r.lit(")")
 	}
 }
 

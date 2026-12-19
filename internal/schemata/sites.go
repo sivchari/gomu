@@ -47,6 +47,8 @@ const (
 	formShift                     // gomuShift[T](gomuOp(...), x, y)
 	formCmp                       // gomuCmpO/E(gomuOp(...), x, y)
 	formCmpXor                    // ((x == y) != (gomuActive == id))
+	formForce                     // a comparison that a variant forces to true or false
+	formLogic                     // && or || with variants that replace it
 	formAnd                       // short-circuit && that becomes ||
 	formOr                        // short-circuit || that becomes &&
 	formNot                       // ((x) == (gomuActive == id))
@@ -95,10 +97,13 @@ const (
 	reasonUnsupportedMutant   = "unsupported mutant type"
 )
 
-// Spellings of the boolean constants in mutants.
+// Spellings of the boolean constants in mutants, and of the replacement of &&
+// and || by one of their operands.
 const (
 	litTrue  = "true"
 	litFalse = "false"
+	litLeft  = "left operand"
+	litRight = "right operand"
 )
 
 type span struct{ start, end int }
@@ -129,6 +134,43 @@ type site struct {
 
 	kids  []*site // directly nested live sites, ordered by start
 	spans []span  // where the site was written in the rewritten file
+}
+
+// forces reports whether v replaces a comparison or a logical operator by a
+// boolean constant.
+func (v *variant) forces() bool {
+	m := v.in.Mutant.Mutated
+
+	return m == litTrue || m == litFalse
+}
+
+// onlyForced reports whether every variant of s replaces the expression by a
+// boolean constant.
+func onlyForced(s *site) bool {
+	for i := range s.vars {
+		if !s.vars[i].forces() {
+			return false
+		}
+	}
+
+	return true
+}
+
+// forcedIDs returns the IDs of the variants that force the expression to true
+// and to false, 0 where there is none.
+func (s *site) forcedIDs() (t, f int) {
+	for i := range s.vars {
+		v := &s.vars[i]
+
+		switch v.in.Mutant.Mutated {
+		case litTrue:
+			t = v.id
+		case litFalse:
+			f = v.id
+		}
+	}
+
+	return t, f
 }
 
 // members returns every variant of s: those in vars, then the removal.
@@ -400,6 +442,14 @@ func (b *builder) compare(s *site, n *ast.BinaryExpr) string {
 		}
 	}
 
+	if onlyForced(s) {
+		// The comparison stays as it is, behind the check that forces it; it
+		// needs no operand type.
+		s.form = formForce
+
+		return ""
+	}
+
 	t := b.typeOf(n.X)
 	if isUntyped(t) {
 		t = b.typeOf(n.Y)
@@ -419,6 +469,10 @@ func (b *builder) compare(s *site, n *ast.BinaryExpr) string {
 	}
 
 	for _, v := range s.vars {
+		if v.forces() {
+			continue
+		}
+
 		switch v.tok {
 		case token.EQL, token.NEQ:
 		case token.LSS, token.LEQ, token.GTR, token.GEQ:
@@ -442,24 +496,45 @@ func (b *builder) compare(s *site, n *ast.BinaryExpr) string {
 
 // logical prepares a site for && and ||.
 func (b *builder) logical(s *site, n *ast.BinaryExpr) string {
-	if len(s.vars) != 1 {
-		return "more than one logical mutant at an expression"
-	}
-
-	v := s.vars[0]
-
-	switch {
-	case n.Op == token.LAND && v.tok == token.LOR:
-		s.form = formAnd
-	case n.Op == token.LOR && v.tok == token.LAND:
-		s.form = formOr
-	default:
-		return reasonUnsupportedOperator
-	}
-
 	// The rewritten form yields an untyped bool, which would silently change
 	// the type of an expression of a named boolean type.
-	if !isPlainBool(b.typeOf(n)) || !isPlainBool(b.typeOf(n.X)) || !isPlainBool(b.typeOf(n.Y)) {
+	plain := isPlainBool(b.typeOf(n)) && isPlainBool(b.typeOf(n.X)) && isPlainBool(b.typeOf(n.Y))
+
+	if len(s.vars) == 1 {
+		// || for && and && for ||: the replacement of all mutants.
+		switch v := s.vars[0]; {
+		case n.Op == token.LAND && v.tok == token.LOR:
+			s.form = formAnd
+		case n.Op == token.LOR && v.tok == token.LAND:
+			s.form = formOr
+		}
+
+		if s.form == formAnd || s.form == formOr {
+			if !plain {
+				return "operands are not of type bool"
+			}
+
+			return ""
+		}
+	}
+
+	// The constant, and the comparison that stands for the operator.
+	forced, cmp := litFalse, token.EQL
+	if n.Op == token.LOR {
+		forced, cmp = litTrue, token.NEQ
+	}
+
+	for _, v := range s.vars {
+		switch m := v.in.Mutant.Mutated; {
+		case m == litLeft, m == litRight, m == forced, v.tok == cmp:
+		default:
+			return reasonUnsupportedOperator
+		}
+	}
+
+	s.form = formLogic
+
+	if !plain {
 		return "operands are not of type bool"
 	}
 
