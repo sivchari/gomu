@@ -261,6 +261,11 @@ func writeConsoleReport(w io.Writer, summary *report.Summary, qualityResult *Qua
 
 	fmt.Fprintf(w, "Total Mutants: %d\n", summary.TotalMutants)
 	fmt.Fprintf(w, "Killed: %d\n", summary.KilledMutants)
+
+	if summary.Statistics.NotCovered > 0 {
+		fmt.Fprintf(w, "Not covered: %d\n", summary.Statistics.NotCovered)
+	}
+
 	fmt.Fprintf(w, "Timed out: %d\n", summary.Statistics.TimedOut)
 	fmt.Fprintf(w, "Not viable: %d\n", summary.Statistics.NotViable)
 	fmt.Fprintf(w, "Errors: %d\n", summary.Statistics.Errors)

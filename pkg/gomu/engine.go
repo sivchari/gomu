@@ -66,6 +66,12 @@ type RunOptions struct {
 	// the two disagree.
 	Verify int
 
+	// NoTestSelection makes every mutant run against every test of its
+	// package. By default a mutant runs only against the tests that run its
+	// code, which are found by running each test alone once per package, and
+	// a mutant no test runs is reported as NOT_COVERED without being run.
+	NoTestSelection bool
+
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
@@ -176,6 +182,7 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 		executor.SetMode(mode)
 		executor.SetVerify(opts.Verify)
 		executor.SetFixedTimeout(opts.TimeoutSet)
+		executor.SetTestSelection(!opts.NoTestSelection)
 	}
 
 	historyFile := ".gomu_history.json"
@@ -587,6 +594,17 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 		fmt.Printf("Warning: the tests of %d package(s) fail without any mutation; their mutants are reported as errors\n", stats.BaselineFailures)
 	}
 
+	if stats.Selected > 0 || stats.SelectionFailures > 0 {
+		fmt.Printf("Test selection: %d package(s) run only the tests that cover a mutant, %d mutant(s) are not covered by any test",
+			stats.Selected, stats.NotCovered)
+
+		if stats.SelectionFailures > 0 {
+			fmt.Printf(", %d package(s) run every test for each mutant", stats.SelectionFailures)
+		}
+
+		fmt.Println()
+	}
+
 	if stats.Verified > 0 {
 		fmt.Printf("Verified %d mutant(s) against the overlay engine: %d disagreed\n", stats.Verified, stats.Mismatches)
 	}
@@ -842,6 +860,8 @@ func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
 			case mutation.StatusKilled:
 				fileReport.KilledMutants++
 				killedMutants++
+			case mutation.StatusNotCovered:
+				fileReport.NotCovered++
 			case mutation.StatusTimedOut:
 				fileReport.TimedOut++
 			case mutation.StatusError:
