@@ -540,11 +540,11 @@ func Stmt() {
 	text := string(plan.Files[filepath.Join(dir, "a.go")])
 
 	for _, want := range []string{
-		"func Proc() { if gomuRT.Active == ",
+		"func Proc() { gomuRT.Hit(1, 1); if gomuRT.Active == ",
 		"{ return };\n\t",
 		"{ continue };\n\t",
-		")) { if gomuRT.Active != ",
-		"case 1: if gomuRT.Active == ",
+		")) { gomuRT.Hit(7, 7); if gomuRT.Active != ",
+		"case 1: gomuRT.Hit(9, 9); if gomuRT.Active == ",
 		"{ break };\n\t",
 		"if gomuRT.Active != ",
 	} {

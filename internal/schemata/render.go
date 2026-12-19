@@ -154,6 +154,11 @@ func (r *renderer) site(s *site) {
 
 // write emits the rewritten form of s.
 func (s *site) write(r *renderer) {
+	switch s.form {
+	case formAssign, formIncDec, formBranch, formPlain:
+		s.writeHit(r, "", " ")
+	}
+
 	if s.rm != nil {
 		r.lit("if gomuRT.Active != %d { ", s.rm.id)
 		s.writeForm(r)
@@ -180,7 +185,7 @@ func (s *site) writeForm(r *renderer) {
 	case formCmpXor:
 		r.lit("((")
 		r.text(s.start, s.end, s.kids)
-		r.lit(") != (gomuRT.Active == %d))", s.lo())
+		r.lit(") != %s.Is(%d))", rtAlias, s.lo())
 	case formAnd, formOr:
 		n, _ := s.node.(*ast.BinaryExpr)
 		cmp := "!="
@@ -191,7 +196,7 @@ func (s *site) writeForm(r *renderer) {
 
 		f := fmt.Sprintf("(gomuRT.Active == %d)", s.lo())
 
-		r.lit("(%s %s ((", f, cmp)
+		r.lit("(%s.Is(%d) %s ((", rtAlias, s.lo(), cmp)
 		r.node(n.X, s.kids)
 		r.lit(") %s %s && (", cmp, f)
 		r.node(n.Y, s.kids)
@@ -201,7 +206,7 @@ func (s *site) writeForm(r *renderer) {
 
 		r.lit("((")
 		r.node(n.X, s.kids)
-		r.lit(") == (gomuRT.Active == %d))", s.lo())
+		r.lit(") == %s.Is(%d))", rtAlias, s.lo())
 	case formNeg:
 		n, _ := s.node.(*ast.UnaryExpr)
 
@@ -242,6 +247,7 @@ func (s *site) writeForm(r *renderer) {
 		colon := r.fi.tok.Offset(n.Colon) + 1
 
 		r.text(s.start, colon, s.kids)
+		s.writeHit(r, " ", "")
 		r.lit(" if gomuRT.Active == %d { break };", s.lo())
 		r.text(colon, s.end, s.kids)
 	case formSel:
@@ -257,6 +263,12 @@ func (s *site) writeForm(r *renderer) {
 	}
 }
 
+// writeHit writes the statement that marks a pass over s, with lead in front
+// of it and trail behind.
+func (s *site) writeHit(r *renderer, lead, trail string) {
+	r.lit("%s%s.Hit(%d, %d);%s", lead, rtAlias, s.first(), s.last(), trail)
+}
+
 // writeBlock writes a block with head after its opening brace and tail before
 // its closing one, both with the ID of the site in them.
 func (s *site) writeBlock(r *renderer, head, tail string) {
@@ -265,6 +277,7 @@ func (s *site) writeBlock(r *renderer, head, tail string) {
 	open, closing := r.fi.tok.Offset(n.Lbrace), r.fi.tok.Offset(n.Rbrace)
 
 	r.text(s.start, open+1, nil)
+	s.writeHit(r, " ", "")
 	r.lit(head, s.lo())
 	r.text(open+1, closing, s.kids)
 	r.lit("%s", tail)
@@ -311,6 +324,7 @@ func (s *site) writeCond(r *renderer, cond ast.Expr) {
 	}
 
 	r.text(s.start, condStart, s.kids)
+	r.lit("%s.HitB(%d, %d) && (", rtAlias, s.first(), s.last())
 
 	switch {
 	case forceTrue != 0 && forceFalse != 0:
@@ -327,6 +341,7 @@ func (s *site) writeCond(r *renderer, cond ast.Expr) {
 		r.lit(")")
 	}
 
+	r.lit(")")
 	r.text(condEnd, s.end, s.kids)
 }
 
@@ -357,12 +372,12 @@ func (s *site) writeReturn(r *renderer) {
 		case typeReturnBool:
 			// true while the variant is off, false while it is on, and the
 			// other way round for false: no helper, no type.
-			cmp := "=="
+			not := ""
 			if v.in.Mutant.Original == litTrue {
-				cmp = "!="
+				not = "!"
 			}
 
-			r.lit("(gomuRT.Active %s %d)", cmp, v.id)
+			r.lit("%s%s.Is(%d)", not, rtAlias, v.id)
 		}
 
 		cur = end

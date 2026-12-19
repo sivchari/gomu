@@ -34,8 +34,18 @@ import (
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
-// EnvVar is the environment variable that selects the active mutant.
-const EnvVar = "GOMU_ACTIVE"
+const (
+	// EnvVar is the environment variable that selects the active mutant.
+	EnvVar = "GOMU_ACTIVE"
+	// EnvRecord is the environment variable that makes a run record which
+	// sites it passes.
+	EnvRecord = "GOMU_RECORD"
+	// LoopExitCode is the exit status of a test binary that passed the site
+	// of the active mutant more often than it was allowed to, and LoopMessage
+	// is what it prints before it exits.
+	LoopExitCode = 87
+	LoopMessage  = "gomu: the mutated site was passed more often than allowed"
+)
 
 // maxPasses bounds how many times the rewritten package is type-checked while
 // sites that do not compile are being removed from it.
@@ -67,6 +77,12 @@ type Plan struct {
 	ID map[int]int
 	// Fallback maps the Index of each other mutant to the reason it is not.
 	Fallback map[int]string
+	// Key maps the Index of each mutant that is switched at run time to the
+	// key its site is recorded under; see ParseRecord. Mutants of one site
+	// that is passed as a whole share a key.
+	Key map[int]int
+	// IDs is the number of mutant IDs, which are 1..IDs.
+	IDs int
 }
 
 // switchable lists the mutant types Build can rewrite.
@@ -85,6 +101,18 @@ var switchable = map[string]bool{
 // with id 0 none. A run-time package built with another nonce ignores it.
 func (p *Plan) ActiveValue(id int) string {
 	return p.Nonce + ":" + strconv.Itoa(id)
+}
+
+// ActiveLimited is ActiveValue for a run that ends as soon as the site of mutant
+// id has been passed limit times.
+func (p *Plan) ActiveLimited(id int, limit int64) string {
+	return p.ActiveValue(id) + ":" + strconv.FormatInt(limit, 10)
+}
+
+// RecordValue returns the value of GOMU_RECORD that makes a run write the
+// sites it passes to file.
+func (p *Plan) RecordValue(file string) string {
+	return p.Nonce + ":" + file
 }
 
 // nodeContext is what Build needs to know about a node's place in its file.
@@ -198,6 +226,7 @@ func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
 		plan: &Plan{
 			Files:         make(map[string][]byte),
 			ID:            make(map[int]int),
+			Key:           make(map[int]int),
 			Fallback:      make(map[int]string),
 			Nonce:         nonce,
 			RuntimePath:   filepath.Join(pkg.ModuleDir, filepath.FromSlash(runtimeDir), runtimeName+".go"),
@@ -219,7 +248,7 @@ func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
 		return b.plan, nil
 	}
 
-	b.assignIDs()
+	b.plan.IDs = b.assignIDs()
 
 	if err := b.settle(); err != nil {
 		return nil, err
@@ -383,8 +412,8 @@ func (b *builder) openFile(path string) (*fileInfo, error) {
 }
 
 // assignIDs gives every site a block of consecutive IDs, starting at 1, in file
-// and source order.
-func (b *builder) assignIDs() {
+// and source order. It returns how many it gave out.
+func (b *builder) assignIDs() int {
 	slices.SortFunc(b.files, func(x, y *fileInfo) int { return x.index - y.index })
 
 	next := 1
@@ -405,6 +434,8 @@ func (b *builder) assignIDs() {
 			}
 		}
 	}
+
+	return next - 1
 }
 
 // settle renders the files and type-checks the result, removing the sites that
@@ -452,6 +483,7 @@ func (b *builder) finish() {
 
 			for _, v := range s.members() {
 				b.plan.ID[v.in.Index] = v.id
+				b.plan.Key[v.in.Index] = s.key(v)
 
 				if v.tok != token.ILLEGAL && s.usesTable() {
 					opTable[v.id] = v.tok
@@ -464,7 +496,7 @@ func (b *builder) finish() {
 		}
 	}
 
-	b.plan.Runtime = runtimeSource(opTable, b.nonce, false)
+	b.plan.Runtime = runtimeSource(opTable, b.nonce, b.plan.IDs, false)
 }
 
 // usesTable reports whether the site reads its operator from the operator
@@ -483,7 +515,7 @@ func (s *site) usesTable() bool {
 func (b *builder) checkRuntime() error {
 	fset := token.NewFileSet()
 
-	f, err := parser.ParseFile(fset, b.plan.RuntimePath, runtimeSource(nil, b.nonce, true), parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, b.plan.RuntimePath, runtimeSource(nil, b.nonce, 0, true), parser.SkipObjectResolution)
 	if err != nil {
 		return fmt.Errorf("schemata: the runtime package does not parse: %w", err)
 	}
