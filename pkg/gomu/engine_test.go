@@ -9,9 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/ci"
-	"github.com/sivchari/gomu/internal/history"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 )
@@ -84,7 +82,6 @@ func TestNewEngine(t *testing.T) {
 				{"analyzer", engine.analyzer},
 				{"mutator", engine.mutator},
 				{"executor", engine.executor},
-				{"history", engine.history},
 				{"reporter", engine.reporter},
 			} {
 				if c.got == nil {
@@ -959,135 +956,6 @@ func TestLogStartupInfo(t *testing.T) {
 	}
 }
 
-func TestHashRelatedTests(t *testing.T) {
-	tests := []struct {
-		name       string
-		setupFiles func(t *testing.T) (string, string)
-		expectHash bool
-	}{
-		{
-			name: "calculates hash for file with test",
-			setupFiles: func(t *testing.T) (string, string) {
-				tempDir := t.TempDir()
-
-				// Create main file
-				mainFile := filepath.Join(tempDir, "calc.go")
-				content := `package calc
-
-func Add(a, b int) int {
-	return a + b
-}
-`
-				writeFile(t, mainFile, content)
-
-				// Create test file
-				testFile := filepath.Join(tempDir, "calc_test.go")
-				testContent := `package calc
-
-import "testing"
-
-func TestAdd(t *testing.T) {
-	if Add(1, 2) != 3 {
-		t.Error("Add failed")
-	}
-}
-`
-				writeFile(t, testFile, testContent)
-
-				return mainFile, tempDir
-			},
-			expectHash: true,
-		},
-		{
-			name: "returns empty for file without test",
-			setupFiles: func(t *testing.T) (string, string) {
-				tempDir := t.TempDir()
-
-				mainFile := filepath.Join(tempDir, "notested.go")
-				content := `package main
-
-func Untested() {}
-`
-				writeFile(t, mainFile, content)
-
-				return mainFile, tempDir
-			},
-			expectHash: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			filePath, _ := tt.setupFiles(t)
-
-			hasher := analysis.NewFileHasher()
-
-			hash := hasher.HashRelatedTests(filePath)
-
-			if tt.expectHash && hash == "" {
-				t.Error("expected non-empty hash")
-			}
-
-			if !tt.expectHash && hash != "" {
-				t.Error("expected empty hash")
-			}
-		})
-	}
-}
-
-func TestHistoryStoreWrapper(t *testing.T) {
-	tests := []struct {
-		name        string
-		setupStore  func(t *testing.T) *historyStoreWrapper
-		filePath    string
-		expectEntry bool
-		expectHash  string
-	}{
-		{
-			name: "returns existing entry",
-			setupStore: func(t *testing.T) *historyStoreWrapper {
-				tempFile := filepath.Join(t.TempDir(), "history.json")
-				store, _ := history.New(tempFile)
-
-				// Add an entry
-				store.UpdateFileWithHashes("test.go", nil, nil, "hash123", "testhash456")
-
-				return &historyStoreWrapper{store: store}
-			},
-			filePath:    "test.go",
-			expectEntry: true,
-			expectHash:  "hash123",
-		},
-		{
-			name: "returns false for non-existent entry",
-			setupStore: func(t *testing.T) *historyStoreWrapper {
-				tempFile := filepath.Join(t.TempDir(), "history.json")
-				store, _ := history.New(tempFile)
-
-				return &historyStoreWrapper{store: store}
-			},
-			filePath:    "notfound.go",
-			expectEntry: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			wrapper := tt.setupStore(t)
-
-			entry, exists := wrapper.GetEntry(tt.filePath)
-
-			if exists != tt.expectEntry {
-				t.Errorf("expected exists=%v, got %v", tt.expectEntry, exists)
-			}
-
-			if tt.expectEntry && entry.FileHash != tt.expectHash {
-				t.Errorf("expected hash %s, got %s", tt.expectHash, entry.FileHash)
-			}
-		})
-	}
-}
-
 func TestHandleCIWorkflow(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -1223,30 +1091,5 @@ func TestProcessCIWorkflowDetailed(t *testing.T) {
 	err := engine.processCIWorkflow(context.Background(), summary, opts)
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
-	}
-}
-
-func TestHistoryStoreWrapperHasChanged(t *testing.T) {
-	tempFile := filepath.Join(t.TempDir(), "history.json")
-	store, _ := history.New(tempFile)
-	wrapper := &historyStoreWrapper{store: store}
-
-	// Test changed file
-	store.UpdateFileWithHashes("changed.go", nil, nil, "oldhash", "")
-
-	if !wrapper.HasChanged("changed.go", "newhash") {
-		t.Error("expected file to be detected as changed")
-	}
-
-	// Test unchanged file
-	store.UpdateFileWithHashes("same.go", nil, nil, "samehash", "")
-
-	if wrapper.HasChanged("same.go", "samehash") {
-		t.Error("expected file to be detected as unchanged")
-	}
-
-	// Test new file
-	if !wrapper.HasChanged("new.go", "newhash") {
-		t.Error("expected new file to be detected as changed")
 	}
 }

@@ -112,28 +112,24 @@ func TestClamp(t *testing.T) {
 		t.Fatalf("Run(%s): %v", engineName, err)
 	}
 
-	data, err := os.ReadFile(".gomu_history.json")
+	data, err := os.ReadFile("mutation-report.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var history struct {
-		Entries map[string]struct {
-			Results []mutation.Result `json:"results"`
-		} `json:"entries"`
+	var summary struct {
+		Results []mutation.Result `json:"results"`
 	}
 
-	if err := json.Unmarshal(data, &history); err != nil {
+	if err := json.Unmarshal(data, &summary); err != nil {
 		t.Fatal(err)
 	}
 
 	byDescription := make(map[string]mutation.Result)
 
-	for _, entry := range history.Entries {
-		for _, r := range entry.Results {
-			key := fmt.Sprintf("%s %s %s:%d:%d", r.Mutant.Type, r.Mutant.Description, filepath.Base(r.Mutant.FilePath), r.Mutant.Line, r.Mutant.Column)
-			byDescription[key] = r
-		}
+	for _, r := range summary.Results {
+		key := fmt.Sprintf("%s %s %s:%d:%d", r.Mutant.Type, r.Mutant.Description, filepath.Base(r.Mutant.FilePath), r.Mutant.Line, r.Mutant.Column)
+		byDescription[key] = r
 	}
 
 	return byDescription
