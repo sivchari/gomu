@@ -99,6 +99,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
 	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant; the new results are still stored")
 	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
+	cmd.Flags().Bool("all-mutants", false, "generate every replacement of a comparison or of && and ||, not only the minimal set that no test can tell apart from the others (a < b becomes <=, != and false; with this flag also >, >=, == and !=)")
 	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
 	return cmd
@@ -227,6 +228,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	selectTests, _ := cmd.Flags().GetBool("select-tests")
 	fresh, _ := cmd.Flags().GetBool("fresh")
 	only, _ := cmd.Flags().GetStringSlice("only")
+	allMutants, _ := cmd.Flags().GetBool("all-mutants")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -272,6 +274,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		NoTestSelection:  !selectTests,
 		Fresh:            fresh,
 		Only:             only,
+		AllMutants:       allMutants,
 	}
 
 	if err := runWith(cmd, path, opts); err != nil {
@@ -335,7 +338,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only", "all-mutants"}
 
 	var ignored []string
 

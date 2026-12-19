@@ -5,10 +5,10 @@ func f() int {
 }
 
 func branch(n int, x bool) {
-	if n >= 0 {
+	if n == 0 {
 	}
 
-	if x {
+	if true {
 	}
 
 	if true {

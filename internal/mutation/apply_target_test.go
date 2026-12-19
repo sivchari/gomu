@@ -70,11 +70,12 @@ func TestApplyMutantToSource_NestedBinaryExpr(t *testing.T) {
 		want        []string
 	}{
 		{
-			name:       "logical and chain",
-			src:        "package p\n\nfunc f(a, b, c bool) bool {\n\treturn a && b && c\n}\n",
-			mutantType: logicalBinaryType,
-			// Mutants are produced outer node first: (a && b) || c, then a || b inside.
-			want: []string{"return a && b || c", "return (a || b) && c"},
+			name:        "logical and chain",
+			src:         "package p\n\nfunc f(a, b, c bool) bool {\n\treturn a && b && c\n}\n",
+			mutantType:  logicalBinaryType,
+			wantMutated: "==",
+			// Mutants are produced outer node first: (a && b) == c, then a == b inside.
+			want: []string{"return (a && b) == c", "return a == b && c"},
 		},
 		{
 			name:        "arithmetic plus chain",

@@ -84,6 +84,12 @@ type RunOptions struct {
 	// Only limits the run to the mutants with these IDs.
 	Only []string
 
+	// AllMutants makes the relational and logical mutators generate every
+	// replacement operator. By default they generate the minimal set: the
+	// replacements that no test can tell apart from those are left out (a < b
+	// becomes <=, != and false, not also >, >=, == and !=).
+	AllMutants bool
+
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
@@ -206,6 +212,7 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 	}
 
 	if opts != nil {
+		mutator.SetAllMutants(opts.AllMutants)
 		executor.SetTestArgs(opts.TestArgs)
 
 		mode, err := execution.ParseMode(opts.Engine)
