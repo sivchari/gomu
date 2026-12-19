@@ -34,7 +34,7 @@ Mutation testing evaluates the quality of your test suite by introducing control
 - **.gomuignore Support**: Exclude files and directories from mutation testing
 
 ### Advanced Analysis
-- **History Tracking**: JSON-based incremental analysis for faster reruns
+- **Result Reuse**: verdicts of unchanged packages are kept in `.gomu/results.json` and reused
 - **Git Integration**: Automatic detection of changed files
 - **Mutation Score**: Comprehensive quality metrics
 - **Detailed Reports**: Line-by-line mutation analysis
@@ -98,9 +98,10 @@ gomu run --threshold 85.0 --workers 8
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
-| `--incremental` | `true` | Only test changed files; `false` runs all files and ignores history |
+| `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--base-branch` | `main` | Base branch for incremental analysis |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
+| `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
 | `--output` | `console` | Output format (console, json, html, text) |
 | `--fail-on-gate` | `true` | Fail build when quality gate is not met |
 | `--include-generated` | `false` | Include files marked with the standard Go generated-code comment (`// Code generated ... DO NOT EDIT.`) as mutation targets |
@@ -124,8 +125,11 @@ gomu run --workers 8 --timeout 60
 # Run on specific package with verbose output
 gomu run ./internal/mypackage -v
 
-# Disable incremental analysis (run all files, ignoring history)
+# Disable incremental analysis (run all files)
 gomu run --incremental=false
+
+# Rerun every mutant, ignoring the results of earlier runs
+gomu run --fresh
 ```
 
 ### Forwarding flags to go test
@@ -369,16 +373,10 @@ Running mutation testing with the following settings:
   Threshold: 80.0%
   Fail on Gate: true
 
-Analyzing files for changes...
-Incremental Analysis Report
-==========================
-- src/calculator.go - File content changed
-- src/utils.go - No previous history
-
-Summary: 2 files need testing, 3 files skipped
-Performance improvement: 60.0% files skipped
-
-Running mutation testing on 2 files...
+Processing 2 file(s)...
+[1/2] calculator.go (96 mutants)
+[2/2] utils.go (40 mutants)
+Reused 112 of 136 results from the last run; --fresh reruns them
 Quality Gate: PASSED (Score: 84.4%, (killed + timed out) / (total - not viable - errors))
 
 Mutation testing completed successfully
@@ -392,16 +390,44 @@ The HTML report provides:
 - Survived mutant details with code snippets
 - Quality gate status and recommendations
 
-## Incremental Analysis
+## Reusing results
 
-gomu features PITest-inspired incremental analysis that dramatically speeds up repeated runs:
+gomu keeps the verdict of every mutant in `.gomu/results.json` in the module root, and a
+later run takes it over instead of running the mutant again. Add `.gomu/` to `.gitignore`,
+or cache it in CI (the GitHub Action does).
 
-1. **File Hashing**: Tracks changes to source files and tests
-2. **Git Integration**: Automatically detects changed files since last commit
-3. **Result Caching**: Reuses previous results for unchanged code
-4. **JSON Storage**: Transparent, debuggable history format (`.gomu_history.json`)
+A mutant is identified by its file, its function, what is changed into what, and how many
+identical changes precede it in that function: not by its line, so code added elsewhere
+does not renumber it. Its stored verdict is reused when the **inputs of its package** are
+unchanged. These are hashed together:
 
-This can reduce execution time from minutes to seconds on large codebases.
+- the contents of every file compiled into the package's test binary that belongs to the
+  module (or to a `replace`d local directory): Go, cgo and embedded files, the package's
+  test files and those of its dependencies in the module
+- the version of every other dependency, and `go.mod`, `go.sum` and `go.work`
+- the package's `testdata` directory
+- the Go version, `GOOS`, `GOARCH`, `CGO_ENABLED`, `GOFLAGS`, the flags after `--`, and the
+  gomu version and options that change a verdict (`--timeout`, `--engine`, `--select-tests`)
+
+Any change to one of these, a comment included, reruns the mutants of the package. So a
+change to a package reruns the packages that import it, and a change to an unrelated package
+reruns nothing else. `KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are
+reused; `ERROR` never is.
+
+What cannot be seen is not part of the hash: environment variables a test reads, and files
+it reads from outside the module or the package's `testdata`. Run with `--fresh` after
+changing those.
+
+When a mutant has to run again, the test that killed it last time runs first, alone; if it
+fails again the mutant is killed without running the others. Results are written after each
+package finishes, so an interrupted run (Ctrl+C) keeps the packages that were done and the
+next run continues from there.
+
+The report covers every file of the run, reused results included. They are marked
+`"reused": true` in the JSON report, and the console says how many were taken over.
+
+`--incremental`, `--base-branch` and `--base-sha` only choose which files are in the run
+(the files changed against the base). They do not decide what is reused.
 
 ## Contributing
 
