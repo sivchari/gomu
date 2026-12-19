@@ -40,8 +40,8 @@ func TestGenerateMutants_MergesIdenticalMutants(t *testing.T) {
 			name: "empty block and statement removal",
 			// The condition is no comparison: n > 0 becoming false is merged
 			// with the branch mutator's, which would be a second merge here.
-			src: "package p\n\nfunc F(n int, ok bool) {\n\tif ok {\n\t\tn++\n\t}\n}\n",
-			typ: emptyBlockType,
+			src:  "package p\n\nfunc F(n int, ok bool) {\n\tif ok {\n\t\tn++\n\t}\n}\n",
+			typ:  emptyBlockType,
 			want: []string{emptyBlockMutatorName, statementRemovalMutatorName},
 		},
 		{
