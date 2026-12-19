@@ -96,6 +96,7 @@ gomu run --threshold 85.0 --workers 8
 | `--workers` | `4` | Number of parallel workers |
 | `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
+| `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only test changed files; `false` runs all files and ignores history |
 | `--base-branch` | `main` | Base branch for incremental analysis |
@@ -196,6 +197,22 @@ testdata/
   operands whose type cannot be written or inferred, and code that calls `recover`. A rewritten site that does not
   type-check is dropped back to that path, and so is a package whose rewritten form does not build. The mutants built
   on their own are written by replacing only the code they change, so their line numbers do not move either.
+- **A mutant runs only against the tests that reach it (`--select-tests`, the default).** With the `schemata` engine
+  the test binary of a package is first run once for each of its tests (a `Test` function, an `Example` with an output
+  comment, a `Fuzz` target's seed corpus; benchmarks do not run), alone, with `GOMU_RECORD=<nonce>:<file>` set. The runtime
+  then writes down, as it goes, which switched sites that test passed, how often, and whether from a test or from
+  somewhere else (an `init` function, `TestMain`, a goroutine no test is waiting for; those count as reached by every
+  test). A mutant is run against the tests that passed its site, one at a time, shortest first, each in a process of its
+  own; the first to fail kills it (`killedBy` in the JSON report; `coveredBy` lists the tests that reach it). A mutant no
+  test reaches is not run and is reported `NOT_COVERED`. It counts in the score as a survivor does, because code the
+  tests do not run is code they do not check, so the score is what it was without selection; the reports only show
+  the two apart. A run that passes the site of its mutant a hundred times as often as the test did (and at least a
+  million times) ends by itself and is `TIMED_OUT`, so a mutant that loops does not wait for the timeout, and the time
+  limit of a mutant follows from how long the selected tests took. Because every test runs alone, a mutant that only
+  an earlier test's leftover state exposes (a global one test sets and another reads) survives with selection and is
+  killed without it; `--verify` reports such mutants as disagreements. If a test fails when it runs alone the package
+  falls back to running every test for each mutant, and says so, and so does a `-run`, `-skip`, `-fuzz`, `-bench` or
+  `-list` test flag.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, every mutant of the package is reported `ERROR`: nothing is counted as killed by a failure that was there
@@ -329,7 +346,7 @@ jobs:
 
 Quality gates automatically fail the build when mutation score falls below threshold:
 
-- Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded
+- Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded; `NOT_COVERED` mutants (no test runs the code) stay in, as survivors do
 - Configurable minimum mutation score via `--threshold`
 - Fail or continue build via `--fail-on-gate`
 - Detailed failure reporting in CI output

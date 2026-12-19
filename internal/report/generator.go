@@ -33,12 +33,15 @@ type Summary struct {
 
 // FileReport represents a report for a single file.
 type FileReport struct {
-	FilePath      string  `json:"filePath"`
-	TotalMutants  int     `json:"totalMutants"`
-	KilledMutants int     `json:"killedMutants"`
-	TimedOut      int     `json:"timedOut"`
-	Errors        int     `json:"errors"`
-	NotViable     int     `json:"notViable"`
+	FilePath      string `json:"filePath"`
+	TotalMutants  int    `json:"totalMutants"`
+	KilledMutants int    `json:"killedMutants"`
+	TimedOut      int    `json:"timedOut"`
+	Errors        int    `json:"errors"`
+	NotViable     int    `json:"notViable"`
+	// NotCovered counts the mutants no test runs. They stay in TotalMutants
+	// and so in the score, as survivors do.
+	NotCovered    int     `json:"notCovered,omitempty"`
 	MutationScore float64 `json:"mutationScore"`
 }
 
@@ -46,6 +49,7 @@ type FileReport struct {
 type Statistics struct {
 	Killed        int                       `json:"killed"`
 	Survived      int                       `json:"survived"`
+	NotCovered    int                       `json:"notCovered,omitempty"`
 	TimedOut      int                       `json:"timedOut"`
 	Errors        int                       `json:"errors"`
 	NotViable     int                       `json:"notViable"`
@@ -59,6 +63,8 @@ type TypeStatistics struct {
 	Total    int `json:"total"`
 	Killed   int `json:"killed"`
 	Survived int `json:"survived"`
+	// NotCovered is the mutants of the type that no test runs.
+	NotCovered int `json:"notCovered,omitempty"`
 }
 
 // ScoreFormula describes how MutationScore is computed, for display next to a score.
@@ -77,6 +83,8 @@ type ScoreInput struct {
 //
 // NOT_VIABLE mutants fail to compile and ERROR mutants never ran any test, so
 // neither says anything about the tests and both leave the denominator.
+// NOT_COVERED mutants stay in it: code that no test runs is code the tests do
+// not check, which is what a surviving mutant says as well.
 // TIMED_OUT mutants count as detected because the tests did not let them through.
 // It returns 0 when no mutants remain in the denominator.
 func MutationScore(in ScoreInput) float64 {
@@ -137,6 +145,8 @@ func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
 			stats.Killed++
 		case mutation.StatusSurvived:
 			stats.Survived++
+		case mutation.StatusNotCovered:
+			stats.NotCovered++
 		case mutation.StatusTimedOut:
 			stats.TimedOut++
 		case mutation.StatusError:
@@ -159,6 +169,8 @@ func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
 			typeStats.Killed++
 		case mutation.StatusSurvived:
 			typeStats.Survived++
+		case mutation.StatusNotCovered:
+			typeStats.NotCovered++
 		}
 
 		stats.MutationTypes[mutationType] = typeStats
@@ -219,7 +231,7 @@ Summary:
 Results:
   Killed:     %d (%.1f%%)
   Survived:   %d (%.1f%%)
-  Timed out:  %d (%.1f%%)
+%s  Timed out:  %d (%.1f%%)
   Errors:     %d (%.1f%%)
   Not viable: %d (%.1f%%)
 
@@ -231,6 +243,7 @@ Mutation Score: %.1f%% (%s)
 		summary.Duration,
 		stats.Killed, percentage(stats.Killed, summary.TotalMutants),
 		stats.Survived, percentage(stats.Survived, summary.TotalMutants),
+		notCoveredLine(stats.NotCovered, summary.TotalMutants),
 		stats.TimedOut, percentage(stats.TimedOut, summary.TotalMutants),
 		stats.Errors, percentage(stats.Errors, summary.TotalMutants),
 		stats.NotViable, percentage(stats.NotViable, summary.TotalMutants),
@@ -256,7 +269,36 @@ Mutation Score: %.1f%% (%s)
 		}
 	}
 
+	if stats.NotCovered > 0 {
+		report += "\nNot Covered Mutants (no test runs the code):\n"
+		report += "============================================\n"
+
+		for _, result := range summary.Results {
+			if result.Status == mutation.StatusNotCovered {
+				report += fmt.Sprintf("  %s:%d:%d - %s (%s -> %s)\n",
+					result.Mutant.FilePath,
+					result.Mutant.Line,
+					result.Mutant.Column,
+					result.Mutant.Description,
+					result.Mutant.Original,
+					result.Mutant.Mutated,
+				)
+			}
+		}
+	}
+
 	return report
+}
+
+// notCoveredLine is the line of the results that counts the mutants no test
+// runs. It is empty for a run that had none, which is every run that did not
+// choose tests.
+func notCoveredLine(n, total int) string {
+	if n == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("  Not covered: %d (%.1f%%)\n", n, percentage(n, total))
 }
 
 func (g *Generator) generateHTML(summary *Summary) error {
@@ -442,6 +484,7 @@ const htmlTemplate = `<!DOCTYPE html>
         }
         .stat-item.killed { border-left: 4px solid #27ae60; }
         .stat-item.survived { border-left: 4px solid #e74c3c; }
+        .stat-item.not-covered { border-left: 4px solid #e67e22; }
         .stat-item.timed-out { border-left: 4px solid #f39c12; }
         .stat-item.error { border-left: 4px solid #e67e22; }
         .stat-item.not-viable { border-left: 4px solid #8e44ad; }
@@ -597,6 +640,10 @@ const htmlTemplate = `<!DOCTYPE html>
             background: #f8d7da;
             color: #721c24;
         }
+        .mutant-status.NOT_COVERED {
+            background: #fde8d0;
+            color: #8a4b08;
+        }
         .mutant-status.TIMED_OUT {
             background: #fff3cd;
             color: #856404;
@@ -614,6 +661,9 @@ const htmlTemplate = `<!DOCTYPE html>
         }
         .mutant-item.SURVIVED {
             border-left-color: #dc3545;
+        }
+        .mutant-item.NOT_COVERED {
+            border-left-color: #e67e22;
         }
         .mutant-item.TIMED_OUT {
             border-left-color: #ffc107;
@@ -931,7 +981,7 @@ const htmlTemplate = `<!DOCTYPE html>
                         
                         if (filter === 'all') {
                             shouldShow = true;
-                        } else if (filter === 'SURVIVED' || filter === 'KILLED' || filter === 'TIMED_OUT' || filter === 'ERROR' || filter === 'NOT_VIABLE') {
+                        } else if (filter === 'SURVIVED' || filter === 'NOT_COVERED' || filter === 'KILLED' || filter === 'TIMED_OUT' || filter === 'ERROR' || filter === 'NOT_VIABLE') {
                             shouldShow = status === filter;
                         } else {
                             shouldShow = type === filter;
@@ -1015,6 +1065,12 @@ const htmlTemplate = `<!DOCTYPE html>
                         <div class="stat-number">{{.Statistics.Survived}}</div>
                         <div class="stat-label">Survived ({{printf "%.1f" (percentage .Statistics.Survived .TotalMutants)}}%)</div>
                     </div>
+                    {{if .Statistics.NotCovered}}
+                    <div class="stat-item not-covered">
+                        <div class="stat-number">{{.Statistics.NotCovered}}</div>
+                        <div class="stat-label">Not Covered ({{printf "%.1f" (percentage .Statistics.NotCovered .TotalMutants)}}%)</div>
+                    </div>
+                    {{end}}
                     <div class="stat-item timed-out">
                         <div class="stat-number">{{.Statistics.TimedOut}}</div>
                         <div class="stat-label">Timed Out ({{printf "%.1f" (percentage .Statistics.TimedOut .TotalMutants)}}%)</div>
@@ -1084,6 +1140,7 @@ const htmlTemplate = `<!DOCTYPE html>
                 <div class="filters">
                     <button class="filter-btn active" data-filter="all">All Status</button>
                     <button class="filter-btn" data-filter="SURVIVED">Survived</button>
+                    <button class="filter-btn" data-filter="NOT_COVERED">Not Covered</button>
                     <button class="filter-btn" data-filter="KILLED">Killed</button>
                     <button class="filter-btn" data-filter="NOT_VIABLE">Not Viable</button>
                     <button class="filter-btn" data-filter="arithmetic">Arithmetic</button>
@@ -1104,6 +1161,12 @@ const htmlTemplate = `<!DOCTYPE html>
                         <div class="mutant-function">📍 Function: <code>{{.Mutant.Function}}</code></div>
                         {{end}}
                         <div class="mutant-description">{{.Mutant.Description}}</div>
+                        {{if .KilledBy}}
+                        <div class="mutant-function">🎯 Killed by: <code>{{.KilledBy}}</code></div>
+                        {{end}}
+                        {{if .CoveredBy}}
+                        <div class="mutant-function">🧪 Covered by: <code>{{range $i, $t := .CoveredBy}}{{if $i}}, {{end}}{{$t}}{{end}}</code></div>
+                        {{end}}
                         <div class="mutant-change">
                             <span class="original">{{.Mutant.Original}}</span> → <span class="mutated">{{.Mutant.Mutated}}</span>
                         </div>
@@ -1168,6 +1231,7 @@ func (g *Generator) generateConsole(summary *Summary) error {
 	fmt.Println()
 	fmt.Printf("Killed:     %d (%.1f%%)\n", stats.Killed, percentage(stats.Killed, summary.TotalMutants))
 	fmt.Printf("Survived:   %d (%.1f%%)\n", stats.Survived, percentage(stats.Survived, summary.TotalMutants))
+	fmt.Print(notCoveredLine(stats.NotCovered, summary.TotalMutants))
 	fmt.Printf("Timed out:  %d (%.1f%%)\n", stats.TimedOut, percentage(stats.TimedOut, summary.TotalMutants))
 	fmt.Printf("Errors:     %d (%.1f%%)\n", stats.Errors, percentage(stats.Errors, summary.TotalMutants))
 	fmt.Printf("Not viable: %d (%.1f%%)\n", stats.NotViable, percentage(stats.NotViable, summary.TotalMutants))
