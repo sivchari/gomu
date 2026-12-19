@@ -86,6 +86,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
 	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
+	cmd.Flags().Bool("all-mutants", false, "generate every replacement of a comparison or of && and ||, not only the minimal set that no test can tell apart from the others (a < b becomes <=, != and false; with this flag also >, >=, == and !=)")
 	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
 	return cmd
@@ -171,6 +172,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	engineName, _ := cmd.Flags().GetString("engine")
 	verify, _ := cmd.Flags().GetInt("verify")
 	selectTests, _ := cmd.Flags().GetBool("select-tests")
+	allMutants, _ := cmd.Flags().GetBool("all-mutants")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -214,6 +216,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Engine:           engineName,
 		Verify:           verify,
 		NoTestSelection:  !selectTests,
+		AllMutants:       allMutants,
 	}
 
 	engine, err := gomu.NewEngine(opts)
@@ -231,7 +234,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "all-mutants"}
 
 	var ignored []string
 

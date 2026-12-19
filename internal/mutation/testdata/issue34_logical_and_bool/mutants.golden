@@ -1,4 +1,8 @@
 01	3:40	empty_block	"{...}" -> "{}"	Remove all statements in block
-02	4:12	conditional_binary	"==" -> "!="	Replace == with !=
-03	4:12	logical_binary	"&&" -> "||"	Replace && with ||
-04	4:26	logical_not_removal	"!" -> ""	Remove ! operator
+02	4:12	conditional_binary	"==" -> "false"	Replace == with false
+03	4:12	conditional_binary	"==" -> "true"	Replace == with true
+04	4:12	logical_binary	"&&" -> "=="	Replace && with ==
+05	4:12	logical_binary	"&&" -> "false"	Replace && with false
+06	4:12	logical_binary	"&&" -> "left operand"	Replace && with left operand
+07	4:12	logical_binary	"&&" -> "right operand"	Replace && with right operand
+08	4:26	logical_not_removal	"!" -> ""	Remove ! operator

@@ -1,9 +1,18 @@
 01	3:30	empty_block	"{...}" -> "{}"	Remove all statements in block
 02	4:2	assignment_removal	"_" -> "<removed>"	Remove assignment statement
-03	4:6	logical_binary	"&&" -> "||"	Replace && with ||
-04	5:2	assignment_removal	"_" -> "<removed>"	Remove assignment statement
-05	5:6	logical_binary	"||" -> "&&"	Replace || with &&
-06	6:2	assignment_removal	"_" -> "<removed>"	Remove assignment statement
-07	6:6	logical_not_removal	"!" -> ""	Remove ! operator
-08	8:9	logical_not_removal	"!" -> ""	Remove ! operator
-09	8:11	logical_binary	"&&" -> "||"	Replace && with ||
+03	4:6	logical_binary	"&&" -> "=="	Replace && with ==
+04	4:6	logical_binary	"&&" -> "false"	Replace && with false
+05	4:6	logical_binary	"&&" -> "left operand"	Replace && with left operand
+06	4:6	logical_binary	"&&" -> "right operand"	Replace && with right operand
+07	5:2	assignment_removal	"_" -> "<removed>"	Remove assignment statement
+08	5:6	logical_binary	"||" -> "!="	Replace || with !=
+09	5:6	logical_binary	"||" -> "left operand"	Replace || with left operand
+10	5:6	logical_binary	"||" -> "right operand"	Replace || with right operand
+11	5:6	logical_binary	"||" -> "true"	Replace || with true
+12	6:2	assignment_removal	"_" -> "<removed>"	Remove assignment statement
+13	6:6	logical_not_removal	"!" -> ""	Remove ! operator
+14	8:9	logical_not_removal	"!" -> ""	Remove ! operator
+15	8:11	logical_binary	"&&" -> "=="	Replace && with ==
+16	8:11	logical_binary	"&&" -> "false"	Replace && with false
+17	8:11	logical_binary	"&&" -> "left operand"	Replace && with left operand
+18	8:11	logical_binary	"&&" -> "right operand"	Replace && with right operand

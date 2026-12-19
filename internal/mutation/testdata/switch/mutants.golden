@@ -15,15 +15,13 @@
 15	15:9	empty_block	"{...}" -> "{}"	Remove all statements in block
 16	16:2	switch_case_body_removal	"case x > 0" -> "<removed>"	Remove statements in "case x > 0" case
 17	16:7	conditional_binary	">" -> "!="	Replace > with !=
-18	16:7	conditional_binary	">" -> "<"	Replace > with <
-19	16:7	conditional_binary	">" -> "<="	Replace > with <=
-20	16:7	conditional_binary	">" -> "=="	Replace > with ==
-21	16:7	conditional_binary	">" -> ">="	Replace > with >=
-22	16:11	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
-23	17:3	return_zero_value	"\"positive\"" -> "\"\""	Replace return "positive" with return ""	[return+string_literal]
-24	18:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
-25	19:3	return_zero_value	"\"non-positive\"" -> "\"\""	Replace return "non-positive" with return ""	[return+string_literal]
-26	23:35	empty_block	"{...}" -> "{}"	Remove all statements in block
-27	24:13	empty_block	"{...}" -> "{}"	Remove all statements in block
-28	26:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
-29	27:3	error_nilify	"err" -> "nil"	Replace return err with return nil
+18	16:7	conditional_binary	">" -> ">="	Replace > with >=
+19	16:7	conditional_binary	">" -> "false"	Replace > with false
+20	16:11	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
+21	17:3	return_zero_value	"\"positive\"" -> "\"\""	Replace return "positive" with return ""	[return+string_literal]
+22	18:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
+23	19:3	return_zero_value	"\"non-positive\"" -> "\"\""	Replace return "non-positive" with return ""	[return+string_literal]
+24	23:35	empty_block	"{...}" -> "{}"	Remove all statements in block
+25	24:13	empty_block	"{...}" -> "{}"	Remove all statements in block
+26	26:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
+27	27:3	error_nilify	"err" -> "nil"	Replace return err with return nil

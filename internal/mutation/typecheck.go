@@ -9,11 +9,22 @@ import (
 // TypeChecker validates mutations against type information.
 type TypeChecker struct {
 	typeInfo *types.Info
+	// allMutants says that the mutators generate every replacement, not the
+	// minimal set; see SetAllMutants.
+	allMutants bool
 }
 
 // NewTypeChecker creates a new type checker.
 func NewTypeChecker(typeInfo *types.Info) *TypeChecker {
 	return &TypeChecker{typeInfo: typeInfo}
+}
+
+// SetAllMutants tells the checker that the mutators generate every
+// replacement operator. By default it expects the minimal set, in which the
+// candidates for == and != depend on whether the operands are ordered, and
+// keeps the ones that fit.
+func (tc *TypeChecker) SetAllMutants(on bool) {
+	tc.allMutants = on
 }
 
 // IsValidMutation checks if a mutation is valid for the given node.
@@ -25,6 +36,12 @@ func (tc *TypeChecker) IsValidMutation(node ast.Node, mutant Mutant) bool {
 	// typeInfo is nil (falls back to name-based matching), unlike the other cases below.
 	if mutant.Type == errorNilifyType {
 		return tc.isValidErrorNilifyMutation(node, mutant)
+	}
+
+	// The minimal set of comparisons has a defined behavior without type
+	// information as well: operands of an unknown type count as unordered.
+	if mutant.Type == conditionalBinaryType && !tc.allMutants {
+		return tc.isValidMinimalConditionalMutation(node, mutant)
 	}
 
 	if tc.typeInfo == nil {
@@ -166,6 +183,71 @@ func (tc *TypeChecker) isValidConditionalMutation(node ast.Node, mutant Mutant) 
 
 	// Check if the new operator is valid for this type
 	return tc.isComparisonOpValidForType(leftType, mutant.Mutated)
+}
+
+// isValidMinimalConditionalMutation selects, from the candidates of the
+// ConditionalMutator, the ones that belong to the minimal set for the operands
+// of node.
+//
+// == and != have a different set for operands that are ordered (integers,
+// floats, strings) and for the others, which have no <, <=, > and >=. Where
+// the type of the operands is not known the set of the others is used, which
+// never produces a mutant that does not compile.
+func (tc *TypeChecker) isValidMinimalConditionalMutation(node ast.Node, mutant Mutant) bool {
+	expr, ok := node.(*ast.BinaryExpr)
+	if !ok {
+		return false
+	}
+
+	switch mutant.Original {
+	case "==", "!=":
+	default:
+		// <, <=, > and >= are only defined on ordered operands, so the
+		// candidates are the minimal set; only the operator may not apply.
+		if isBoolConst(mutant.Mutated) || tc.typeInfo == nil {
+			return true
+		}
+
+		return tc.isValidConditionalMutation(node, mutant)
+	}
+
+	ordered := tc.hasOrderedOperands(expr)
+
+	switch mutant.Mutated {
+	case "<", "<=", ">", ">=":
+		return ordered
+	case boolFalse:
+		return mutant.Original == "==" || !ordered
+	case boolTrue:
+		return mutant.Original == "!=" || !ordered
+	default:
+		return false
+	}
+}
+
+// hasOrderedOperands reports whether the operands of expr are of a type that
+// has an order: an integer, a float or a string. It is false where the type is
+// unknown.
+func (tc *TypeChecker) hasOrderedOperands(expr *ast.BinaryExpr) bool {
+	for _, operand := range []ast.Expr{expr.X, expr.Y} {
+		t := tc.getExprType(operand)
+		if t == nil {
+			continue
+		}
+
+		basic, ok := t.Underlying().(*types.Basic)
+		if !ok {
+			return false
+		}
+
+		if basic.Kind() == types.UntypedNil {
+			return false
+		}
+
+		return basic.Info()&types.IsOrdered != 0
+	}
+
+	return false
 }
 
 // isNilIdent checks if an expression is the nil identifier.

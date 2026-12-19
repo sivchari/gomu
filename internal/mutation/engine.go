@@ -14,8 +14,9 @@ import (
 
 // Engine handles mutation generation.
 type Engine struct {
-	analyzer *analysis.Analyzer
-	mutators []Mutator
+	analyzer   *analysis.Analyzer
+	mutators   []Mutator
+	allMutants bool
 }
 
 // Mutant represents a single mutation.
@@ -183,6 +184,23 @@ func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
 	e.analyzer.SetBuildContext(bc)
 }
 
+// SetAllMutants makes the relational and logical mutators generate every
+// replacement operator instead of the minimal set that no test can tell
+// apart from them: a < b becomes <=, >, >=, ==, != and not <=, != and false,
+// and && and || are only swapped.
+func (e *Engine) SetAllMutants(on bool) {
+	e.allMutants = on
+
+	for _, m := range e.mutators {
+		switch m := m.(type) {
+		case *ConditionalMutator:
+			m.AllMutants = on
+		case *LogicalMutator:
+			m.AllMutants = on
+		}
+	}
+}
+
 // GenerateMutants generates all possible mutants for a given file.
 func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 	fileInfo, err := e.analyzer.ParseFile(filePath)
@@ -193,6 +211,7 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 	// NewTypeChecker tolerates a nil TypeInfo: some mutation types (e.g. errorNilifyType)
 	// still validate via a name-based fallback even without type information.
 	typeChecker := NewTypeChecker(fileInfo.TypeInfo)
+	typeChecker.SetAllMutants(e.allMutants)
 
 	var allMutants []Mutant
 

@@ -5,9 +5,9 @@ func Chain(a, b, c bool) bool {
 }
 
 func Sum(a, b, c int) int {
-	return a + b + c
+	return a + b - c
 }
 
 func Pair() (string, string) {
-	return "x", ""
+	return "x", "x"
 }

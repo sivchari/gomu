@@ -1,11 +1,11 @@
 package nested
 
 func Chain(a, b, c bool) bool {
-	return a && b && c
+	return a && b
 }
 
 func Sum(a, b, c int) int {
-	return a*b + c
+	return a + b + c
 }
 
 func Pair() (string, string) {

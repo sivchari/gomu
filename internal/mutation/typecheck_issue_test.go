@@ -27,12 +27,13 @@ func TestIssueRegressions(t *testing.T) {
 			forbidden:  []string{"<", "<=", ">", ">="},
 		},
 		{
-			// https://github.com/sivchari/gomu/issues/34: comparison operators
-			// are not defined between bool operands.
+			// https://github.com/sivchari/gomu/issues/34: ordering operators
+			// are not defined between bool operands. == and != are, and a == b
+			// is one of the replacements of a && b.
 			name:       "issue34 logical && turned into comparison",
 			caseDir:    "issue34_logical_and_bool",
 			mutantType: logicalBinaryType,
-			forbidden:  []string{"<", "<=", ">", ">=", "==", "!="},
+			forbidden:  []string{"<", "<=", ">", ">="},
 		},
 	}
 
