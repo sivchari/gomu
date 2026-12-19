@@ -156,6 +156,14 @@ func Neg[T Num](id int, x T) T {
 	return -x
 }
 
+func Sel[T any](id int, orig, alt T) T {
+	if Active == id {
+		return alt
+	}
+
+	return orig
+}
+
 func Err(id int, err error) error {
 	if Active == id {
 		return nil

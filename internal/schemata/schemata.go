@@ -76,6 +76,9 @@ var switchable = map[string]bool{
 	typeLogicBinary: true, typeLogicNot: true, typeInvertNeg: true,
 	typeSelfAssign: true, typeBranchCond: true, typeLoopCond: true,
 	typeBreakCont: true, typeErrorNilify: true,
+	typeEmptyBlock: true, typeStmtRemoval: true, typeExprRemoval: true,
+	typeAssignRemoval: true, typeSwitchBody: true, typeStringLit: true,
+	typeBoundary: true, typeReturnZero: true, typeReturnBool: true,
 }
 
 // ActiveValue returns the value of GOMU_ACTIVE that switches mutant id on, or
@@ -90,6 +93,49 @@ type nodeContext struct {
 	// inStmtList reports that node is a statement of a block or of a case
 	// clause, where an if statement may stand in its place.
 	inStmtList bool
+	// parents are the ancestors of node, the outermost first.
+	parents []ast.Node
+}
+
+// parent returns the node that directly contains nc.node, or nil.
+func (nc nodeContext) parent() ast.Node { return nc.ancestor(0) }
+
+// ancestor returns the node n levels above the parent, or nil.
+func (nc nodeContext) ancestor(n int) ast.Node {
+	if i := len(nc.parents) - 1 - n; i >= 0 {
+		return nc.parents[i]
+	}
+
+	return nil
+}
+
+// valuedFunc returns the body of the innermost function that contains the node
+// if that function returns values, and nil if it does not or if the node is in
+// no function.
+func (nc nodeContext) valuedFunc() *ast.BlockStmt {
+	for k := range nc.parents {
+		var (
+			ft   *ast.FuncType
+			body *ast.BlockStmt
+		)
+
+		switch f := nc.ancestor(k).(type) {
+		case *ast.FuncDecl:
+			ft, body = f.Type, f.Body
+		case *ast.FuncLit:
+			ft, body = f.Type, f.Body
+		default:
+			continue
+		}
+
+		if ft.Results != nil && len(ft.Results.List) > 0 {
+			return body
+		}
+
+		return nil
+	}
+
+	return nil
 }
 
 // fileInfo is a file of the package being rewritten.
@@ -250,7 +296,7 @@ func (b *builder) collect(inputs []Input) {
 			if start, end, ok := offsets(fi.tok, n); ok {
 				k := nodeKey{start, end, kindOf(n)}
 				if _, want := wanted[k]; want {
-					found[k] = nodeContext{node: n, inStmtList: inStmtList(n, stack)}
+					found[k] = nodeContext{node: n, inStmtList: inStmtList(n, stack), parents: slices.Clone(stack)}
 				}
 			}
 
@@ -283,6 +329,10 @@ func (b *builder) collect(inputs []Input) {
 			}
 
 			fi.sites = append(fi.sites, s)
+
+			for _, rej := range s.rejected {
+				b.plan.Fallback[rej.in.Index] = rej.reason
+			}
 		}
 	}
 }
@@ -349,8 +399,8 @@ func (b *builder) assignIDs() {
 		})
 
 		for _, s := range fi.sites {
-			for i := range s.vars {
-				s.vars[i].id = next
+			for _, v := range s.members() {
+				v.id = next
 				next++
 			}
 		}
@@ -391,7 +441,7 @@ func (b *builder) finish() {
 
 		for _, s := range fi.sites {
 			if s.demoted != "" {
-				for _, v := range s.vars {
+				for _, v := range s.members() {
 					b.plan.Fallback[v.in.Index] = s.demoted
 				}
 
@@ -400,7 +450,7 @@ func (b *builder) finish() {
 
 			live++
 
-			for _, v := range s.vars {
+			for _, v := range s.members() {
 				b.plan.ID[v.in.Index] = v.id
 
 				if v.tok != token.ILLEGAL && s.usesTable() {

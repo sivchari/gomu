@@ -13,7 +13,16 @@ type renderer struct {
 	b   *builder
 	fi  *fileInfo
 	buf bytes.Buffer
+	// tails are the offsets of the closing braces of the function bodies that
+	// end in a statement no function can end in.
+	tails map[int]bool
 }
+
+// terminator is written at the end of a function that returns values and has
+// a statement removed or skipped at run time. Without the statement the
+// function may no longer end in a terminating statement, which the compiler
+// rejects; it cannot be reached by a mutant that compiles on its own.
+const terminator = "; panic(\"gomu: unreachable\") "
 
 // render rewrites fi from the live sites it holds.
 func (b *builder) render(fi *fileInfo) {
@@ -28,13 +37,19 @@ func (b *builder) render(fi *fileInfo) {
 		}
 	}
 
-	r := &renderer{b: b, fi: fi}
+	r := &renderer{b: b, fi: fi, tails: make(map[int]bool)}
 
 	if len(live) == 0 {
 		r.buf.Write(fi.src)
 		fi.out = r.buf.Bytes()
 
 		return
+	}
+
+	for _, s := range live {
+		if s.needsTerminator() {
+			r.tails[fi.tok.Offset(s.fnBody.Rbrace)] = true
+		}
 	}
 
 	// The import goes on the line of the package clause, so no line moves.
@@ -87,13 +102,30 @@ func (r *renderer) text(a, b int, kids []*site) {
 			continue
 		}
 
-		r.buf.Write(r.fi.src[cur:k.start])
+		r.raw(cur, k.start)
 		r.site(k)
 
 		cur = k.end
 	}
 
-	r.buf.Write(r.fi.src[cur:b])
+	r.raw(cur, b)
+}
+
+// raw writes the original bytes [a, b), with the terminator in front of a
+// closing brace that needs one.
+func (r *renderer) raw(a, b int) {
+	if len(r.tails) > 0 {
+		for t := range r.tails {
+			if t >= a && t < b {
+				r.buf.Write(r.fi.src[a:t])
+				r.buf.WriteString(terminator)
+
+				a = t
+			}
+		}
+	}
+
+	r.buf.Write(r.fi.src[a:b])
 }
 
 // node writes the original code of n, with the sites inside it rewritten.
@@ -122,6 +154,19 @@ func (r *renderer) site(s *site) {
 
 // write emits the rewritten form of s.
 func (s *site) write(r *renderer) {
+	if s.rm != nil {
+		r.lit("if gomuRT.Active != %d { ", s.rm.id)
+		s.writeForm(r)
+		r.lit(" }")
+
+		return
+	}
+
+	s.writeForm(r)
+}
+
+// writeForm emits s without the check that removes it.
+func (s *site) writeForm(r *renderer) {
 	switch s.form {
 	case formArith, formBit, formShift, formCmp:
 		n, _ := s.node.(*ast.BinaryExpr)
@@ -183,7 +228,47 @@ func (s *site) write(r *renderer) {
 		r.lit("if gomuRT.Active == %d { %s } else { %s }", s.lo(), s.vars[0].text, s.orig)
 	case formReturn:
 		s.writeReturn(r)
+	case formPlain:
+		r.text(s.start, s.end, s.kids)
+	case formBlockWrap:
+		s.writeBlock(r, " if gomuRT.Active != %d {", " }")
+	case formBlockReturn:
+		s.writeBlock(r, " if gomuRT.Active == %d { return };", "")
+	case formBlockContinue:
+		s.writeBlock(r, " if gomuRT.Active == %d { continue };", "")
+	case formCaseBreak:
+		n, _ := s.node.(*ast.CaseClause)
+
+		colon := r.fi.tok.Offset(n.Colon) + 1
+
+		r.text(s.start, colon, s.kids)
+		r.lit(" if gomuRT.Active == %d { break };", s.lo())
+		r.text(colon, s.end, s.kids)
+	case formSel:
+		for _, v := range s.vars {
+			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
+		}
+
+		r.text(s.start, s.end, s.kids)
+
+		for i := len(s.vars) - 1; i >= 0; i-- {
+			r.lit(", %s)", s.vars[i].text)
+		}
 	}
+}
+
+// writeBlock writes a block with head after its opening brace and tail before
+// its closing one, both with the ID of the site in them.
+func (s *site) writeBlock(r *renderer, head, tail string) {
+	n, _ := s.node.(*ast.BlockStmt)
+
+	open, closing := r.fi.tok.Offset(n.Lbrace), r.fi.tok.Offset(n.Rbrace)
+
+	r.text(s.start, open+1, nil)
+	r.lit(head, s.lo())
+	r.text(open+1, closing, s.kids)
+	r.lit("%s", tail)
+	r.text(closing, s.end, nil)
 }
 
 // writeAssign writes "if gomuRT.Active == 1 { x -= y } else if ... else { x += y }".
@@ -218,7 +303,7 @@ func (s *site) writeCond(r *renderer, cond ast.Expr) {
 	var forceTrue, forceFalse int
 
 	for _, v := range s.vars {
-		if v.in.Mutant.Mutated == "true" {
+		if v.in.Mutant.Mutated == litTrue {
 			forceTrue = v.id
 		} else {
 			forceFalse = v.id
@@ -245,8 +330,8 @@ func (s *site) writeCond(r *renderer, cond ast.Expr) {
 	r.text(condEnd, s.end, s.kids)
 }
 
-// writeReturn writes the return statement with each named result wrapped in
-// gomuErr.
+// writeReturn writes the return statement with each result that has a variant
+// replaced by the code that selects between the variant and the original.
 func (s *site) writeReturn(r *renderer) {
 	n, _ := s.node.(*ast.ReturnStmt)
 
@@ -259,9 +344,26 @@ func (s *site) writeReturn(r *renderer) {
 		start, end, _ := offsets(r.fi.tok, n.Results[v.in.Mutant.Operand])
 
 		r.text(cur, start, s.kids)
-		r.lit("gomuRT.Err(%d, ", v.id)
-		r.text(start, end, s.kids)
-		r.lit(")")
+
+		switch v.in.Mutant.Type {
+		case typeErrorNilify:
+			r.lit("gomuRT.Err(%d, ", v.id)
+			r.text(start, end, s.kids)
+			r.lit(")")
+		case typeReturnZero:
+			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
+			r.text(start, end, s.kids)
+			r.lit(", %s)", v.text)
+		case typeReturnBool:
+			// true while the variant is off, false while it is on, and the
+			// other way round for false: no helper, no type.
+			cmp := "=="
+			if v.in.Mutant.Original == litTrue {
+				cmp = "!="
+			}
+
+			r.lit("(gomuRT.Active %s %d)", cmp, v.id)
+		}
 
 		cur = end
 	}
@@ -271,8 +373,10 @@ func (s *site) writeReturn(r *renderer) {
 
 // String describes the site for diagnostics.
 func (s *site) String() string {
-	ids := make([]string, len(s.vars))
-	for i, v := range s.vars {
+	members := s.members()
+
+	ids := make([]string, len(members))
+	for i, v := range members {
 		ids[i] = fmt.Sprint(v.id)
 	}
 
