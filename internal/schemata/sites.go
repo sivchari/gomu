@@ -173,6 +173,25 @@ func (s *site) takeRemoval(typ string) string {
 func (s *site) lo() int { return s.vars[0].id }
 func (s *site) hi() int { return s.vars[len(s.vars)-1].id }
 
+// first and last are the first and last ID of the site, the removal included.
+func (s *site) first() int { return s.members()[0].id }
+func (s *site) last() int {
+	m := s.members()
+
+	return m[len(m)-1].id
+}
+
+// key returns what the record of a run calls v: the site as a whole, or v
+// alone where each variant is passed on its own.
+func (s *site) key(v *variant) int {
+	switch s.form {
+	case formSel, formReturn:
+		return v.id
+	}
+
+	return s.first()
+}
+
 // newSite builds the site for node from the mutants generated at it, or
 // reports why they cannot be switched at run time. ctx is node's position in
 // the tree.
