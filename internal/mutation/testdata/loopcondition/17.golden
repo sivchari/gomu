@@ -6,11 +6,11 @@ func loopCondition(n int, xs []int) {
 		i++
 	}
 
-	for i := 0; i == n; i++ {
+	for i := 0; i < n; i++ {
 	}
 
 	for {
-		break
+		continue
 	}
 
 	for true {

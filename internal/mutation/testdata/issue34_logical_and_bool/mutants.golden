@@ -1,3 +1,7 @@
-01	4:12	conditional_binary	"==" -> "!="	Replace == with !=
-02	4:12	logical_binary	"&&" -> "||"	Replace && with ||
-03	4:26	logical_not_removal	"!" -> ""	Remove ! operator
+01	4:12	conditional_binary	"==" -> "false"	Replace == with false
+02	4:12	conditional_binary	"==" -> "true"	Replace == with true
+03	4:12	logical_binary	"&&" -> "=="	Replace && with ==
+04	4:12	logical_binary	"&&" -> "false"	Replace && with false
+05	4:12	logical_binary	"&&" -> "left operand"	Replace && with left operand
+06	4:12	logical_binary	"&&" -> "right operand"	Replace && with right operand
+07	4:26	logical_not_removal	"!" -> ""	Remove ! operator

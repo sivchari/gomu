@@ -1,10 +1,16 @@
-01	4:9	logical_binary	"&&" -> "||"	Replace && with ||
-02	4:9	logical_binary	"&&" -> "||"	Replace && with ||
-03	8:9	arithmetic_binary	"+" -> "*"	Replace + with *
-04	8:9	arithmetic_binary	"+" -> "*"	Replace + with *
-05	8:9	arithmetic_binary	"+" -> "-"	Replace + with -
-06	8:9	arithmetic_binary	"+" -> "-"	Replace + with -
-07	8:9	arithmetic_binary	"+" -> "/"	Replace + with /
-08	8:9	arithmetic_binary	"+" -> "/"	Replace + with /
-09	12:2	return_zero_value	"\"x\"" -> "\"\""	Replace return "x" with return ""	[return+string_literal]
-10	12:2	return_zero_value	"\"x\"" -> "\"\""	Replace return "x" with return ""	[return+string_literal]
+01	4:9	logical_binary	"&&" -> "=="	Replace && with ==
+02	4:9	logical_binary	"&&" -> "=="	Replace && with ==
+03	4:9	logical_binary	"&&" -> "false"	Replace && with false
+04	4:9	logical_binary	"&&" -> "false"	Replace && with false
+05	4:9	logical_binary	"&&" -> "left operand"	Replace && with left operand
+06	4:9	logical_binary	"&&" -> "left operand"	Replace && with left operand
+07	4:9	logical_binary	"&&" -> "right operand"	Replace && with right operand
+08	4:9	logical_binary	"&&" -> "right operand"	Replace && with right operand
+09	8:9	arithmetic_binary	"+" -> "*"	Replace + with *
+10	8:9	arithmetic_binary	"+" -> "*"	Replace + with *
+11	8:9	arithmetic_binary	"+" -> "-"	Replace + with -
+12	8:9	arithmetic_binary	"+" -> "-"	Replace + with -
+13	8:9	arithmetic_binary	"+" -> "/"	Replace + with /
+14	8:9	arithmetic_binary	"+" -> "/"	Replace + with /
+15	12:2	return_zero_value	"\"x\"" -> "\"\""	Replace return "x" with return ""	[return+string_literal]
+16	12:2	return_zero_value	"\"x\"" -> "\"\""	Replace return "x" with return ""	[return+string_literal]
