@@ -106,7 +106,7 @@ type Result struct {
 	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
 	ExitCode int `json:"exitCode,omitempty"`
 	// KilledBy is the test that failed with the mutant on, when the engine
-	// ran the tests one at a time (see CoveredBy).
+	// ran only the tests that reach it (see CoveredBy).
 	KilledBy string `json:"killedBy,omitempty"`
 	// CoveredBy lists the tests that run the mutated code, shortest first.
 	// Only these were run with the mutant on. It is empty when the engine ran

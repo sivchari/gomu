@@ -19,19 +19,29 @@ import (
 
 // Test selection: a mutant is run only against the tests that run its code.
 //
-// The test binary of a package is run once for each of its tests, alone, with
-// the runtime of the rewritten package recording the sites that run passes
-// (see schemata.Record). A mutant is then run against the tests that passed
-// its site, one at a time and shortest first, each in a process of its own,
-// and the first to fail kills it. A mutant whose site no test passes is not
-// run at all.
+// The test binary of a package is run once, with all its tests, with the
+// runtime of the rewritten package recording the sites that run passes and the
+// test each pass is part of, which it reads from the stack (see
+// schemata.Record). When a pass cannot be given to a test, because a helper
+// function writes the subtest it runs in, the tests are run one by one
+// instead, and what each passes is what that process passes.
+//
+// A mutant is then run, in one process, against the tests that passed its site
+// ("-test.run ^(A|B)$"), which run in the order of the test binary and stop at
+// the first failure; that test killed it. A mutant whose site no test passes is
+// not run at all. A site passed outside any test (init, TestMain, a goroutine,
+// a process a test started) or very often is passed by every test.
 //
 // A test is a unit of the test binary that "go test" runs by itself: a Test
 // function, an Example with an output comment, or a Fuzz target, whose seed
-// corpus is what runs. Benchmarks do not run. Running every test alone makes
-// the verdict a function of that test only: a test that needs the state of an
-// earlier test fails alone, and then selection is off for the package; one that
-// passes alone passes with the same code in the same process every time.
+// corpus is what runs. Benchmarks do not run.
+//
+// Recording the tests together does not show that each passes alone, which the
+// selected tests will have to: when a test is found to have killed a mutant,
+// it is run alone with no mutant on, once, and if it fails then the mutant is
+// run against every test. What remains is a state that a test that does not
+// reach the mutant leaves for one that does: a mutant that only such a test
+// would have told from the original survives.
 const (
 	// loopFactor and loopFloor decide when a run that has a mutant on stops by
 	// itself: once the mutant's site has been passed more often than
@@ -63,6 +73,20 @@ type selection struct {
 	// shortest first. A key passed outside any test (init, TestMain) lists
 	// every unit, since every unit runs that code.
 	passes map[int][]pass
+	// total is how often a key was passed by all units together.
+	total map[int]int64
+	// recordedTogether is set when the units ran in one process, so that it is
+	// not known that each of them passes alone.
+	recordedTogether bool
+
+	mu    sync.Mutex
+	alone map[string]*aloneCheck
+}
+
+// aloneCheck is whether a unit passes when it runs alone, found out once.
+type aloneCheck struct {
+	once sync.Once
+	ok   bool
 }
 
 // newSelection combines the records of the units. records[i] is the record of
@@ -88,7 +112,7 @@ func newSelection(units []unit, records []*schemata.Record) *selection {
 		sorted[n], recs[n] = units[i], records[i]
 	}
 
-	sel := &selection{units: sorted, passes: make(map[int][]pass)}
+	sel := &selection{units: sorted, passes: make(map[int][]pass), total: make(map[int]int64), alone: make(map[string]*aloneCheck)}
 
 	global := make(map[int]bool)
 
@@ -100,8 +124,17 @@ func newSelection(units []unit, records []*schemata.Record) *selection {
 
 	for n, rec := range recs {
 		for key, count := range rec.Count {
+			sel.total[key] += count
+
 			if count > 0 && !global[key] {
 				sel.passes[key] = append(sel.passes[key], pass{unit: n, count: count})
+			}
+		}
+
+		// What a process a test started passed, the test passed.
+		for key := range rec.Descendant {
+			if rec.Count[key] == 0 && !global[key] {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
 			}
 		}
 	}
@@ -109,6 +142,64 @@ func newSelection(units []unit, records []*schemata.Record) *selection {
 	for key := range global {
 		for n, rec := range recs {
 			sel.passes[key] = append(sel.passes[key], pass{unit: n, count: rec.Count[key]})
+		}
+	}
+
+	return sel
+}
+
+// newSingleSelection combines the record of one run of all units together,
+// which says from which unit each site was passed.
+func newSingleSelection(units []unit, rec *schemata.Record) *selection {
+	order := make([]int, len(units))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int {
+		if c := int(units[a].took - units[b].took); c != 0 {
+			return c
+		}
+
+		return strings.Compare(units[a].name, units[b].name)
+	})
+
+	sorted := make([]unit, len(units))
+	index := make(map[string]int, len(units))
+
+	for n, i := range order {
+		sorted[n] = units[i]
+		index[units[i].name] = n
+	}
+
+	sel := &selection{
+		units: sorted, passes: make(map[int][]pass), total: rec.Count,
+		recordedTogether: true, alone: make(map[string]*aloneCheck),
+	}
+
+	everyone := func(key int) bool { return rec.Global[key] || rec.Hot[key] || rec.Descendant[key] }
+
+	for key := range rec.Count {
+		if everyone(key) {
+			for n := range sorted {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
+
+			continue
+		}
+
+		for n := range sorted {
+			if rec.Units[key][sorted[n].name] {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
+		}
+	}
+
+	for key := range rec.Descendant {
+		if rec.Count[key] == 0 {
+			for n := range sorted {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
 		}
 	}
 
@@ -180,7 +271,7 @@ func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
 	rc := &recorder{r: r, g: g, plan: plan, done: done}
 
 	r.sched.submit(prioRun, func() {
-		if r.ctx.Err() != nil {
+		if r.ctx.Err() != nil || g.baselineFailed.Load() {
 			done(nil)
 
 			return
@@ -200,6 +291,16 @@ func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
 			return
 		}
 
+		if sel, reason := rc.together(names); sel != nil {
+			r.e.stats.selected.Add(1)
+			done(sel)
+
+			return
+		} else if reason != "" {
+			r.e.stats.recordedEach.Add(1)
+			r.e.noteEach(g.dir, reason)
+		}
+
 		rc.units = make([]unit, len(names))
 		rc.records = make([]*schemata.Record, len(names))
 		rc.left.Store(int64(len(names)))
@@ -212,10 +313,88 @@ func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
 	})
 }
 
+// together runs every test of the package in one process, in recording mode,
+// and returns the selection it gives. It returns the reason instead when the
+// run cannot say which test passed which site, and the tests have to be run one
+// by one.
+func (rc *recorder) together(names []string) (*selection, string) {
+	file := filepath.Join(rc.g.stageDir, "record_all")
+
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		return nil, "cannot create the record: " + err.Error()
+	}
+
+	res := rc.r.runBinary(PhaseRecord, binaryRun{
+		bin:        rc.plan.bin,
+		dir:        rc.g.dir,
+		args:       append(slices.Clone(rc.r.testBinArgs), "-test.v"),
+		record:     rc.plan.rewritten.RecordValue(file),
+		timeout:    time.Duration(rc.r.timeout) * time.Second,
+		ownTimeout: rc.r.ownTimeout,
+	})
+
+	if rc.r.ctx.Err() != nil {
+		return nil, ""
+	}
+
+	if res.Status != mutation.StatusSurvived {
+		return nil, "the tests do not pass with the sites recorded (" + string(res.Status) + ")"
+	}
+
+	rec, err := schemata.ReadRecord(file)
+	if err != nil {
+		return nil, err.Error()
+	}
+
+	if len(rec.Ambiguous) > 0 {
+		return nil, "a test of the package runs code from a subtest that is not written in the test itself"
+	}
+
+	known := make(map[string]bool, len(names))
+	for _, n := range names {
+		known[n] = true
+	}
+
+	for _, units := range rec.Units {
+		for name := range units {
+			if !known[name] {
+				return nil, name + " is not a test of the binary"
+			}
+		}
+	}
+
+	took := durations(res.Output)
+	units := make([]unit, len(names))
+
+	for i, n := range names {
+		units[i] = unit{name: n, took: took[n]}
+	}
+
+	_ = os.Remove(file)
+
+	return newSingleSelection(units, rec), ""
+}
+
+// testTime matches the line of a test that ran, with how long it took.
+var testTime = regexp.MustCompile(`(?m)^--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+
+// durations returns how long each top-level test of the -test.v output took.
+func durations(output string) map[string]time.Duration {
+	out := make(map[string]time.Duration)
+
+	for _, m := range testTime.FindAllStringSubmatch(output, -1) {
+		if secs, err := strconv.ParseFloat(m[2], 64); err == nil {
+			out[m[1]] = time.Duration(secs * float64(time.Second))
+		}
+	}
+
+	return out
+}
+
 // list returns the names of the tests of the package, or why they cannot be
 // listed.
 func (rc *recorder) list() ([]string, string) {
-	res := runTestBinary(rc.r.ctx, binaryRun{
+	res := rc.r.runBinary(PhaseList, binaryRun{
 		bin:        rc.plan.bin,
 		dir:        rc.g.dir,
 		args:       append(slices.Clone(rc.r.testBinArgs), "-test.list=."),
@@ -240,7 +419,7 @@ func (rc *recorder) record(i int) {
 		}
 	}()
 
-	if rc.r.ctx.Err() != nil || rc.failure() != "" {
+	if rc.r.ctx.Err() != nil || rc.g.baselineFailed.Load() || rc.failure() != "" {
 		return
 	}
 
@@ -253,7 +432,7 @@ func (rc *recorder) record(i int) {
 		return
 	}
 
-	res := runTestBinary(rc.r.ctx, binaryRun{
+	res := rc.r.runBinary(PhaseRecord, binaryRun{
 		bin:        rc.plan.bin,
 		dir:        rc.g.dir,
 		args:       append(slices.Clone(rc.r.testBinArgs), runPattern(name)),
@@ -303,7 +482,7 @@ func (rc *recorder) failure() string {
 
 // finish hands the selection on, once every unit has run.
 func (rc *recorder) finish() {
-	if rc.r.ctx.Err() != nil {
+	if rc.r.ctx.Err() != nil || rc.g.baselineFailed.Load() {
 		rc.done(nil)
 
 		return
@@ -332,9 +511,9 @@ func loopLimit(count int64) int64 {
 	return max(loopFloor, loopFactor*count)
 }
 
-// runSelected runs the tests that pass key against the mutant id, one at a
-// time, and stops at the first that fails. With no test to run the mutant is
-// not covered.
+// runSelected runs the tests that pass key against the mutant id, in one
+// process, which ends at the first that fails. With no test to run the mutant
+// is not covered.
 func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
 	sel := plan.sel
 	m := r.mutants[i]
@@ -356,52 +535,155 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 
 	var took time.Duration
 
-	for _, p := range passes {
+	names := make([]string, len(passes))
+
+	for n, p := range passes {
 		took += sel.units[p.unit].took
+		names[n] = sel.units[p.unit].name
 	}
 
-	budget := r.limit(took)
-	start := time.Now()
+	// The tests that reach the mutant run in one process, in the order the
+	// test binary has them, so a test sees what the ones before it left.
+	args := slices.Clone(r.testBinArgs)
+	if len(passes) < len(sel.units) {
+		args = append(args, runPatternOf(names))
+	}
 
-	for _, p := range passes {
-		remaining := budget - time.Since(start)
-		if remaining <= 0 {
-			result.Status = mutation.StatusTimedOut
-			result.Error = errTimedOut
+	run := r.runBinary(PhaseMutants, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       args,
+		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+		timeout:    r.limit(took),
+		ownTimeout: r.ownTimeout,
+	})
 
-			return result
+	run.Mutant = m
+	run.Engine = result.Engine
+	run.CoveredBy = result.CoveredBy
+
+	if run.Status == mutation.StatusKilled {
+		run.KilledBy = killer(names, run.Output)
+
+		if sel.recordedTogether && !r.passAlone(g, plan, run.KilledBy, names) {
+			return r.runEverything(g, plan, run, id)
+		}
+	}
+
+	return run
+}
+
+// passAlone reports whether the test that killed a mutant, or every test that
+// might have if none is named, passes when it runs alone and with no mutant on.
+// Recording ran the tests together, which does not show that, and a test that
+// needs the state of another has failed whatever the mutant did.
+func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []string) bool {
+	suspects := names
+	if killer != "" {
+		suspects = []string{killer}
+	}
+
+	for _, name := range suspects {
+		plan.sel.mu.Lock()
+
+		c := plan.sel.alone[name]
+		if c == nil {
+			c = &aloneCheck{}
+			plan.sel.alone[name] = c
 		}
 
-		name := sel.units[p.unit].name
+		plan.sel.mu.Unlock()
 
-		run := runTestBinary(r.ctx, binaryRun{
-			bin:        plan.bin,
-			dir:        g.dir,
-			args:       append(slices.Clone(r.testBinArgs), runPattern(name)),
-			active:     plan.rewritten.ActiveLimited(id, loopLimit(p.count)),
-			timeout:    remaining,
-			ownTimeout: r.ownTimeout,
+		c.once.Do(func() {
+			res := r.runBinary(PhaseAlone, binaryRun{
+				bin:        plan.bin,
+				dir:        g.dir,
+				args:       append(slices.Clone(r.testBinArgs), runPattern(name)),
+				active:     plan.rewritten.ActiveValue(0),
+				timeout:    time.Duration(r.timeout) * time.Second,
+				ownTimeout: r.ownTimeout,
+			})
+
+			c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
+
+			if !c.ok {
+				r.e.warnf("Warning: %s does not pass when it runs alone; mutants it kills are run against every test of %s\n", name, g.dir)
+			}
 		})
 
-		result.ExecutionTime += run.ExecutionTime
-
-		if run.Status == mutation.StatusSurvived {
-			continue
+		if !c.ok {
+			return false
 		}
-
-		run.Mutant = m
-		run.Engine = result.Engine
-		run.CoveredBy = result.CoveredBy
-		run.ExecutionTime = result.ExecutionTime
-
-		if run.Status == mutation.StatusKilled {
-			run.KilledBy = name
-		}
-
-		return run
 	}
 
-	result.Status = mutation.StatusSurvived
+	return true
+}
 
-	return result
+// runEverything runs the mutant against every test of the package, because
+// the test that killed it needs another to pass. first is the run that said it
+// was killed, whose time is added.
+func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, id int) mutation.Result {
+	run := r.runBinary(PhaseMutants, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       r.testBinArgs,
+		active:     plan.rewritten.ActiveValue(id),
+		timeout:    plan.limit,
+		ownTimeout: r.ownTimeout,
+	})
+
+	run.Mutant = first.Mutant
+	run.Engine = first.Engine
+	run.CoveredBy = first.CoveredBy
+	run.ExecutionTime += first.ExecutionTime
+
+	if run.Status == mutation.StatusKilled {
+		run.KilledBy = killer(allNames(plan.sel), run.Output)
+	}
+
+	return run
+}
+
+// allNames returns the names of all units of sel.
+func allNames(sel *selection) []string {
+	out := make([]string, len(sel.units))
+	for i, u := range sel.units {
+		out[i] = u.name
+	}
+
+	return out
+}
+
+// failedTest matches the line a test binary prints for a top-level test that
+// failed, with or without -test.v.
+var failedTest = regexp.MustCompile(`(?m)^--- FAIL: (\S+)`)
+
+// killer returns the name of the test that failed in output, which is the
+// only one in names if there is only one, and "" if none is named.
+func killer(names []string, output string) string {
+	if len(names) == 1 {
+		return names[0]
+	}
+
+	for _, m := range failedTest.FindAllStringSubmatch(output, -1) {
+		if slices.Contains(names, m[1]) {
+			return m[1]
+		}
+	}
+
+	return ""
+}
+
+// runPatternOf is the -test.run flag that runs the units in names and no other.
+func runPatternOf(names []string) string {
+	if len(names) == 1 {
+		return runPattern(names[0])
+	}
+
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = regexp.QuoteMeta(n)
+	}
+
+	return "-test.run=^(" + strings.Join(quoted, "|") + ")$"
 }

@@ -263,11 +263,21 @@ func fail(id int, err error) error {
 // LoopExitCode. GOMU_RECORD is "<nonce>:<file>" and sets Active to -1, which
 // switches no mutant but writes down, in file, which sites the program passes:
 //
-//	S                 the runtime started recording
-//	N <key> <count>   key has been passed count times, written at each power of 2
-//	T <key>           key was passed from a test (or example)
-//	G <key>           key was passed from outside any test: init, TestMain, or
-//	                  a goroutine
+//	<pid> S                  the process started recording
+//	<pid> N <key> <count>    key has been passed count times, written at each
+//	                         power of 4
+//	<pid> U <key> <unit>     key was passed on behalf of the test, example or
+//	                         fuzz target unit
+//	<pid> G <key>            key was passed from outside any test: init,
+//	                         TestMain, or a goroutine
+//	<pid> A <key>            key was passed from a test that is not named after
+//	                         its unit, such as a subtest written in a helper
+//	<pid> H <key>            key was passed so often that nobody looks at who
+//	                         passes it any more
+//
+// The unit is read from the stack: the outermost function of the module that
+// the testing package calls. The first line is the process the run started,
+// and lines of other pids are its descendants'.
 //
 // Each line is written as it happens, so that a test that calls os.Exit, or a
 // process that is killed, leaves a record of what it did until then.
@@ -295,8 +305,8 @@ func start() int {
 	if n, file, ok := strings.Cut(os.Getenv("GOMU_RECORD"), ":"); ok && n == nonce {
 		f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 		if err == nil {
-			rec = &recorder{f: f, count: make([]int64, %[2]d), seen: make([]uint32, %[2]d)}
-			_, _ = f.WriteString("S\n")
+			rec = &recorder{f: f, pid: strconv.Itoa(os.Getpid()) + " ", count: make([]int64, %[2]d), hot: make([]uint32, %[2]d), seen: map[seenKey]bool{}}
+			_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + " S\n")
 
 			return -1
 		}
@@ -338,9 +348,19 @@ func pass(key int) {
 type recorder struct {
 	mu    sync.Mutex
 	f     *os.File
+	pid   string
 	count []int64
-	seen  []uint32
+	hot   []uint32
+	seen  map[seenKey]bool
 }
+
+type seenKey struct {
+	key  int
+	unit string
+}
+
+// hotAfter is how often a site is looked at before it is called hot.
+const hotAfter = 4096
 
 func (r *recorder) hit(key int) {
 	if key <= 0 || key >= len(r.count) {
@@ -348,59 +368,99 @@ func (r *recorder) hit(key int) {
 	}
 
 	n := atomic.AddInt64(&r.count[key], 1)
-	if n&(n-1) == 0 {
+	if n > 1 && n&(n-1) == 0 && uint64(n)&0xAAAAAAAAAAAAAAAA == 0 {
 		r.write("N " + strconv.Itoa(key) + " " + strconv.FormatInt(n, 10))
 	}
 
-	// Looking at the stack is slow, so a hot site is looked at a few times
-	// and then now and then.
-	if n > 16 && n&255 != 0 {
+	// Looking at the stack is slow. A site that is passed this often is no
+	// longer looked at, and counts as passed by everyone.
+	if n > hotAfter {
+		if atomic.CompareAndSwapUint32(&r.hot[key], 0, 1) {
+			r.write("H " + strconv.Itoa(key))
+		}
+
 		return
 	}
 
-	bit, name := uint32(1), "T "
-	if !inTest() {
-		bit, name = 2, "G "
+	tag, unit := who()
+
+	r.mu.Lock()
+
+	k := seenKey{key, tag + unit}
+	if r.seen[k] {
+		r.mu.Unlock()
+
+		return
 	}
 
-	for {
-		old := atomic.LoadUint32(&r.seen[key])
-		if old&bit != 0 {
-			return
-		}
+	r.seen[k] = true
 
-		if atomic.CompareAndSwapUint32(&r.seen[key], old, old|bit) {
-			r.write(name + strconv.Itoa(key))
+	r.mu.Unlock()
 
-			return
-		}
+	line := tag + " " + strconv.Itoa(key)
+	if unit != "" {
+		line += " " + unit
 	}
+
+	r.write(line)
 }
 
 func (r *recorder) write(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	_, _ = r.f.WriteString(line + "\n")
+	_, _ = r.f.WriteString(r.pid + line + "\n")
 }
 
-// inTest reports whether the caller runs on behalf of a test or an example,
-// which is when the testing package is on its stack.
-func inTest() bool {
-	var pcs [96]uintptr
+// who says on whose behalf the caller runs: "U" and the unit it is part of,
+// "G" if it is not part of any test, or "A" if it is part of a test whose unit
+// cannot be told from the stack.
+func who() (string, string) {
+	var pcs [128]uintptr
 
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+	outer := ""
 
 	for {
 		f, more := frames.Next()
-		if f.Function == "testing.tRunner" || f.Function == "testing.runExample" {
-			return true
+
+		switch {
+		case f.Function == "testing.tRunner" || f.Function == "testing.runExample":
+			if u := unitOf(outer); u != "" {
+				return "U", u
+			}
+
+			return "A", ""
+		case strings.HasPrefix(f.Function, "testing.") || strings.HasPrefix(f.Function, "reflect.") || strings.HasPrefix(f.Function, "runtime."):
+		default:
+			outer = f.Function
 		}
 
 		if !more {
-			return false
+			return "G", ""
 		}
 	}
+}
+
+// unitOf returns the test, example or fuzz target the function fn is, or is
+// a closure of, or "" if it is none of them.
+func unitOf(fn string) string {
+	rest := fn[strings.LastIndex(fn, "/")+1:]
+	at := -1
+
+	for _, prefix := range []string{".Test", ".Example", ".Fuzz"} {
+		if i := strings.Index(rest, prefix); i >= 0 && (at < 0 || i < at) {
+			at = i
+		}
+	}
+
+	if at < 0 {
+		return ""
+	}
+
+	name, _, _ := strings.Cut(rest[at+1:], ".")
+
+	return name
 }
 
 `
