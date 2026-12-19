@@ -22,7 +22,9 @@ func tagless(x int) string {
 
 func withNilCase(err error) error {
 	switch err {
-
+	case nil:
+	default:
+		return nil
 	}
 
 	return nil

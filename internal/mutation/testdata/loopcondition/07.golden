@@ -2,8 +2,8 @@ package sample
 
 func loopCondition(n int, xs []int) {
 	i := 0
-	for i == n {
-		i++
+	for i < n {
+
 	}
 
 	for i := 0; i < n; i++ {

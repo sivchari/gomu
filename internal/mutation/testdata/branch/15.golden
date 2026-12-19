@@ -14,6 +14,6 @@ func branch(n int, x bool) {
 	if true {
 	}
 
-	if a := f(); true {
+	if a := f(); a > 1 {
 	}
 }
