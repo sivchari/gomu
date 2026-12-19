@@ -31,7 +31,7 @@ var rootCmd = &cobra.Command{
 It introduces controlled changes (mutations) to your code and checks if your tests catch them.
 
 Features:
-- Incremental analysis for fast reruns
+- Results of unchanged packages are reused between runs
 - Git integration for change detection  
 - Parallel execution with goroutines
 - Go-specific mutations (generics, error handling, etc.)`,
@@ -80,12 +80,13 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", 4, "number of parallel workers")
 	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
-	cmd.Flags().Bool("incremental", true, "skip files unchanged since the last run; false runs all files, ignoring history")
+	cmd.Flags().Bool("incremental", true, "only run files changed against the base branch; false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().String("base-branch", "main", "base branch for incremental analysis")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, changed files are computed with a tree diff against it, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
 	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
+	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant; the new results are still stored")
 	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
 	return cmd
@@ -171,6 +172,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	engineName, _ := cmd.Flags().GetString("engine")
 	verify, _ := cmd.Flags().GetInt("verify")
 	selectTests, _ := cmd.Flags().GetBool("select-tests")
+	fresh, _ := cmd.Flags().GetBool("fresh")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -214,6 +216,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Engine:           engineName,
 		Verify:           verify,
 		NoTestSelection:  !selectTests,
+		Fresh:            fresh,
 	}
 
 	engine, err := gomu.NewEngine(opts)
@@ -231,7 +234,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh"}
 
 	var ignored []string
 

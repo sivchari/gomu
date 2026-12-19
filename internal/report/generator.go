@@ -19,16 +19,19 @@ type Generator struct {
 
 // Summary contains the complete results of a mutation testing run.
 type Summary struct {
-	TotalFiles     int                    `json:"totalFiles"`
-	ProcessedFiles int                    `json:"processedFiles"`
-	TotalMutants   int                    `json:"totalMutants"`
-	KilledMutants  int                    `json:"killedMutants"`
-	Results        []mutation.Result      `json:"results"`
-	Files          map[string]*FileReport `json:"files"`
-	Duration       time.Duration          `json:"duration"`
-	Statistics     Statistics             `json:"statistics"`
-	Timestamp      time.Time              `json:"timestamp"`
-	Version        string                 `json:"version,omitempty"`
+	TotalFiles     int `json:"totalFiles"`
+	ProcessedFiles int `json:"processedFiles"`
+	TotalMutants   int `json:"totalMutants"`
+	KilledMutants  int `json:"killedMutants"`
+	// ReusedMutants is how many of Results were taken over from an earlier run
+	// instead of being run (see mutation.Result.Reused).
+	ReusedMutants int                    `json:"reusedMutants,omitempty"`
+	Results       []mutation.Result      `json:"results"`
+	Files         map[string]*FileReport `json:"files"`
+	Duration      time.Duration          `json:"duration"`
+	Statistics    Statistics             `json:"statistics"`
+	Timestamp     time.Time              `json:"timestamp"`
+	Version       string                 `json:"version,omitempty"`
 }
 
 // FileReport represents a report for a single file.
@@ -226,7 +229,7 @@ Mutation Testing Report
 Summary:
   Files processed: %d/%d
   Total mutants:   %d
-  Duration:        %v
+%s  Duration:        %v
 
 Results:
   Killed:     %d (%.1f%%)
@@ -240,6 +243,7 @@ Mutation Score: %.1f%% (%s)
 `,
 		summary.ProcessedFiles, summary.TotalFiles,
 		summary.TotalMutants,
+		reusedLine(summary.ReusedMutants),
 		summary.Duration,
 		stats.Killed, percentage(stats.Killed, summary.TotalMutants),
 		stats.Survived, percentage(stats.Survived, summary.TotalMutants),
@@ -288,6 +292,16 @@ Mutation Score: %.1f%% (%s)
 	}
 
 	return report
+}
+
+// reusedLine is the line of the summary that counts the results taken over from
+// an earlier run. It is empty when none were.
+func reusedLine(n int) string {
+	if n == 0 {
+		return ""
+	}
+
+	return fmt.Sprintf("  Reused results:  %d\n", n)
 }
 
 // notCoveredLine is the line of the results that counts the mutants no test
@@ -1227,6 +1241,11 @@ func (g *Generator) generateConsole(summary *Summary) error {
 	fmt.Println("========================")
 	fmt.Printf("Files: %d/%d processed\n", summary.ProcessedFiles, summary.TotalFiles)
 	fmt.Printf("Mutants: %d total\n", summary.TotalMutants)
+
+	if summary.ReusedMutants > 0 {
+		fmt.Printf("Reused: %d results from the last run\n", summary.ReusedMutants)
+	}
+
 	fmt.Printf("Duration: %v\n", summary.Duration)
 	fmt.Println()
 	fmt.Printf("Killed:     %d (%.1f%%)\n", stats.Killed, percentage(stats.Killed, summary.TotalMutants))
