@@ -42,27 +42,27 @@ const (
 type form int
 
 const (
-	formArith         form = iota // gomuArithI/N(gomuOp(...), x, y)
-	formBit                       // gomuBit(gomuOp(...), x, y)
-	formShift                     // gomuShift[T](gomuOp(...), x, y)
-	formCmp                       // gomuCmpO/E(gomuOp(...), x, y)
-	formCmpXor                    // ((x == y) != (gomuActive == id))
-	formAnd                       // short-circuit && that becomes ||
-	formOr                        // short-circuit || that becomes &&
-	formNot                       // ((x) == (gomuActive == id))
-	formNeg                       // gomuNeg(id, x)
-	formAssign                    // if gomuActive == id { x -= y } else { x += y }
-	formIncDec                    // if gomuActive == id { x-- } else { x++ }
-	formIf                        // if (gomuActive == t) || (gomuActive != f && (cond)) {
-	formFor                       // for (gomuActive == t) || (gomuActive != f && (cond)) {
-	formBranch                    // if gomuActive == id { continue } else { break }
-	formReturn                    // return gomuErr(id, err)
+	formArith         form = iota // gomuRT.ArithI/N(gomuRT.Op(lo, hi, op), x, y)
+	formBit                       // gomuRT.Bit(gomuRT.Op(lo, hi, op), x, y)
+	formShift                     // gomuRT.Shift(gomuRT.Op(lo, hi, op), x, y)
+	formCmp                       // gomuRT.CmpO/E(gomuRT.Op(lo, hi, op), x, y)
+	formCmpXor                    // ((x == y) != gomuRT.Is(id))
+	formAnd                       // short-circuit && that becomes ||, selected by gomuRT.Is(id)
+	formOr                        // short-circuit || that becomes &&, selected by gomuRT.Is(id)
+	formNot                       // ((x) == gomuRT.Is(id))
+	formNeg                       // gomuRT.Neg(id, x)
+	formAssign                    // if gomuRT.Active == id { x -= y } else { x += y }
+	formIncDec                    // if gomuRT.Active == id { x-- } else { x++ }
+	formIf                        // if gomuRT.HitB(lo, hi) && ((gomuRT.Active == t) || (gomuRT.Active != f && (cond))) {
+	formFor                       // for gomuRT.HitB(lo, hi) && ((gomuRT.Active == t) || (gomuRT.Active != f && (cond))) {
+	formBranch                    // if gomuRT.Active == id { continue } else { break }
+	formReturn                    // return gomuRT.Err(id, err), or a result selected by gomuRT.Sel/Is
 	formPlain                     // the statement itself, behind the removal check
-	formBlockWrap                 // { if gomuActive != id { ... } }
-	formBlockReturn               // { if gomuActive == id { return }; ... }
-	formBlockContinue             // { if gomuActive == id { continue }; ... }
-	formCaseBreak                 // case x: if gomuActive == id { break }; ...
-	formSel                       // gomuSel[T](id, orig, alt)
+	formBlockWrap                 // { if gomuRT.Active != id { ... } }
+	formBlockReturn               // { if gomuRT.Active == id { return }; ... }
+	formBlockContinue             // { if gomuRT.Active == id { continue }; ... }
+	formCaseBreak                 // case x: if gomuRT.Active == id { break }; ...
+	formSel                       // gomuRT.Sel[T](id, orig, alt)
 )
 
 // variant is one mutant of a site.
@@ -113,7 +113,7 @@ type site struct {
 	vars       []variant
 	// fn is the helper called by the expression forms, with type arguments.
 	fn string
-	// orig is the node's own operator, for the forms that pass it to gomuOp.
+	// orig is the node's own operator, for the forms that pass it to gomuRT.Op.
 	orig token.Token
 	// demoted is why the site is not rewritten; empty while it is.
 	demoted string
