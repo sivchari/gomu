@@ -37,7 +37,7 @@ func orderedCases() []operatorCase {
 		{"!=", map[string]string{"<": "a < b", ">": "a > b", "true": "true"}},
 	}
 
-	var cases []operatorCase
+	cases := make([]operatorCase, 0, 24)
 
 	for _, typ := range []string{"int", "uint8", "float64", "string"} {
 		for _, row := range rows {
@@ -57,7 +57,7 @@ func orderedCases() []operatorCase {
 // unorderedCases covers == and != on operands that cannot be ordered: the
 // ordering operators would not compile, so only the two constants remain.
 func unorderedCases() []operatorCase {
-	var cases []operatorCase
+	cases := make([]operatorCase, 0, 28)
 
 	for _, typ := range []string{"bool", "*int", "any", "error", "shape", "chan int", "pt", "[2]int"} {
 		cases = append(cases,
