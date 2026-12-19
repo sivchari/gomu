@@ -372,6 +372,15 @@ func compareWithOwnBuildsIn(t *testing.T, goMod, src, test string, include func(
 	t.Helper()
 
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": src, "a_test.go": test, "go.mod": goMod})
+
+	return comparePlan(t, src, dir, inputs, plan, include)
+}
+
+// comparePlan is compareWithOwnBuilds for a plan that is already built of the
+// package at dir, whose a.go holds src.
+func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, include func(Input) bool) ownBuildResult {
+	t.Helper()
+
 	install(t, plan)
 
 	bin := compileTests(t, dir)
