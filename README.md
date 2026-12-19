@@ -99,6 +99,7 @@ gomu run --threshold 85.0 --workers 8
 | `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
+| `--all-mutants` | `false` | Generate every replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), not only the minimal set |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--base-branch` | `main` | Base branch for incremental analysis |
@@ -254,15 +255,34 @@ testdata/
 - Replace `++` with `--` and vice versa
 
 ### Conditional Mutations
-- Replace `==` with `!=`, `<`, `<=`, `>`, `>=`
-- Replace `!=` with `==`, `<`, `<=`, `>`, `>=`
-- Replace `<` with `<=`, `>`, `>=`, `==`, `!=`
-- Replace `>` with `>=`, `<`, `<=`, `==`, `!=`
+By default only the replacements that no test can tell apart from the others are generated: of the three cases of
+`a` and `b` (less, equal, greater), `<=`, `!=` and `false` each change the result of `a < b` in exactly one, and every
+other replacement changes it in a union of those cases, so a test that kills the three kills the rest. Fewer mutants
+run faster and do not inflate the score (Just et al., ICST 2012). The rows below are for operands with an order
+(integers, floats, strings):
+
+| Original | Mutants |
+|----------|---------|
+| `a < b`  | `a <= b`, `a != b`, `false` |
+| `a <= b` | `a < b`, `a == b`, `true` |
+| `a > b`  | `a >= b`, `a != b`, `false` |
+| `a >= b` | `a > b`, `a == b`, `true` |
+| `a == b` | `a <= b`, `a >= b`, `false` |
+| `a != b` | `a < b`, `a > b`, `true` |
+
+Operands without an order (booleans, pointers, interfaces, structs, channels, ...) have no `<`, `<=`, `>` or `>=`:
+`a == b` becomes `false` and `true`, and `a != b` becomes `true` and `false`. Where the type of the operands is not
+known, this set is used. NaN breaks the argument for floats (it compares false with everything); the same set is
+generated for them. With `--all-mutants` every comparison is replaced by each of the five other operators that
+compiles, and never by `true` or `false`.
 
 ### Logical Mutations
-- Replace `&&` with `||`
-- Replace `||` with `&&`
+- Replace `a && b` with `a`, `b`, `false` and `a == b`
+- Replace `a || b` with `a`, `b`, `true` and `a != b`
 - Remove `!` (NOT) operators
+
+`a` alone still evaluates only `a`; `a == b` and `a != b` evaluate both operands. With `--all-mutants` `&&` and `||`
+are only replaced by each other.
 
 ### Bitwise Mutations
 - Replace `&` with `|`, `^`
