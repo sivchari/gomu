@@ -117,6 +117,9 @@ type Result struct {
 	// all tests whatever they cover, and, with StatusNotCovered, when no test
 	// reaches the code.
 	CoveredBy []string `json:"coveredBy,omitempty"`
+	// Reused is set when the verdict was taken over from an earlier run whose
+	// package inputs were the same, instead of being decided by this run.
+	Reused bool `json:"reused,omitempty"`
 }
 
 // TestInfo represents information about a specific test execution.
