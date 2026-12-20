@@ -114,7 +114,7 @@ func TestSurvivors_TextTellsAnAgentWhatToDo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	want := `2 mutants survived: the tests still pass when the code is changed as shown.
+	want := `1 mutant survived: the tests still pass when the code is changed as shown. 1 mutant is in code no test runs.
 For each one, add or extend a test that fails with the change and passes without it.
 Do not change the code under test. Check a mutant with the command shown.
 
@@ -188,7 +188,7 @@ func TestSurvivors_JSONHasDocumentedFields(t *testing.T) {
 		t.Fatalf("%d mutants, want 2:\n%s", len(got), out)
 	}
 
-	wantKeys := []string{"after", "before", "column", "command", "coveredBy", "file", "function", "id", "line", "mutated", "mutator", "original", "stale", "status"}
+	wantKeys := []string{"after", "before", "column", "command", "coveredBy", "file", "function", "id", "line", "mutated", "mutator", "original", "removed", "stale", "status"}
 
 	for _, m := range got {
 		keys := make([]string, 0, len(m))
@@ -216,6 +216,7 @@ func TestSurvivors_JSONHasDocumentedFields(t *testing.T) {
 		"mutated":   "<=",
 		"before":    "\treturn v < max",
 		"after":     "\treturn v <= max",
+		"removed":   false,
 		"coveredBy": []any{"TestBelow"},
 		"stale":     false,
 		"command":   "gomu run --only " + survivor.ID,
@@ -575,4 +576,149 @@ func survivedEntries(t *testing.T, root, rel string) []results.Entry {
 	}
 
 	return entries
+}
+
+func TestSurvivors_HeaderCountsSurvivorsAndUncoveredCodeApart(t *testing.T) {
+	tests := []struct {
+		name       string
+		survived   int
+		notCovered int
+		want       string
+	}{
+		{"both", 3, 4, "3 mutants survived: the tests still pass when the code is changed as shown. 4 mutants are in code no test runs.\nFor each one,"},
+		{"survived only", 3, 0, "3 mutants survived: the tests still pass when the code is changed as shown.\nFor each one,"},
+		{"uncovered only", 0, 4, "4 mutants are in code no test runs.\nFor each one,"},
+		{"one of each", 1, 1, "1 mutant survived: the tests still pass when the code is changed as shown. 1 mutant is in code no test runs.\nFor each one,"},
+		{"one survived", 1, 0, "1 mutant survived: the tests still pass when the code is changed as shown.\nAdd or extend"},
+		{"one uncovered", 0, 1, "1 mutant is in code no test runs.\nAdd or extend"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var list []Survivor
+
+			for range tt.survived {
+				list = append(list, Survivor{Status: string(mutation.StatusSurvived)})
+			}
+
+			for range tt.notCovered {
+				list = append(list, Survivor{Status: string(mutation.StatusNotCovered)})
+			}
+
+			var b strings.Builder
+
+			writeHeader(&b, list)
+
+			if !strings.HasPrefix(b.String(), tt.want) {
+				t.Errorf("header:\n%s\nwant prefix:\n%s", b.String(), tt.want)
+			}
+
+			if strings.Contains(b.String(), " 0 mutants") {
+				t.Errorf("a zero count is shown:\n%s", b.String())
+			}
+		})
+	}
+}
+
+const helloSource = "package touch\n\nimport \"fmt\"\n\nfunc Hello() {\n\tfmt.Println(\"hello\")\n\tfmt.Println(\"bye\")\n}\n"
+
+// removalEntry returns a SURVIVED entry for the mutant of Hello that deletes
+// its statement.
+func removalEntry(t *testing.T, root string) results.Entry {
+	t.Helper()
+
+	writeProjectFile(t, root, "touch/touch.go", helloSource)
+
+	for _, m := range generateFixtureMutants(t, root, "touch/touch.go") {
+		if m.MutatorLabel() == "expression_removal" && m.Line == 6 {
+			return results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
+		}
+	}
+
+	t.Fatal("no expression_removal mutant for Hello")
+
+	return results.Entry{}
+}
+
+func TestSurvivors_RemovedLineIsMarkedInText(t *testing.T) {
+	root := agentProject(t)
+	e := removalEntry(t, root)
+	saveEntries(t, root, []results.Entry{e})
+
+	got, err := survivorsOf(t, root, "touch", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := e.ID + `  touch/touch.go:6  Hello  expression_removal
+    5 | func Hello() {
+  - 6 | 	fmt.Println("hello")
+  + 6 | 	(line removed)
+    7 | 	fmt.Println("bye")
+`
+	if !strings.Contains(got, want) {
+		t.Errorf("output lacks:\n%s\ngot:\n%s", want, got)
+	}
+}
+
+func TestSurvivors_RemovedLineIsMarkedInJSON(t *testing.T) {
+	root := agentProject(t)
+	e := removalEntry(t, root)
+	saveEntries(t, root, []results.Entry{e})
+
+	out, err := survivorsOf(t, root, "touch", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got []struct {
+		Before  string `json:"before"`
+		After   string `json:"after"`
+		Removed bool   `json:"removed"`
+	}
+
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(got) != 1 || got[0].Before != "\tfmt.Println(\"hello\")" || got[0].After != "" || !got[0].Removed {
+		t.Errorf("got %+v, want the line before, an empty after and removed", got)
+	}
+}
+
+func TestSurvivors_ChangedLineIsNotMarkedRemoved(t *testing.T) {
+	root := agentProject(t)
+	storeOfFixture(t, root)
+
+	out, err := survivorsOf(t, root, ".", "json")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(out, `"removed": true`) {
+		t.Errorf("a changed line is marked removed:\n%s", out)
+	}
+}
+
+func TestIsRemoval(t *testing.T) {
+	tests := []struct {
+		name          string
+		before, after []string
+		want          bool
+	}{
+		{"statement replaced by a blank line", []string{"\tf()"}, []string{"\t"}, true},
+		{"several lines replaced by one blank line", []string{"\tf(", "\t\tx,", "\t)"}, []string{""}, true},
+		{"nothing left", []string{"\tf()"}, nil, true},
+		{"line changed", []string{"\tf()"}, []string{"\tg()"}, false},
+		{"block emptied", []string{"func f() {", "\treturn", "}"}, []string{"func f() {}"}, false},
+		{"blank line stays blank", []string{""}, []string{""}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isRemoval(tt.before, tt.after); got != tt.want {
+				t.Errorf("isRemoval(%q, %q) = %v, want %v", tt.before, tt.after, got, tt.want)
+			}
+		})
+	}
 }
