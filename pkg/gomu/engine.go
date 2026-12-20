@@ -3,6 +3,7 @@ package gomu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -80,6 +81,9 @@ type RunOptions struct {
 	// The new results are still stored.
 	Fresh bool
 
+	// Only limits the run to the mutants with these IDs.
+	Only []string
+
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
@@ -136,6 +140,28 @@ func ValidateEngineOptions(opts *RunOptions) error {
 
 	if opts.Verify > 0 && mode != execution.ModeSchemata {
 		return fmt.Errorf("verify needs the %q engine, got %q", execution.ModeSchemata, mode)
+	}
+
+	return nil
+}
+
+// ErrMutantsRemain is wrapped by the error of a run of selected mutants when
+// at least one of them was not killed.
+var ErrMutantsRemain = errors.New("gomu: not all mutants were killed")
+
+// ValidateOnly rejects options that make no sense for a run of selected
+// mutants, which has neither a dry run nor a quality gate.
+func ValidateOnly(opts *RunOptions) error {
+	if opts == nil || len(opts.Only) == 0 {
+		return nil
+	}
+
+	if opts.DryRun {
+		return errors.New("--only cannot be combined with --dry-run")
+	}
+
+	if opts.CIMode {
+		return errors.New("--only cannot be combined with --ci-mode")
 	}
 
 	return nil
@@ -324,21 +350,12 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	e.incrementalAnalyzer.SetIncludeGenerated(opts.IncludeGenerated)
 	e.incrementalAnalyzer.SetBaseSHA(opts.BaseSHA)
 
-	// The same build flags reach discovery, type analysis, the compile check
-	// and go test, so a file the build excludes is never mutated. The packages
-	// are type-checked once here and reused for mutant generation and for
-	// deciding whether a mutant compiles.
-	buildCtx, err := analysis.LoadBuildContext(absPath, buildflags.Discovery(opts.TestArgs), os.Environ())
+	buildCtx, err := e.loadBuildContext(absPath, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to load build configuration: %w", err)
+		return nil, nil, err
 	}
 
 	e.incrementalAnalyzer.SetBuildContext(buildCtx)
-	e.mutator.SetBuildContext(buildCtx)
-
-	if e.executor != nil {
-		e.executor.SetBuildContext(buildCtx)
-	}
 
 	// Perform incremental analysis
 	analysisResults, err := e.incrementalAnalyzer.AnalyzeFiles()
@@ -363,6 +380,26 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	return analysisResults, files, nil
 }
 
+// loadBuildContext resolves the build configuration of the packages under
+// dir. The same build flags reach discovery, type analysis, the compile check
+// and go test, so a file the build excludes is never mutated. The packages are
+// type-checked once and reused for mutant generation and for deciding whether
+// a mutant compiles.
+func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.BuildContext, error) {
+	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), os.Environ())
+	if err != nil {
+		return nil, fmt.Errorf("failed to load build configuration: %w", err)
+	}
+
+	e.mutator.SetBuildContext(buildCtx)
+
+	if e.executor != nil {
+		e.executor.SetBuildContext(buildCtx)
+	}
+
+	return buildCtx, nil
+}
+
 // Run executes mutation testing on the specified path.
 func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	opts = e.setDefaultOptions(opts)
@@ -375,6 +412,10 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		return err
 	}
 
+	if err := ValidateOnly(opts); err != nil {
+		return err
+	}
+
 	start := time.Now()
 
 	e.logStartupInfo(path, opts)
@@ -382,6 +423,10 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	absPath, err := e.getAbsolutePath(path)
 	if err != nil {
 		return err
+	}
+
+	if len(opts.Only) > 0 {
+		return e.runOnly(ctx, absPath, opts)
 	}
 
 	// Load .gomuignore file from the target path
@@ -506,7 +551,16 @@ func noFilesMessage(opts *RunOptions) string {
 func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions, scope, root string) (*outcome, error) {
 	totalFiles := len(files)
 
-	fmt.Printf("Processing %d file(s)...\n", totalFiles)
+	// A run of selected mutants prints only their verdicts.
+	say := func(format string, args ...any) {
+		if len(opts.Only) == 0 {
+			fmt.Printf(format, args...)
+		}
+	}
+
+	only := newOnlyIDs(opts.Only)
+
+	say("Processing %d file(s)...\n", totalFiles)
 
 	var (
 		mutants []mutation.Mutant
@@ -516,7 +570,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	shares := make([]*fileMutants, 0, len(files))
 
 	for i, file := range files {
-		fmt.Printf("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
+		say("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
 
 		if opts.Verbose {
 			log.Printf("Processing file: %s", file)
@@ -524,7 +578,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 		generated, err := e.mutator.GenerateMutants(file)
 		if err != nil {
-			fmt.Printf("(error: %v)\n", err)
+			say("(error: %v)\n", err)
 
 			if opts.Verbose {
 				log.Printf("Warning: failed to generate mutants for %s: %v", file, err)
@@ -533,8 +587,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			continue
 		}
 
+		generated = only.keep(generated)
+
 		if len(generated) == 0 {
-			fmt.Println("(no mutants)")
+			say("(no mutants)\n")
 
 			if opts.Verbose {
 				log.Printf("No mutants generated for file: %s", file)
@@ -543,7 +599,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			continue
 		}
 
-		fmt.Printf("(%d mutants)\n", len(generated))
+		say("(%d mutants)\n", len(generated))
 
 		if opts.Verbose {
 			log.Printf("Generated %d mutants for %s", len(generated), file)
@@ -557,6 +613,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 
 		mutants = append(mutants, generated...)
+	}
+
+	if err := only.missing(); err != nil {
+		return nil, err
 	}
 
 	if len(mutants) == 0 {
@@ -575,7 +635,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 	}
 
-	if plan.reused > 0 {
+	if plan.reused > 0 && len(opts.Only) == 0 {
 		fmt.Println(reuseSummary(plan.reused, len(mutants)))
 	}
 
@@ -588,7 +648,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	for _, share := range shares {
-		if share.pending.Load() == 0 {
+		if share.pending.Load() == 0 && len(opts.Only) == 0 {
 			fmt.Printf("%s -> %d/%d killed (reused)\n", filepath.Base(share.file), share.killed.Load(), share.count)
 		}
 	}
@@ -623,7 +683,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 			share.killed.Add(1)
 		}
 
-		if share.pending.Add(-1) == 0 {
+		if share.pending.Add(-1) == 0 && len(opts.Only) == 0 {
 			fmt.Printf("%s -> %d/%d killed\n", filepath.Base(share.file), share.killed.Load(), share.count)
 		}
 
@@ -648,7 +708,9 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 		plan.results[plan.toRun[j]] = r
 	}
 
-	e.reportEngine(opts)
+	if len(opts.Only) == 0 {
+		e.reportEngine(opts)
+	}
 
 	// --verify may have replaced results once the packages were stored.
 	if opts.Verify > 0 {

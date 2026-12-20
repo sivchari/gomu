@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -62,6 +63,16 @@ check that precedes it):
   gomu run ./pkg -- -run '^TestUnit'
   gomu run ./pkg -- -tags=integration
 
+To check single mutants, for example the ones "gomu survivors" lists, name them:
+
+  gomu run --only a1b2c3d4e5f6,9f8e7d6c5b4a
+
+This runs only those mutants, whatever is stored for them, prints one line each
+("a1b2c3d4e5f6 KILLED by TestCount" or "a1b2c3d4e5f6 SURVIVED") and updates only
+their results in .gomu/. The exit code is 0 if all of them were killed, 1 if at
+least one was not, and 2 if they could not be run (unknown ID, no stored
+results, code that changed since).
+
 By default each package is built once, with every mutant it can switch at run
 time compiled in (--engine=schemata). Mutants that cannot be switched, such as
 those in constant expressions, are built one by one. --engine=overlay builds
@@ -87,6 +98,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
 	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant; the new results are still stored")
+	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
 	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
 	return cmd
@@ -173,6 +185,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	verify, _ := cmd.Flags().GetInt("verify")
 	selectTests, _ := cmd.Flags().GetBool("select-tests")
 	fresh, _ := cmd.Flags().GetBool("fresh")
+	only, _ := cmd.Flags().GetStringSlice("only")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -217,8 +230,24 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Verify:           verify,
 		NoTestSelection:  !selectTests,
 		Fresh:            fresh,
+		Only:             only,
 	}
 
+	if err := runWith(cmd, path, opts); err != nil {
+		// A run of selected mutants is driven by scripts and agents: tell
+		// apart the mutants that survived from a run that did not happen.
+		if len(only) > 0 && !errors.Is(err, gomu.ErrMutantsRemain) {
+			return &runOnlyError{err: err}
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+// runWith runs mutation testing with opts.
+func runWith(cmd *cobra.Command, path string, opts *gomu.RunOptions) error {
 	engine, err := gomu.NewEngine(opts)
 	if err != nil {
 		return fmt.Errorf("failed to create engine: %w", err)
@@ -231,10 +260,41 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// Exit codes. gomu run --only uses all three; other commands use only 0 and
+// exitMutantsRemain.
+const (
+	// exitMutantsRemain: a mutant was not killed, or the run failed.
+	exitMutantsRemain = 1
+	// exitFailure: the mutants of gomu run --only could not be run.
+	exitFailure = 2
+)
+
+// runOnlyError marks a failure of gomu run --only that is not a mutant that
+// survived, such as an unknown ID.
+type runOnlyError struct{ err error }
+
+func (e *runOnlyError) Error() string { return e.err.Error() }
+
+func (e *runOnlyError) Unwrap() error { return e.err }
+
+// exitCode returns the exit code for the error of a command.
+func exitCode(err error) int {
+	var failure *runOnlyError
+
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &failure):
+		return exitFailure
+	default:
+		return exitMutantsRemain
+	}
+}
+
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only"}
 
 	var ignored []string
 
@@ -284,7 +344,7 @@ func run() int {
 	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 
-		return 1
+		return exitCode(err)
 	}
 
 	return 0
