@@ -224,13 +224,27 @@ func (s *Store) Replace(files []string, entries []Entry) {
 	}
 }
 
-// Save writes the store to its file. The file is written to a temporary file
-// first and renamed over the old one, so an interrupted write never leaves a
-// file that is half of one.
-func (s *Store) Save() error {
+// Put adds the given entries, replacing those with the same ID, and leaves all
+// other entries alone. Replace is for a run that decided every mutant of a
+// file; Put is for one that decided only some of them.
+func (s *Store) Put(entries []Entry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	for _, e := range entries {
+		s.byID[e.ID] = e
+	}
+}
+
+// Entries returns all entries, ordered by file, line and ID.
+func (s *Store) Entries() []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sortedLocked()
+}
+
+func (s *Store) sortedLocked() []Entry {
 	entries := make([]Entry, 0, len(s.byID))
 	for _, e := range s.byID {
 		entries = append(entries, e)
@@ -247,6 +261,18 @@ func (s *Store) Save() error {
 
 		return strings.Compare(a.ID, b.ID)
 	})
+
+	return entries
+}
+
+// Save writes the store to its file. The file is written to a temporary file
+// first and renamed over the old one, so an interrupted write never leaves a
+// file that is half of one.
+func (s *Store) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entries := s.sortedLocked()
 
 	data, err := json.MarshalIndent(storedFile{Version: Version, Entries: entries}, "", " ")
 	if err != nil {

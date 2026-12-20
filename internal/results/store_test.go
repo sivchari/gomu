@@ -217,3 +217,64 @@ func TestEntry_RefreshedFollowsTheMutantAndKeepsTheDependencies(t *testing.T) {
 		t.Error("Refreshed changed the entry it was called on")
 	}
 }
+
+func TestStore_PutUpdatesOnlyTheGivenEntries(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Replace([]string{"a.go"}, []Entry{
+		entry("aaaaaaaaaaaa", "a.go", mutation.StatusSurvived),
+		entry("bbbbbbbbbbbb", "a.go", mutation.StatusSurvived),
+	})
+
+	killed := entry("aaaaaaaaaaaa", "a.go", mutation.StatusKilled)
+	killed.KilledBy = "TestKiller"
+
+	s.Put([]Entry{killed})
+
+	got, ok := s.Lookup("aaaaaaaaaaaa")
+	if !ok || got.Status != mutation.StatusKilled || got.KilledBy != "TestKiller" {
+		t.Errorf("the given entry was not updated: %+v (found %v)", got, ok)
+	}
+
+	if other, ok := s.Lookup("bbbbbbbbbbbb"); !ok || other.Status != mutation.StatusSurvived {
+		t.Errorf("an entry that was not given changed: %+v (found %v)", other, ok)
+	}
+}
+
+func TestStore_EntriesAreOrderedByFileThenLine(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b9 := entry("999999999999", "b.go", mutation.StatusSurvived)
+	b9.Line = 9
+	a20 := entry("222222222222", "a.go", mutation.StatusSurvived)
+	a20.Line = 20
+	a4 := entry("444444444444", "a.go", mutation.StatusSurvived)
+	a4.Line = 4
+
+	s.Replace([]string{"a.go", "b.go"}, []Entry{b9, a20, a4})
+
+	got := make([]string, 0, 3)
+	for _, e := range s.Entries() {
+		got = append(got, e.ID)
+	}
+
+	if want := []string{"444444444444", "222222222222", "999999999999"}; !slices.Equal(got, want) {
+		t.Errorf("Entries() = %v, want %v", got, want)
+	}
+}
+
+func TestNewEntry_RecordsTheEnclosingFunction(t *testing.T) {
+	m := mutation.Mutant{ID: "aaaaaaaaaaaa", FilePath: "/mod/pkg/a.go", Line: 7, Mutator: "arithmetic", Function: "T.Run", Original: "+", Mutated: "-"}
+
+	got := NewEntry("/mod", mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
+
+	if got.Function != "T.Run" || got.File != "pkg/a.go" {
+		t.Errorf("NewEntry() = %+v, want function T.Run in pkg/a.go", got)
+	}
+}
