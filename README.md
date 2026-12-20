@@ -35,6 +35,7 @@ Mutation testing evaluates the quality of your test suite by introducing control
 
 ### Advanced Analysis
 - **Result Reuse**: verdicts are kept in `.gomu/results.json` and reused while the functions the tests ran for them are unchanged
+- **Built for Coding Agents**: `gomu survivors` prints each uncaught mutant as an instruction, `gomu run --only` checks one
 - **Git Integration**: Automatic detection of changed files
 - **Mutation Score**: Comprehensive quality metrics
 - **Detailed Reports**: Line-by-line mutation analysis
@@ -85,6 +86,7 @@ gomu run --threshold 85.0 --workers 8
 ### Basic Usage
 
 - `gomu run [path]` - Run mutation testing on the specified path (default: current directory)
+- `gomu survivors [path]` - List the mutants the last run did not catch, with the change each makes (see [Working with a coding agent](#working-with-a-coding-agent))
 - `gomu version` - Show version information
 
 ### Run Command Options
@@ -102,6 +104,7 @@ gomu run --threshold 85.0 --workers 8
 | `--base-branch` | `main` | Base branch for incremental analysis |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
+| `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results. Exit code: 0 all killed, 1 one was not, 2 they could not be run (see below) |
 | `--output` | `console` | Output format (console, json, html, text) |
 | `--fail-on-gate` | `true` | Fail build when quality gate is not met |
 | `--include-generated` | `false` | Include files marked with the standard Go generated-code comment (`// Code generated ... DO NOT EDIT.`) as mutation targets |
@@ -449,6 +452,72 @@ The report covers every file of the run, reused results included. They are marke
 
 `--incremental`, `--base-branch` and `--base-sha` only choose which files are in the run
 (the files changed against the base). They do not decide what is reused.
+
+## Working with a coding agent
+
+gomu never calls an LLM. It prints what an agent (or a person) needs to close a gap in the
+tests, and lets them check the result in seconds. The loop is:
+
+```bash
+gomu run                       # 1. run once; the results are stored in .gomu/results.json
+gomu survivors                 # 2. read the mutants the tests did not catch
+# 3. write a test that fails with the change shown and passes without it
+gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until it is KILLED
+```
+
+`gomu survivors [path]` reads the stored results and runs no tests. It lists the mutants that
+`SURVIVED` and those that are `NOT_COVERED` (no test runs their line), grouped by file and
+ordered by line. `path` limits the list to a directory or file. Each block gives the ID, where
+the change is, the line before (`-`) and after (`+`) the change, the tests that run the line, and
+the command that checks it:
+
+```
+1 mutant survived: the tests still pass when the code is changed as shown.
+Add or extend a test that fails with the change and passes without it.
+Do not change the code under test. Check the mutant with the command shown.
+
+ae99fb6b0022  limit/limit.go:5  Below  conditional
+    4 | func Below(v, max int) bool {
+  - 5 | 	return v < max
+  + 5 | 	return v <= max
+    6 | }
+  Tests that run this line: TestBelow
+  Check: gomu run --only ae99fb6b0022
+```
+
+A mutant whose code has changed since it was recorded is listed as `[stale]`, without a change
+or a check command, instead of being hidden: `gomu run` refreshes it.
+
+`--format json` prints an array of objects with stable fields:
+
+| Field | Meaning |
+|-------|---------|
+| `id` | The ID to pass to `gomu run --only` |
+| `status` | `SURVIVED` or `NOT_COVERED` |
+| `file`, `line`, `column` | Where the change is in the current source (`file` is relative to the module root; for a stale mutant `line` is the recorded one and `column` is 0) |
+| `function` | The enclosing function (`Name` or `Recv.Name`), empty outside any function |
+| `mutator`, `original`, `mutated` | The mutator, and what it changes into what |
+| `before`, `after` | The changed lines of the current source without and with the change, joined by newlines; empty if stale |
+| `coveredBy` | The tests that run the changed code (`[]` if none, or if the run did not record them) |
+| `stale` | `true` if the code of the mutant is no longer in the source |
+| `command` | The command that checks it: `gomu run --only ID`, or `gomu run` if stale |
+
+`gomu run --only ID[,ID...]` (also repeatable: `--only A --only B`) runs just those mutants,
+whatever is stored for them, and updates only their entries in `.gomu/results.json`. The store
+tells which files to analyze. It prints one line each:
+
+```
+a1b2c3d4e5f6 KILLED by TestBelowEqual
+9f8e7d6c5b4a SURVIVED
+```
+
+The exit code says whether all of them were killed, so a script or an agent can loop on it:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | every given mutant was killed |
+| 1 | at least one was `SURVIVED`, `NOT_COVERED`, `TIMED_OUT`, `NOT_VIABLE` or `ERROR` |
+| 2 | they could not be run: an unknown ID, no stored results, or code that changed since the mutant was recorded |
 
 ## Contributing
 
