@@ -238,6 +238,19 @@ func (e *Engine) SetPriorKillers(killers map[string]string) {
 	e.priorKillers = killers
 }
 
+// SetTracked asks for the functions of the packages in dirs, which are the keys,
+// to be recorded when their tests are: each mutant's result then lists the
+// functions its verdict depends on (see mutation.Result.Functions). The value is
+// the test files of the package, which are rewritten to record too. It only has
+// an effect where tests are selected.
+func (e *Engine) SetTracked(dirs map[string][]string) {
+	e.tracked = make(map[string][]string, len(dirs))
+
+	for dir, tests := range dirs {
+		e.tracked[filepath.Clean(dir)] = tests
+	}
+}
+
 // SetNoteWriter sets where the reasons a package's tests are recorded one by
 // one go; the default is to discard them.
 func (e *Engine) SetNoteWriter(w io.Writer) {
@@ -717,7 +730,14 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 			r.e.stats.fallback(r.mutants[i], reasons[k])
 
 			verdict := g.verdicts[k]
-			r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &verdict))
+			res := r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &verdict)
+
+			// Every test of the package judged it, whatever it reaches.
+			if plan != nil && plan.sel != nil {
+				res.Functions = plan.sel.functionsFor(r.mutants[i].Function, nil, true)
+			}
+
+			r.finish(i, res)
 		})
 	}
 
@@ -787,12 +807,18 @@ func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 		return nil, "the package cannot be rewritten: " + err.Error()
 	}
 
+	var opts []schemata.Option
+
+	if tests, tracked := r.e.tracked[g.dir]; tracked && r.selecting {
+		opts = append(opts, schemata.WithFunctions(tests))
+	}
+
 	inputs := make([]schemata.Input, len(viable))
 	for n, k := range viable {
 		inputs[n] = schemata.Input{Index: k, Path: g.paths[k], Mutant: r.mutants[g.members[k]]}
 	}
 
-	rewritten, err := schemata.Build(pkg, inputs)
+	rewritten, err := schemata.Build(pkg, inputs, opts...)
 	if err != nil {
 		return nil, "the package cannot be rewritten: " + strings.TrimPrefix(err.Error(), "schemata: ")
 	}

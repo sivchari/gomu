@@ -19,9 +19,9 @@ import (
 // takes to store their results once the package is done.
 type packageRun struct {
 	dir string
-	// hash is the hash of the package's inputs, or "" when they cannot be
-	// hashed, in which case nothing is reused or stored for it.
-	hash string
+	// inputs are what the verdicts of the package depend on, or nil when they
+	// cannot be hashed, in which case nothing is reused or stored for it.
+	inputs *analysis.PackageInputs
 	// files are the files of the package that have mutants, relative to the
 	// module root.
 	files []string
@@ -40,6 +40,8 @@ type reusePlan struct {
 	results []mutation.Result
 	// toRun are the indexes of the mutants that have to run.
 	toRun []int
+	// kept holds, for each reused mutant, the entry its verdict was taken from.
+	kept map[int]results.Entry
 	// killers maps the ID of a mutant that has to run to the test that killed
 	// it in the last run.
 	killers  map[string]string
@@ -66,9 +68,9 @@ func optionsKey(opts *RunOptions) string {
 }
 
 // planReuse decides for every mutant whether the last run's verdict is taken
-// over. That is so when the store has a verdict for the mutant's ID that was
-// reached with the same package inputs, and the verdict is one that says
-// something (never an ERROR). Every other mutant runs, the one that was killed
+// over. That is so when the store has a verdict for the mutant's ID that is one
+// that says something (never an ERROR) and that was reached from what is still
+// as it was: see reusable. Every other mutant runs, the one that was killed
 // before with a hint at which test to try first.
 //
 // scope is the directory the go command lists packages under and root the
@@ -78,6 +80,7 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		mutants: mutants,
 		results: make([]mutation.Result, len(mutants)),
 		killers: make(map[string]string),
+		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
 	}
 
@@ -112,8 +115,9 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 			entry, found = e.store.Lookup(m.ID)
 		}
 
-		if found && p.hash != "" && entry.InputHash == p.hash && results.Reusable(entry.Status) {
+		if found && p.inputs != nil && reusable(entry, p.inputs) {
 			plan.results[i] = entry.Result(m)
+			plan.kept[i] = entry
 			plan.reused++
 
 			continue
@@ -131,8 +135,92 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 	return plan
 }
 
-// hashPackages computes the input hash of each package. A package whose inputs
-// cannot be hashed keeps an empty hash.
+// reusable reports whether the verdict stored in entry still holds for a
+// package whose inputs are now in.
+//
+// An entry that follows functions holds while the package's global inputs and
+// every function it depends on are as they were. That is every function the
+// tests that judged the mutant entered, and the function that holds it; a
+// verdict that no test failed on, because the mutant survived or no test
+// reached it, also needs the tests unchanged, since one that is added or edited
+// might fail. An entry of the whole package holds while nothing in it changed.
+func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
+	if !results.Reusable(entry.Status) {
+		return false
+	}
+
+	if entry.Scope != results.ScopeFunction {
+		return entry.InputHash == in.Whole
+	}
+
+	if entry.InputHash != in.Global {
+		return false
+	}
+
+	for name, hash := range entry.Functions {
+		if now, ok := in.Funcs[name]; !ok || now != hash {
+			return false
+		}
+	}
+
+	switch entry.Status {
+	case mutation.StatusSurvived, mutation.StatusNotCovered:
+		return entry.Tests == in.Tests
+	case mutation.StatusKilled, mutation.StatusTimedOut, mutation.StatusNotViable, mutation.StatusError:
+	}
+
+	return true
+}
+
+// newEntry returns the entry that stores r, the verdict of a mutant of a package
+// whose inputs are in.
+//
+// A verdict that is known to depend on a set of functions is stored as one that
+// follows them. A mutant that does not compile depends on the function that
+// holds it and on the package's declarations, and on no test.
+func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) results.Entry {
+	entry := results.NewEntry(root, r)
+
+	functions := r.Functions
+	if r.Status == mutation.StatusNotViable {
+		functions = []string{}
+		if _, ok := in.Funcs[r.Mutant.Function]; ok {
+			functions = []string{r.Mutant.Function}
+		}
+	}
+
+	deps := make(map[string]string, len(functions))
+
+	for _, name := range functions {
+		hash, ok := in.Funcs[name]
+		if !ok {
+			functions = nil
+
+			break
+		}
+
+		deps[name] = hash
+	}
+
+	if functions == nil {
+		entry.InputHash = in.Whole
+
+		return entry
+	}
+
+	entry.Scope = results.ScopeFunction
+	entry.InputHash = in.Global
+	entry.Tests = in.Tests
+
+	if len(deps) > 0 {
+		entry.Functions = deps
+	}
+
+	return entry
+}
+
+// hashPackages computes the inputs of each package. A package whose inputs
+// cannot be hashed keeps none.
 func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope string) {
 	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), os.Environ(), optionsKey(opts))
 	if err != nil {
@@ -142,7 +230,7 @@ func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope st
 	}
 
 	for _, p := range packages {
-		hash, err := hasher.PackageHash(p.dir)
+		inputs, err := hasher.Inputs(p.dir)
 		if err != nil {
 			if opts.Verbose {
 				log.Printf("Warning: results of %s are neither reused nor stored: %v", p.dir, err)
@@ -151,30 +239,92 @@ func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope st
 			continue
 		}
 
-		p.hash = hash
+		p.inputs = inputs
 	}
 }
 
-// store records the results of p, whose mutants have all been decided, and
-// writes the store to disk, so that a run interrupted later still keeps them.
-func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbose bool) {
-	if e.store == nil || p.hash == "" {
-		return
-	}
-
+// packageEntries returns the entries that store the verdicts of the mutants of
+// p, which have all been decided. A verdict taken over from the store is kept
+// as it was, with the position of its mutant as it is now.
+func (plan *reusePlan) packageEntries(p *packageRun, root string) []results.Entry {
 	entries := make([]results.Entry, 0, len(p.members))
 
 	for _, i := range p.members {
+		if kept, ok := plan.kept[i]; ok {
+			entries = append(entries, kept.Refreshed(root, plan.mutants[i]))
+
+			continue
+		}
+
 		if r := plan.results[i]; results.Reusable(r.Status) {
-			entries = append(entries, results.NewEntry(root, r, p.hash))
+			entries = append(entries, newEntry(root, r, p.inputs))
 		}
 	}
 
-	e.store.Replace(p.files, entries)
+	return entries
+}
 
+// storePackage records the results of p, whose mutants have all been decided,
+// and writes the store to disk, so that a run interrupted later still keeps
+// them.
+func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbose bool) {
+	if e.store == nil || p.inputs == nil {
+		return
+	}
+
+	e.store.Replace(p.files, plan.packageEntries(p, root))
+
+	e.saveStore(verbose)
+}
+
+// refreshReused records the packages whose mutants were all taken over, which no
+// run will store: their mutants may have moved within their files.
+func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
+	if e.store == nil {
+		return
+	}
+
+	refreshed := false
+
+	for _, p := range plan.packages {
+		if p.pending == 0 && p.inputs != nil {
+			e.store.Replace(p.files, plan.packageEntries(p, root))
+
+			refreshed = true
+		}
+	}
+
+	if refreshed {
+		e.saveStore(verbose)
+	}
+}
+
+// saveStore writes the store to disk.
+func (e *Engine) saveStore(verbose bool) {
 	if err := e.store.Save(); err != nil && verbose {
 		log.Printf("Warning: failed to save the results: %v", err)
 	}
+}
+
+// tracked returns the directories of the packages whose functions are recorded
+// when their tests are, with their test files.
+func (plan *reusePlan) tracked() map[string][]string {
+	out := make(map[string][]string)
+
+	for _, p := range plan.packages {
+		if p.inputs == nil {
+			continue
+		}
+
+		dir, err := filepath.Abs(p.dir)
+		if err != nil {
+			dir = p.dir
+		}
+
+		out[dir] = p.inputs.TestFiles
+	}
+
+	return out
 }
 
 // groupDigits writes n with a comma between thousands.

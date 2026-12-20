@@ -565,6 +565,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	plan := e.planReuse(mutants, opts, scope, root)
 
+	e.refreshReused(plan, root, opts.Verbose)
+
 	for i, r := range plan.results {
 		owner[i].pending.Add(1)
 
@@ -609,6 +611,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 	}
 
 	e.executor.SetPriorKillers(plan.killers)
+	e.executor.SetTracked(plan.tracked())
 
 	onResult := func(j int, r mutation.Result) {
 		i := plan.toRun[j]

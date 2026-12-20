@@ -2,6 +2,7 @@ package execution
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,6 +79,9 @@ type selection struct {
 	// recordedTogether is set when the units ran in one process, so that it is
 	// not known that each of them passes alone.
 	recordedTogether bool
+	// funcs says which functions of the package each unit entered, when the
+	// package was rewritten to record that.
+	funcs *unitFuncs
 
 	mu    sync.Mutex
 	alone map[string]*aloneCheck
@@ -177,7 +181,12 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 		recordedTogether: true, alone: make(map[string]*aloneCheck),
 	}
 
-	everyone := func(key int) bool { return rec.Global[key] || rec.Hot[key] || rec.Descendant[key] }
+	// An entry into a function that is passed from a subtest no one names is
+	// every unit's too; it does not stop the units from being told apart, as a
+	// site does.
+	everyone := func(key int) bool {
+		return rec.Global[key] || rec.Hot[key] || rec.Descendant[key] || rec.Ambiguous[key]
+	}
 
 	for key := range rec.Count {
 		if everyone(key) {
@@ -204,6 +213,92 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 	}
 
 	return sel
+}
+
+// unitFuncs is which functions of a package each of its units entered.
+type unitFuncs struct {
+	// byUnit[n] are the names of the functions unit n entered, sorted.
+	byUnit [][]string
+	// all are the functions any unit entered, sorted.
+	all []string
+	// known are the functions the package was rewritten to record.
+	known map[string]bool
+}
+
+// trackFunctions works out from the passes which functions each unit enters.
+// The function names[i] is entered when key first+i is passed.
+func (s *selection) trackFunctions(first int, names []string) {
+	if len(names) == 0 {
+		return
+	}
+
+	f := &unitFuncs{byUnit: make([][]string, len(s.units)), known: make(map[string]bool, len(names))}
+
+	for key, ps := range s.passes {
+		if key < first || key-first >= len(names) {
+			continue
+		}
+
+		name := names[key-first]
+
+		for _, p := range ps {
+			f.byUnit[p.unit] = append(f.byUnit[p.unit], name)
+		}
+	}
+
+	for _, name := range names {
+		f.known[name] = true
+	}
+
+	entered := make(map[string]bool)
+
+	for _, fns := range f.byUnit {
+		slices.Sort(fns)
+
+		for _, name := range fns {
+			entered[name] = true
+		}
+	}
+
+	f.all = slices.Sorted(maps.Keys(entered))
+	s.funcs = f
+}
+
+// functionsFor returns the keys of the functions the verdict of a mutant in the
+// function own depends on: own itself when it has a key, and every function
+// entered by the units in passes. With no unit the mutant is not run by any,
+// and with everyone it is run by all: both depend on everything any unit
+// enters, since what no test enters now another test might. It returns nil when
+// the functions were not recorded.
+func (s *selection) functionsFor(own string, passes []pass, everyone bool) []string {
+	if s.funcs == nil {
+		return nil
+	}
+
+	set := make(map[string]bool)
+
+	if s.funcs.known[own] {
+		set[own] = true
+	}
+
+	if everyone || len(passes) == 0 {
+		for _, name := range s.funcs.all {
+			set[name] = true
+		}
+	} else {
+		for _, p := range passes {
+			for _, name := range s.funcs.byUnit[p.unit] {
+				set[name] = true
+			}
+		}
+	}
+
+	out := slices.Sorted(maps.Keys(set))
+	if out == nil {
+		out = []string{}
+	}
+
+	return out
 }
 
 // names returns the names of the units in ps.
@@ -346,8 +441,10 @@ func (rc *recorder) together(names []string) (*selection, string) {
 		return nil, err.Error()
 	}
 
-	if len(rec.Ambiguous) > 0 {
-		return nil, "a test of the package runs code from a subtest that is not written in the test itself"
+	for key := range rec.Ambiguous {
+		if first := rc.plan.rewritten.FuncFirst; first == 0 || key < first {
+			return nil, "a test of the package runs code from a subtest that is not written in the test itself"
+		}
 	}
 
 	known := make(map[string]bool, len(names))
@@ -372,7 +469,10 @@ func (rc *recorder) together(names []string) (*selection, string) {
 
 	_ = os.Remove(file)
 
-	return newSingleSelection(units, rec), ""
+	sel := newSingleSelection(units, rec)
+	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
+
+	return sel, ""
 }
 
 // testTime matches the line of a test that ran, with how long it took.
@@ -496,7 +596,11 @@ func (rc *recorder) finish() {
 	}
 
 	rc.r.e.stats.selected.Add(1)
-	rc.done(newSelection(rc.units, rc.records))
+
+	sel := newSelection(rc.units, rc.records)
+	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
+
+	rc.done(sel)
 }
 
 // giveUp says why every test of the package runs for every mutant.
@@ -523,6 +627,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		Mutant:    m,
 		Engine:    string(ModeSchemata),
 		CoveredBy: sel.names(passes),
+		Functions: sel.functionsFor(m.Function, passes, false),
 	}
 
 	if len(passes) == 0 {
@@ -565,6 +670,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	run.Mutant = m
 	run.Engine = result.Engine
 	run.CoveredBy = result.CoveredBy
+	run.Functions = result.Functions
 
 	if run.Status == mutation.StatusKilled {
 		run.KilledBy = killer(names, run.Output)
@@ -611,6 +717,7 @@ func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutati
 	run.Mutant = result.Mutant
 	run.Engine = result.Engine
 	run.CoveredBy = result.CoveredBy
+	run.Functions = result.Functions
 	run.KilledBy = prior
 
 	if sel.recordedTogether && !r.passAlone(g, plan, prior, names) {
@@ -685,6 +792,7 @@ func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, i
 	run.Engine = first.Engine
 	run.CoveredBy = first.CoveredBy
 	run.ExecutionTime += first.ExecutionTime
+	run.Functions = plan.sel.functionsFor(first.Mutant.Function, nil, true)
 
 	if run.Status == mutation.StatusKilled {
 		run.KilledBy = killer(allNames(plan.sel), run.Output)

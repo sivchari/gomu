@@ -42,6 +42,9 @@ type Engine struct {
 	// priorKillers maps the ID of a mutant to the test that killed it in an
 	// earlier run, which is run first.
 	priorKillers map[string]string
+	// tracked maps a package directory to its test files; the functions of
+	// these packages are recorded.
+	tracked map[string][]string
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
