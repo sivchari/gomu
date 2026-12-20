@@ -469,7 +469,11 @@ gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until
 `SURVIVED` and those that are `NOT_COVERED` (no test runs their line), grouped by file and
 ordered by line. `path` limits the list to a directory or file. Each block gives the ID, where
 the change is, the line before (`-`) and after (`+`) the change, the tests that run the line, and
-the command that checks it. The header counts the mutants that survived and those in code no
+the command that checks it. `Change:` says in words what the mutant does and `Missing:` which
+test case would catch it. For comparisons and `&&` / `||` the case is derived exactly, by
+comparing the original and the mutant over every case (operands less, equal or greater; or
+every truth value of the operands). For other kinds `Missing:` states what no test checks. A
+mutant in code no test runs has no `Missing:` line. The header counts the mutants that survived and those in code no
 test runs separately:
 
 ```
@@ -482,6 +486,8 @@ ae99fb6b0022  limit/limit.go:5  Below  conditional
   - 5 | 	return v < max
   + 5 | 	return v <= max
     6 | }
+  Change: `v < max` became `v <= max`.
+  Missing: a test where v == max (expects false).
   Tests that run this line: TestBelow
   Check: gomu run --only ae99fb6b0022
 ```
@@ -499,6 +505,8 @@ or a check command, instead of being hidden: `gomu run` refreshes it.
 | `function` | The enclosing function (`Name` or `Recv.Name`), empty outside any function |
 | `mutator`, `original`, `mutated` | The mutator, and what it changes into what |
 | `before`, `after` | The changed lines of the current source without and with the change, joined by newlines; empty if stale. `after` is also empty when the change deletes the line |
+| `change` | What the mutant does, in words; empty if stale |
+| `missing` | The test case that would catch the mutant, or what no test checks; empty if stale or if no test runs the code |
 | `removed` | `true` if the change deletes the line (the text format shows `(line removed)` after the `+`) |
 | `coveredBy` | The tests that run the changed code (`[]` if none, or if the run did not record them) |
 | `stale` | `true` if the code of the mutant is no longer in the source |
