@@ -77,6 +77,14 @@ func Op(lo, hi, orig int) int {
 	return orig
 }
 
+// Fn marks entering the function with the key, which is a key of the functions
+// the plan lists. It does nothing unless the run records.
+func Fn(key int) {
+	if Active < 0 {
+		pass(key)
+	}
+}
+
 //go:noinline
 func op(lo, orig int) int {
 	pass(lo)
@@ -274,6 +282,9 @@ func fail(id int, err error) error {
 //	                         its unit, such as a subtest written in a helper
 //	<pid> H <key>            key was passed so often that nobody looks at who
 //	                         passes it any more
+//
+// A key is a site of a mutant, or, above the keys of the mutants (see
+// Plan.Funcs), the entry into a function of the package.
 //
 // The unit is read from the stack: the outermost function of the module that
 // the testing package calls. The first line is the process the run started,
@@ -473,12 +484,13 @@ func pass(key int) {}
 `
 
 // runtimeSource returns the source of the runtime package. opTable maps a
-// mutant ID to the operator it selects, and ids is the number of IDs. nonce
+// mutant ID to the operator it selects, and numKeys is the number of keys a
+// recording run writes down: the mutant IDs and the functions. nonce
 // ties a build to the runs meant for it: GOMU_ACTIVE and GOMU_RECORD carry it,
 // and a value with another nonce, such as one inherited from an outer gomu
 // run, selects nothing. With forCheck the part that reads the environment, and
 // so imports packages, is left out: go/types only needs the declarations.
-func runtimeSource(opTable map[int]token.Token, nonce string, ids int, forCheck bool) []byte {
+func runtimeSource(opTable map[int]token.Token, nonce string, numKeys int, forCheck bool) []byte {
 	var b bytes.Buffer
 
 	// The helpers are generic; the constraint lifts the language version of
@@ -490,7 +502,7 @@ func runtimeSource(opTable map[int]token.Token, nonce string, ids int, forCheck 
 	if forCheck {
 		b.WriteString(stub)
 	} else {
-		fmt.Fprintf(&b, backend, nonce, ids+1, LoopMessage, LoopExitCode)
+		fmt.Fprintf(&b, backend, nonce, numKeys+1, LoopMessage, LoopExitCode)
 	}
 
 	b.WriteString("const (\n")

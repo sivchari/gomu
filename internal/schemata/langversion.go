@@ -72,7 +72,7 @@ func (r *renderer) header(end int) {
 	fi := r.fi
 
 	switch {
-	case !r.b.upgrade:
+	case !r.b.upgrade || r.plain:
 		r.buf.Write(fi.src[:end])
 	case fi.constraint != (span{}):
 		r.buf.Write(fi.src[:fi.constraint.start])
