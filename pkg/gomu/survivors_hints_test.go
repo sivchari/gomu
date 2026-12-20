@@ -215,3 +215,47 @@ func TestSurvivors_RemovedCaseBodyIsMarked(t *testing.T) {
 		t.Errorf("the generic marker is used for a case body:\n%s", got)
 	}
 }
+
+const ifBlockSource = `package ifblock
+
+func Describe(n int) string {
+	if n == 0 {
+		return "none"
+	}
+
+	return ""
+}
+`
+
+func TestSurvivors_EmptiedNestedBlockIsShownAsARemovedLine(t *testing.T) {
+	root := agentProject(t)
+	writeProjectFile(t, root, "ifblock/ifblock.go", ifBlockSource)
+
+	var entry results.Entry
+
+	for _, m := range generateFixtureMutants(t, root, "ifblock/ifblock.go") {
+		if m.Type == "empty_block" && m.Line == 4 {
+			entry = results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
+		}
+	}
+
+	if entry.ID == "" {
+		t.Fatal("no empty_block mutant of the if block")
+	}
+
+	saveEntries(t, root, []results.Entry{entry})
+
+	got, err := survivorsOf(t, root, "ifblock", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `    4 | 	if n == 0 {
+  - 5 | 		return "none"
+  + 5 | 		(line removed)
+    6 | 	}
+`
+	if !strings.Contains(got, want) {
+		t.Errorf("output lacks:\n%s\ngot:\n%s", want, got)
+	}
+}

@@ -360,13 +360,17 @@ func changedLines(original, mutated []byte) (first int, before, after []string) 
 
 	o, m := strings.Split(string(original), "\n"), strings.Split(string(mutated), "\n")
 
+	// Lines are compared without their indentation: the printer that writes a
+	// changed block does not indent the line that closes it.
+	same := func(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }
+
 	prefix := 0
-	for prefix < len(o) && prefix < len(m) && o[prefix] == m[prefix] {
+	for prefix < len(o) && prefix < len(m) && same(o[prefix], m[prefix]) {
 		prefix++
 	}
 
 	suffix := 0
-	for suffix < len(o)-prefix && suffix < len(m)-prefix && o[len(o)-1-suffix] == m[len(m)-1-suffix] {
+	for suffix < len(o)-prefix && suffix < len(m)-prefix && same(o[len(o)-1-suffix], m[len(m)-1-suffix]) {
 		suffix++
 	}
 
