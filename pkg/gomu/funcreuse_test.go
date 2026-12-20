@@ -546,7 +546,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 			editFile(t, project, "point.go", "var limit = 10", "func (p Point) Neg() Point {\n\treturn Point{-p.X, -p.Y}\n}\n\nvar limit = 10")
 		},
 		"a package variable changed": func(t *testing.T, project string) {
-			editFile(t, project, "point.go", "var limit = 10", "var limit = 11")
+			editFile(t, project, "point.go", "var limit = 10", "var limit = 5 + 5")
 		},
 		"an init function changed": func(t *testing.T, project string) {
 			editFile(t, project, "point.go", "registry[\"a\"] = 1", "registry[\"a\"] = 1\n\tregistry[\"b\"] = 2")
