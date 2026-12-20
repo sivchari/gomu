@@ -469,7 +469,8 @@ gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until
 `SURVIVED` and those that are `NOT_COVERED` (no test runs their line), grouped by file and
 ordered by line. `path` limits the list to a directory or file. Each block gives the ID, where
 the change is, the line before (`-`) and after (`+`) the change, the tests that run the line, and
-the command that checks it:
+the command that checks it. The header counts the mutants that survived and those in code no
+test runs separately:
 
 ```
 1 mutant survived: the tests still pass when the code is changed as shown.
@@ -497,7 +498,8 @@ or a check command, instead of being hidden: `gomu run` refreshes it.
 | `file`, `line`, `column` | Where the change is in the current source (`file` is relative to the module root; for a stale mutant `line` is the recorded one and `column` is 0) |
 | `function` | The enclosing function (`Name` or `Recv.Name`), empty outside any function |
 | `mutator`, `original`, `mutated` | The mutator, and what it changes into what |
-| `before`, `after` | The changed lines of the current source without and with the change, joined by newlines; empty if stale |
+| `before`, `after` | The changed lines of the current source without and with the change, joined by newlines; empty if stale. `after` is also empty when the change deletes the line |
+| `removed` | `true` if the change deletes the line (the text format shows `(line removed)` after the `+`) |
 | `coveredBy` | The tests that run the changed code (`[]` if none, or if the run did not record them) |
 | `stale` | `true` if the code of the mutant is no longer in the source |
 | `command` | The command that checks it: `gomu run --only ID`, or `gomu run` if stale |

@@ -59,6 +59,8 @@ type Survivor struct {
 	// the mutant is stale.
 	Before string `json:"before"`
 	After  string `json:"after"`
+	// Removed is set when the change deletes the line: After is then empty.
+	Removed bool `json:"removed"`
 	// CoveredBy lists the tests that run the changed code; empty if none, or
 	// if the run did not record them.
 	CoveredBy []string `json:"coveredBy"`
@@ -76,6 +78,7 @@ type Survivor struct {
 type snippet struct {
 	first         int // line number of the first changed line
 	before, after []string
+	removed       bool
 	contextBefore *numberedLine
 	contextAfter  *numberedLine
 }
@@ -304,10 +307,15 @@ func (s *Survivor) fillChange(src []byte, abs string, m mutation.Mutant) {
 		return
 	}
 
-	s.Before, s.After = strings.Join(before, "\n"), strings.Join(after, "\n")
+	removed := isRemoval(before, after)
+
+	s.Before, s.After, s.Removed = strings.Join(before, "\n"), strings.Join(after, "\n"), removed
+	if removed {
+		s.After = ""
+	}
 
 	lines := strings.Split(string(src), "\n")
-	sn := &snippet{first: first, before: before, after: after}
+	sn := &snippet{first: first, before: before, after: after, removed: removed}
 
 	if first > 1 {
 		sn.contextBefore = &numberedLine{first - 1, lines[first-2]}
@@ -351,6 +359,16 @@ func changedLines(original, mutated []byte) (first int, before, after []string) 
 	return prefix + 1, o[prefix : len(o)-suffix], m[prefix : len(m)-suffix]
 }
 
+// isRemoval reports whether a change leaves nothing but blank lines where
+// there was code: the mutant deletes the line.
+func isRemoval(before, after []string) bool {
+	blank := func(lines []string) bool {
+		return !slices.ContainsFunc(lines, func(l string) bool { return strings.TrimSpace(l) != "" })
+	}
+
+	return !blank(before) && blank(after)
+}
+
 func writeSurvivorsJSON(w io.Writer, survivors []Survivor) error {
 	if survivors == nil {
 		survivors = []Survivor{}
@@ -390,20 +408,41 @@ func writeSurvivorsText(w io.Writer, survivors []Survivor) error {
 
 // writeHeader writes the instructions that open the text format.
 func writeHeader(b *strings.Builder, survivors []Survivor) {
-	stale := 0
+	var survived, notCovered, stale int
 
 	for _, s := range survivors {
+		if s.Status == string(mutation.StatusNotCovered) {
+			notCovered++
+		} else {
+			survived++
+		}
+
 		if s.Stale {
 			stale++
 		}
 	}
 
+	var counts []string
+
+	if survived > 0 {
+		counts = append(counts, fmt.Sprintf("%s survived: the tests still pass when the code is changed as shown.", mutants(survived)))
+	}
+
+	if notCovered > 0 {
+		verb := "are"
+		if notCovered == 1 {
+			verb = "is"
+		}
+
+		counts = append(counts, fmt.Sprintf("%s %s in code no test runs.", mutants(notCovered), verb))
+	}
+
+	b.WriteString(strings.Join(counts, " ") + "\n")
+
 	if len(survivors) == 1 {
-		b.WriteString("1 mutant survived: the tests still pass when the code is changed as shown.\n")
 		b.WriteString("Add or extend a test that fails with the change and passes without it.\n")
 		b.WriteString("Do not change the code under test. Check the mutant with the command shown.\n")
 	} else {
-		fmt.Fprintf(b, "%d mutants survived: the tests still pass when the code is changed as shown.\n", len(survivors))
 		b.WriteString("For each one, add or extend a test that fails with the change and passes without it.\n")
 		b.WriteString("Do not change the code under test. Check a mutant with the command shown.\n")
 	}
@@ -415,6 +454,15 @@ func writeHeader(b *strings.Builder, survivors []Survivor) {
 	default:
 		fmt.Fprintf(b, "%d of them are stale: the code changed after gomu recorded them; `gomu run` refreshes them.\n", stale)
 	}
+}
+
+// mutants returns "1 mutant" or "N mutants".
+func mutants(n int) string {
+	if n == 1 {
+		return "1 mutant"
+	}
+
+	return fmt.Sprintf("%d mutants", n)
 }
 
 // writeBlock writes the block of one mutant.
@@ -485,8 +533,21 @@ func writeSnippet(b *strings.Builder, sn *snippet) {
 		line("-", sn.first+i, text)
 	}
 
-	for i, text := range sn.after {
-		line("+", sn.first+i, text)
+	if sn.removed {
+		marker := "(line removed)"
+		if len(sn.before) > 1 {
+			marker = "(lines removed)"
+		}
+
+		// The marker takes the indentation of the line it stands for.
+		first := sn.before[0]
+		indent := first[:len(first)-len(strings.TrimLeft(first, " \t"))]
+
+		line("+", sn.first, indent+marker)
+	} else {
+		for i, text := range sn.after {
+			line("+", sn.first+i, text)
+		}
 	}
 
 	if c := sn.contextAfter; c != nil {
