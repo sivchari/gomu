@@ -77,6 +77,7 @@ func TestStore_ReplaceDropsTheEntriesOfTheFilesItCovers(t *testing.T) {
 func TestStore_IgnoresAnUnknownVersionAndOverwritesIt(t *testing.T) {
 	for name, content := range map[string]string{
 		"old version":     `{"version": 0, "entries": [{"id": "aaaaaaaaaaaa", "status": "KILLED"}]}`,
+		"version 1":       `{"version": 1, "entries": [{"id": "aaaaaaaaaaaa", "status": "KILLED", "inputHash": "h"}]}`,
 		"future version":  `{"version": 99, "entries": [{"id": "aaaaaaaaaaaa", "status": "KILLED"}]}`,
 		"not json":        `<<<`,
 		"history of gomu": `{"entries": {"a.go": {}}, "version": "v0.0.0"}`,
@@ -154,5 +155,65 @@ func TestReusable(t *testing.T) {
 		if got := Reusable(status); got != want {
 			t.Errorf("Reusable(%q) = %v, want %v", status, got, want)
 		}
+	}
+}
+
+func TestStore_KeepsWhatAVerdictDependsOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results.json")
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := entry("aaaaaaaaaaaa", "a.go", mutation.StatusSurvived)
+	e.Function = "T.Add"
+	e.Scope = ScopeFunction
+	e.Functions = map[string]string{"T.Add": "h1", "Abs": "h2"}
+	e.Tests = "t1"
+
+	s.Replace([]string{"a.go"}, []Entry{e, entry("bbbbbbbbbbbb", "a.go", mutation.StatusKilled)})
+
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ := again.Lookup("aaaaaaaaaaaa")
+	if got.Scope != ScopeFunction || got.Function != "T.Add" || got.Tests != "t1" || len(got.Functions) != 2 || got.Functions["Abs"] != "h2" {
+		t.Errorf("entry did not survive the round trip: %+v", got)
+	}
+
+	other, _ := again.Lookup("bbbbbbbbbbbb")
+	if other.Scope != ScopePackage || other.Functions != nil {
+		t.Errorf("an entry of the whole package gained a scope: %+v", other)
+	}
+}
+
+func TestEntry_RefreshedFollowsTheMutantAndKeepsTheDependencies(t *testing.T) {
+	e := entry("aaaaaaaaaaaa", "pkg/a.go", mutation.StatusKilled)
+	e.Scope = ScopeFunction
+	e.InputHash = "global"
+	e.Functions = map[string]string{"F": "h"}
+	e.Tests = "t"
+
+	m := mutation.Mutant{ID: "aaaaaaaaaaaa", FilePath: filepath.Join("/mod", "pkg", "a.go"), Line: 40, Function: "F", Type: "arithmetic", Original: "+", Mutated: "-"}
+
+	got := e.Refreshed("/mod", m)
+
+	if got.Line != 40 || got.Function != "F" || got.File != "pkg/a.go" {
+		t.Errorf("Refreshed did not follow the mutant: %+v", got)
+	}
+
+	if got.Scope != ScopeFunction || got.InputHash != "global" || got.Functions["F"] != "h" || got.Tests != "t" || got.Status != mutation.StatusKilled {
+		t.Errorf("Refreshed lost what the verdict depends on: %+v", got)
+	}
+
+	if e.Line != 3 {
+		t.Error("Refreshed changed the entry it was called on")
 	}
 }

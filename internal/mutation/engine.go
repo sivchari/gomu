@@ -117,6 +117,13 @@ type Result struct {
 	// all tests whatever they cover, and, with StatusNotCovered, when no test
 	// reaches the code.
 	CoveredBy []string `json:"coveredBy,omitempty"`
+	// Functions are the keys (see analysis.FuncKey) of the functions of the
+	// package that the verdict depends on: the one that holds the mutant, and
+	// every function the tests that judged it entered. It is nil when that is
+	// not known, in which case the verdict depends on the whole package, and
+	// empty when it depends on no function but the one that holds the mutant,
+	// which has no key. It is not part of a report.
+	Functions []string `json:"-"`
 	// Reused is set when the verdict was taken over from an earlier run whose
 	// package inputs were the same, instead of being decided by this run.
 	Reused bool `json:"reused,omitempty"`

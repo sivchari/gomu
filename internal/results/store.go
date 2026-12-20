@@ -15,10 +15,26 @@ import (
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
+// Scopes say what an entry's InputHash covers.
+const (
+	// ScopePackage is the scope of an entry whose verdict is kept only while
+	// nothing in the package and what it is built with has changed: its
+	// InputHash is the hash of all of that.
+	ScopePackage = ""
+	// ScopeFunction is the scope of an entry whose verdict is kept while the
+	// package's global inputs are as they were and so are the functions listed
+	// in Functions.
+	ScopeFunction = "function"
+)
+
 const (
 	// Version is the version of the file format. A file of another version is
 	// ignored and overwritten.
-	Version = 1
+	//
+	// Version 2 added the function an entry belongs to and, for an entry that
+	// follows functions rather than the whole package, the functions it
+	// depends on.
+	Version = 2
 	// Dir is the directory of a module that holds the results.
 	Dir = ".gomu"
 	// FileName is the name of the results file inside Dir.
@@ -27,9 +43,12 @@ const (
 
 // Entry is what is known about one mutant from the run that decided it.
 type Entry struct {
-	ID       string          `json:"id"`
-	File     string          `json:"file"` // relative to the module root, with slashes
-	Line     int             `json:"line"`
+	ID   string `json:"id"`
+	File string `json:"file"` // relative to the module root, with slashes
+	Line int    `json:"line"`
+	// Function is the function that holds the mutant, "Name" or "Recv.Name";
+	// it is empty outside any function.
+	Function string          `json:"function,omitempty"`
 	Mutator  string          `json:"mutator"`
 	Original string          `json:"original"`
 	Mutated  string          `json:"mutated"`
@@ -38,9 +57,21 @@ type Entry struct {
 	// the mutant again runs this test first.
 	KilledBy  string   `json:"killedBy,omitempty"`
 	CoveredBy []string `json:"coveredBy,omitempty"`
-	// InputHash is the hash of everything that decided the verdict (see
-	// analysis.InputHasher) when it was decided.
-	InputHash  string `json:"inputHash"`
+	// Scope is ScopePackage or ScopeFunction.
+	Scope string `json:"scope,omitempty"`
+	// InputHash is the hash of what decided the verdict when it was decided
+	// (see analysis.PackageInputs): all of the package's inputs for
+	// ScopePackage, its global inputs for ScopeFunction.
+	InputHash string `json:"inputHash"`
+	// Functions maps each function the verdict depends on to its hash then:
+	// every function the tests that run the mutant entered, and the function
+	// that holds it. Only a ScopeFunction entry has any.
+	Functions map[string]string `json:"functions,omitempty"`
+	// Tests is the hash of the package's test functions then. A mutant that
+	// survived or was not covered stays so only while it is unchanged, since a
+	// test that is added or edited might kill it. Only a ScopeFunction entry has
+	// it.
+	Tests      string `json:"tests,omitempty"`
 	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
@@ -69,24 +100,39 @@ func Relative(root, path string) string {
 	return filepath.ToSlash(rel)
 }
 
-// NewEntry returns the entry of result, the verdict of a mutant whose package
-// had the input hash inputHash. root is the module root.
-func NewEntry(root string, result mutation.Result, inputHash string) Entry {
+// NewEntry returns the entry of result, the verdict of a mutant. root is the
+// module root. The caller sets what the verdict depends on: Scope, InputHash,
+// Functions and Tests.
+func NewEntry(root string, result mutation.Result) Entry {
 	m := result.Mutant
 
 	return Entry{
 		ID:         m.ID,
 		File:       Relative(root, m.FilePath),
 		Line:       m.Line,
+		Function:   m.Function,
 		Mutator:    m.MutatorLabel(),
 		Original:   m.Original,
 		Mutated:    m.Mutated,
 		Status:     result.Status,
 		KilledBy:   result.KilledBy,
 		CoveredBy:  result.CoveredBy,
-		InputHash:  inputHash,
 		DurationMs: result.ExecutionTime,
 	}
+}
+
+// Refreshed returns e as it is for the mutant m, which is the mutant e was
+// stored for as it is now: it may have moved within its file. What the verdict
+// depends on is kept.
+func (e Entry) Refreshed(root string, m mutation.Mutant) Entry {
+	e.File = Relative(root, m.FilePath)
+	e.Line = m.Line
+	e.Function = m.Function
+	e.Mutator = m.MutatorLabel()
+	e.Original = m.Original
+	e.Mutated = m.Mutated
+
+	return e
 }
 
 // Result returns the result of mutant m as the entry stored it, marked as
