@@ -70,6 +70,10 @@ func TestSubtests(t *testing.T) {
 
 func TestBig(t *testing.T) { _ = Loop(10000) }
 
+// runCase must stay out of line: once inlined into TestHelper, the subtest
+// closure is named after TestHelper and the stack would say which test ran.
+//
+//go:noinline
 func runCase(t *testing.T, f func()) {
 	t.Run("case", func(t *testing.T) { f() })
 }
