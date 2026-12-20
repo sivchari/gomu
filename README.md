@@ -34,7 +34,7 @@ Mutation testing evaluates the quality of your test suite by introducing control
 - **.gomuignore Support**: Exclude files and directories from mutation testing
 
 ### Advanced Analysis
-- **Result Reuse**: verdicts of unchanged packages are kept in `.gomu/results.json` and reused
+- **Result Reuse**: verdicts are kept in `.gomu/results.json` and reused while the functions the tests ran for them are unchanged
 - **Git Integration**: Automatic detection of changed files
 - **Mutation Score**: Comprehensive quality metrics
 - **Detailed Reports**: Line-by-line mutation analysis
@@ -398,24 +398,45 @@ or cache it in CI (the GitHub Action does).
 
 A mutant is identified by its file, its function, what is changed into what, and how many
 identical changes precede it in that function: not by its line, so code added elsewhere
-does not renumber it. Its stored verdict is reused when the **inputs of its package** are
-unchanged. These are hashed together:
+does not renumber it.
 
-- the contents of every file compiled into the package's test binary that belongs to the
-  module (or to a `replace`d local directory): Go, cgo and embedded files, the package's
-  test files and those of its dependencies in the module
-- the version of every other dependency, and `go.mod`, `go.sum` and `go.work`
-- the package's `testdata` directory
-- the Go version, `GOOS`, `GOARCH`, `CGO_ENABLED`, `GOFLAGS`, the flags after `--`, and the
-  gomu version and options that change a verdict (`--timeout`, `--engine`, `--select-tests`)
+Its stored verdict is reused when what the verdict depends on is unchanged. That is
+followed function by function. While the tests of a package run, gomu records which
+functions of the package (test files included) each test enters, and stores with a verdict
+the hash of every function the tests that judged the mutant entered, and of the function
+that holds it. A later run takes the verdict over when
 
-Any change to one of these, a comment included, reruns the mutants of the package. So a
-change to a package reruns the packages that import it, and a change to an unrelated package
-reruns nothing else. `KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are
-reused; `ERROR` never is.
+- the **global inputs** of the package are unchanged, and
+- every one of those functions is unchanged, and
+- for `SURVIVED` and `NOT_COVERED`, the package's test functions are unchanged too, since a
+  test that is added or edited might kill the mutant. A `KILLED` verdict stays while its
+  killer and everything it runs are as they were.
 
-What cannot be seen is not part of the hash: environment variables a test reads, and files
-it reads from outside the module or the package's `testdata`. Run with `--fresh` after
+So adding a function no test runs, editing a comment, or reformatting reruns nothing, and
+editing one function reruns the mutants whose tests enter it. Functions are hashed from
+their syntax, so comments and layout do not count. The hash of a function also covers the
+imports of its file.
+
+The global inputs are everything that is not one function's: the package's type, constant
+and variable declarations (struct tags included), its `init` functions, the set of methods
+of each type, blank imports and compiler directives such as `//go:embed`, and its other
+files (assembly, cgo, embedded files); the contents of every file the package is built
+with that belongs to the module (or to a `replace`d local directory), and the version of
+every other dependency; `go.mod`, `go.sum` and `go.work`; the package's `testdata`
+directory; the Go version, `GOOS`, `GOARCH`, `CGO_ENABLED`, `GOFLAGS`, the flags after
+`--`, and the gomu version and options that change a verdict (`--timeout`, `--engine`,
+`--select-tests`). A change to any of these reruns the package, and a change to a package
+reruns the packages that import it.
+
+A mutant that every test runs (code that runs while the package is set up, or in a
+goroutine, or very often) and a mutant that is built on its own depend on every function any
+test enters. When the functions cannot be recorded (`--engine overlay`,
+`--select-tests=false`, a test flag that selects tests), the verdicts depend on the whole
+package, and any change to it reruns them.
+
+`KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are reused; `ERROR` never
+is. What cannot be seen is not part of the hashes: environment variables a test reads, and
+files it reads from outside the module or the package's `testdata`. Run with `--fresh` after
 changing those.
 
 When a mutant has to run again, the test that killed it last time runs first, alone; if it
