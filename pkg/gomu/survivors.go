@@ -61,6 +61,12 @@ type Survivor struct {
 	After  string `json:"after"`
 	// Removed is set when the change deletes the line: After is then empty.
 	Removed bool `json:"removed"`
+	// Change says in words what the mutant does.
+	Change string `json:"change"`
+	// Missing is the test case that would catch the mutant, derived exactly
+	// for comparisons and && and ||, and otherwise what no test checks. It is
+	// empty where no test runs the code, and where the mutant is stale.
+	Missing string `json:"missing"`
 	// CoveredBy lists the tests that run the changed code; empty if none, or
 	// if the run did not record them.
 	CoveredBy []string `json:"coveredBy"`
@@ -79,6 +85,7 @@ type snippet struct {
 	first         int // line number of the first changed line
 	before, after []string
 	removed       bool
+	caseBody      bool // the removed lines are the body of a case
 	contextBefore *numberedLine
 	contextAfter  *numberedLine
 }
@@ -297,6 +304,13 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 // applied keeps no lines, and the text format falls back to Original and
 // Mutated.
 func (s *Survivor) fillChange(src []byte, abs string, m mutation.Mutant) {
+	h := hintFor(src, m, m.Function)
+	s.Change = h.change
+
+	if s.Status != string(mutation.StatusNotCovered) {
+		s.Missing = h.missing
+	}
+
 	mutated, err := mutation.ApplyMutantToSourceKeepingLines(src, abs, m)
 	if err != nil {
 		return
@@ -315,7 +329,7 @@ func (s *Survivor) fillChange(src []byte, abs string, m mutation.Mutant) {
 	}
 
 	lines := strings.Split(string(src), "\n")
-	sn := &snippet{first: first, before: before, after: after, removed: removed}
+	sn := &snippet{first: first, before: before, after: after, removed: removed, caseBody: m.Type == "switch_case_body_removal"}
 
 	if first > 1 {
 		sn.contextBefore = &numberedLine{first - 1, lines[first-2]}
@@ -486,8 +500,12 @@ func writeBlock(b *strings.Builder, s Survivor) {
 
 	if s.snippet != nil {
 		writeSnippet(b, s.snippet)
-	} else {
-		fmt.Fprintf(b, "  Change: %s -> %s\n", s.Original, s.Mutated)
+	}
+
+	fmt.Fprintf(b, "  Change: %s\n", s.Change)
+
+	if s.Missing != "" {
+		fmt.Fprintf(b, "  Missing: %s\n", s.Missing)
 	}
 
 	switch {
@@ -501,6 +519,9 @@ func writeBlock(b *strings.Builder, s Survivor) {
 
 	fmt.Fprintf(b, "  Check: %s\n", s.Command)
 }
+
+// maxSnippetLines is how many removed lines the text format shows.
+const maxSnippetLines = 8
 
 // writeSnippet writes the lines around a change, the original ones marked "-"
 // and the changed ones "+".
@@ -530,12 +551,23 @@ func writeSnippet(b *strings.Builder, sn *snippet) {
 	}
 
 	for i, text := range sn.before {
+		if i == maxSnippetLines {
+			gutter := fmt.Sprintf("  %s %*s |", "-", width, "")
+			b.WriteString(fmt.Sprintf("%s ... (%d more lines)\n", gutter, len(sn.before)-maxSnippetLines))
+
+			break
+		}
+
 		line("-", sn.first+i, text)
 	}
 
 	if sn.removed {
 		marker := "(line removed)"
-		if len(sn.before) > 1 {
+
+		switch {
+		case sn.caseBody:
+			marker = "(case body removed)"
+		case len(sn.before) > 1:
 			marker = "(lines removed)"
 		}
 
