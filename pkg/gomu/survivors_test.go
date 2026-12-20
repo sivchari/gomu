@@ -537,6 +537,14 @@ func TestChangedLines(t *testing.T) {
 			wantAfter:  []string{""},
 		},
 		{
+			name:       "a closing brace that lost its indentation still matches",
+			original:   "a\n\tif x {\n\t\treturn y\n\t}\nb\n",
+			mutated:    "a\n\tif x {\n\n}\nb\n",
+			wantFirst:  3,
+			wantBefore: []string{"\t\treturn y"},
+			wantAfter:  []string{""},
+		},
+		{
 			name:       "a change among repeated lines",
 			original:   "x\nx\nx\n",
 			mutated:    "x\ny\nx\n",
