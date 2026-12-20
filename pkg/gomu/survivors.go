@@ -329,7 +329,7 @@ func (s *Survivor) fillChange(src []byte, abs string, m mutation.Mutant) {
 	}
 
 	lines := strings.Split(string(src), "\n")
-	sn := &snippet{first: first, before: before, after: after, removed: removed, caseBody: m.Type == "switch_case_body_removal"}
+	sn := &snippet{first: first, before: before, after: after, removed: removed, caseBody: m.Type == typeSwitchCaseBody}
 
 	if first > 1 {
 		sn.contextBefore = &numberedLine{first - 1, lines[first-2]}
@@ -557,7 +557,7 @@ func writeSnippet(b *strings.Builder, sn *snippet) {
 	for i, text := range sn.before {
 		if i == maxSnippetLines {
 			gutter := fmt.Sprintf("  %s %*s |", "-", width, "")
-			b.WriteString(fmt.Sprintf("%s ... (%d more lines)\n", gutter, len(sn.before)-maxSnippetLines))
+			fmt.Fprintf(b, "%s ... (%d more lines)\n", gutter, len(sn.before)-maxSnippetLines)
 
 			break
 		}

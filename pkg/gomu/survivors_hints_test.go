@@ -143,7 +143,7 @@ func TestSurvivors_LongRemovedBlockIsCutAfterEightLines(t *testing.T) {
 	var entry results.Entry
 
 	for _, m := range generateFixtureMutants(t, root, "big/big.go") {
-		if m.Type == "empty_block" && m.Function == "Big" {
+		if m.Type == typeEmptyBlock && m.Function == "Big" {
 			entry = results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
 		}
 	}
@@ -189,7 +189,7 @@ func TestSurvivors_RemovedCaseBodyIsMarked(t *testing.T) {
 	var entry results.Entry
 
 	for _, m := range generateFixtureMutants(t, root, "big/big.go") {
-		if m.Type == "switch_case_body_removal" && m.Original == `case "x"` {
+		if m.Type == typeSwitchCaseBody && m.Original == `case "x"` {
 			entry = results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
 		}
 	}
@@ -234,7 +234,7 @@ func TestSurvivors_EmptiedNestedBlockIsShownAsARemovedLine(t *testing.T) {
 	var entry results.Entry
 
 	for _, m := range generateFixtureMutants(t, root, "ifblock/ifblock.go") {
-		if m.Type == "empty_block" && m.Line == 4 {
+		if m.Type == typeEmptyBlock && m.Line == 4 {
 			entry = results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
 		}
 	}
