@@ -22,6 +22,14 @@ type hint struct {
 // maxHintText is the length at which source text in a hint is cut.
 const maxHintText = 40
 
+// Mutator types and constants that more than one place refers to.
+const (
+	typeEmptyBlock     = "empty_block"
+	typeSwitchCaseBody = "switch_case_body_removal"
+	boolTrue           = "true"
+	boolFalse          = "false"
+)
+
 // Names of the mutated values of the logical mutator that replace the whole
 // expression by one of its operands.
 const (
@@ -215,9 +223,9 @@ func fixedHint(m mutation.Mutant, returns, returnsError string) (hint, bool) {
 			change:  fmt.Sprintf("%s became %s.", code("return "+shorten(m.Original)), code("return "+shorten(m.Mutated))),
 			missing: returns,
 		}, true
-	case "empty_block":
+	case typeEmptyBlock:
 		return hint{change: "the block is emptied.", missing: "no test notices when this block is skipped."}, true
-	case "switch_case_body_removal":
+	case typeSwitchCaseBody:
 		label := code(shorten(m.Original) + ":")
 
 		return hint{
@@ -258,7 +266,7 @@ func effectHint(orig, mutated string) hint {
 func conditionHint(what, guarded, stops, runs, cond, forced string) hint {
 	h := hint{change: fmt.Sprintf("%s %s is forced to %s.", what, code(cond), code(forced))}
 
-	if forced == "true" {
+	if forced == boolTrue {
 		h.missing = fmt.Sprintf("a test where %s is false (%s %s).", code(cond), guarded, stops)
 	} else {
 		h.missing = fmt.Sprintf("a test where %s is true (%s %s).", code(cond), guarded, runs)
@@ -307,7 +315,7 @@ func relationalHint(m mutation.Mutant, x, y string) hint {
 // replacement is the text of the expression x op y after op was replaced by
 // mutated, which may also be a constant.
 func replacement(mutated, x, y string) string {
-	if mutated == "true" || mutated == "false" {
+	if mutated == boolTrue || mutated == boolFalse {
 		return mutated
 	}
 
@@ -341,9 +349,9 @@ func compareResult(op string, order int) (result, ok bool) {
 		return order == 1, true
 	case ">=":
 		return order == 1 || order == 0, true
-	case "true":
+	case boolTrue:
 		return true, true
-	case "false":
+	case boolFalse:
 		return false, true
 	}
 
@@ -383,7 +391,7 @@ func logicalReplacement(mutated, a, b string) string {
 		return a
 	case rightOperand:
 		return b
-	case "true", "false":
+	case boolTrue, boolFalse:
 		return mutated
 	}
 
@@ -406,9 +414,9 @@ func logicalResult(op string, x, y bool) (result, ok bool) {
 		return x, true
 	case rightOperand:
 		return y, true
-	case "true":
+	case boolTrue:
 		return true, true
-	case "false":
+	case boolFalse:
 		return false, true
 	}
 
