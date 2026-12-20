@@ -1,0 +1,495 @@
+package gomu
+
+import (
+	"bytes"
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/results"
+)
+
+// ErrNoResults is wrapped by the error Survivors returns when the module has
+// no stored results to read.
+var ErrNoResults = errors.New("gomu: no results")
+
+// Formats of the output of Survivors.
+const (
+	FormatText = "text"
+	FormatJSON = "json"
+)
+
+// SurvivorsOptions configures Survivors.
+type SurvivorsOptions struct {
+	// Format is FormatText (the default) or FormatJSON.
+	Format string
+}
+
+// Survivor is a mutant that the tests did not catch, as Survivors reports it
+// in JSON. Where the mutant is stale only what the store knows is set.
+type Survivor struct {
+	// ID is the identifier to pass to gomu run --only.
+	ID string `json:"id"`
+	// Status is SURVIVED (the tests pass with the change) or NOT_COVERED (no
+	// test runs the changed code).
+	Status string `json:"status"`
+	// File is relative to the module root, with slashes.
+	File string `json:"file"`
+	// Line and Column are where the change is in the current source; where the
+	// mutant is stale, the line is the one recorded.
+	Line   int `json:"line"`
+	Column int `json:"column"`
+	// Function is the function that holds the change, as "Name" or
+	// "Recv.Name"; empty outside any function.
+	Function string `json:"function"`
+	Mutator  string `json:"mutator"`
+	Original string `json:"original"`
+	Mutated  string `json:"mutated"`
+	// Before and After are the text of the changed lines of the current source
+	// without and with the change, joined by newlines. They are empty where
+	// the mutant is stale.
+	Before string `json:"before"`
+	After  string `json:"after"`
+	// CoveredBy lists the tests that run the changed code; empty if none, or
+	// if the run did not record them.
+	CoveredBy []string `json:"coveredBy"`
+	// Stale is set when the code of the mutant is no longer in the source, so
+	// that it cannot be checked until gomu run has refreshed the results.
+	Stale bool `json:"stale"`
+	// Command is the command that checks the mutant: gomu run --only ID, or
+	// gomu run where it is stale.
+	Command string `json:"command"`
+
+	snippet *snippet
+}
+
+// snippet is the lines around a change, for the text format.
+type snippet struct {
+	first         int // line number of the first changed line
+	before, after []string
+	contextBefore *numberedLine
+	contextAfter  *numberedLine
+}
+
+type numberedLine struct {
+	number int
+	text   string
+}
+
+// Survivors writes the mutants that the last run of gomu did not catch (the
+// ones that survived and the ones no test runs) for the module that holds
+// path, read from its stored results. It runs no tests. Where path names a
+// directory or a file inside the module, only the mutants below it are listed.
+//
+// Each mutant is shown with the line it changes, so that a test can be written
+// for it without reading anything else. A mutant whose code has changed since
+// it was recorded is marked stale rather than dropped.
+func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
+	format := FormatText
+	if opts != nil && opts.Format != "" {
+		format = opts.Format
+	}
+
+	if format != FormatText && format != FormatJSON {
+		return fmt.Errorf("unknown format %q: use %q or %q", format, FormatText, FormatJSON)
+	}
+
+	// "./pkg/..." names the same files as "./pkg": a directory is taken with
+	// everything below it.
+	target, _ := strings.CutSuffix(filepath.ToSlash(path), "/...")
+
+	abs, err := filepath.Abs(filepath.FromSlash(target))
+	if err != nil {
+		return fmt.Errorf("failed to get absolute path: %w", err)
+	}
+
+	if _, err := os.Stat(abs); err != nil {
+		return fmt.Errorf("cannot read %s: %w", path, err)
+	}
+
+	root := moduleRoot(abs)
+	storePath := filepath.Join(root, results.Dir, results.FileName)
+
+	store, err := results.Open(storePath)
+	if err != nil {
+		return fmt.Errorf("failed to read %s: %w", storePath, err)
+	}
+
+	if len(store.Entries()) == 0 {
+		return fmt.Errorf("%w: %s has none; run `gomu run` first to record them", ErrNoResults, results.Relative(root, storePath))
+	}
+
+	survivors, err := listSurvivors(root, abs, store.Entries())
+	if err != nil {
+		return err
+	}
+
+	suffix := moduleSuffix(root)
+
+	for i := range survivors {
+		s := &survivors[i]
+
+		s.Command = "gomu run" + suffix
+		if !s.Stale {
+			s.Command = "gomu run --only " + s.ID + suffix
+		}
+	}
+
+	if format == FormatJSON {
+		return writeSurvivorsJSON(w, survivors)
+	}
+
+	return writeSurvivorsText(w, survivors)
+}
+
+// moduleSuffix is what a command that works on the module must end with to
+// find it: nothing when the caller is inside the module, else its path.
+func moduleSuffix(root string) string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+
+	if rel, err := filepath.Rel(root, wd); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+
+	return " " + root
+}
+
+// listSurvivors returns the entries that were not caught and lie at or below
+// abs, each with the change it makes in the current source.
+func listSurvivors(root, abs string, entries []results.Entry) ([]Survivor, error) {
+	scope := results.Relative(root, abs)
+
+	byFile := make(map[string][]results.Entry)
+
+	var files []string
+
+	for _, e := range entries {
+		if e.Status != mutation.StatusSurvived && e.Status != mutation.StatusNotCovered {
+			continue
+		}
+
+		if scope != "." && e.File != scope && !strings.HasPrefix(e.File, scope+"/") {
+			continue
+		}
+
+		if _, ok := byFile[e.File]; !ok {
+			files = append(files, e.File)
+		}
+
+		byFile[e.File] = append(byFile[e.File], e)
+	}
+
+	var (
+		survivors []Survivor
+		generator *survivorGenerator
+	)
+
+	for _, file := range files {
+		if generator == nil {
+			g, err := newSurvivorGenerator(root)
+			if err != nil {
+				return nil, err
+			}
+
+			generator = g
+		}
+
+		survivors = append(survivors, generator.describe(file, byFile[file])...)
+	}
+
+	slices.SortFunc(survivors, func(a, b Survivor) int {
+		return cmp.Or(strings.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line), strings.Compare(a.ID, b.ID))
+	})
+
+	return survivors, nil
+}
+
+// survivorGenerator regenerates the mutants of the current source, the way a
+// run generates them, to find out where each stored mutant is now.
+type survivorGenerator struct {
+	root   string
+	engine *mutation.Engine
+}
+
+func newSurvivorGenerator(root string) (*survivorGenerator, error) {
+	engine, err := mutation.New()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create mutator: %w", err)
+	}
+
+	engine.SetRoot(root)
+
+	// The IDs of a run follow from the mutants that type analysis lets
+	// through, so the analysis must see the same packages.
+	bc, err := analysis.LoadBuildContext(root, nil, os.Environ())
+	if err != nil {
+		return nil, fmt.Errorf("failed to load build configuration: %w", err)
+	}
+
+	engine.SetBuildContext(bc)
+
+	return &survivorGenerator{root: root, engine: engine}, nil
+}
+
+// describe returns the survivors for the entries of one file.
+func (g *survivorGenerator) describe(file string, entries []results.Entry) []Survivor {
+	abs := filepath.Join(g.root, filepath.FromSlash(file))
+
+	current := make(map[string]mutation.Mutant)
+
+	src, readErr := os.ReadFile(abs)
+	if readErr == nil {
+		if mutants, err := g.engine.GenerateMutants(abs); err == nil {
+			for _, m := range mutants {
+				current[m.ID] = m
+			}
+		}
+	}
+
+	survivors := make([]Survivor, 0, len(entries))
+
+	for _, e := range entries {
+		s := Survivor{
+			ID:        e.ID,
+			Status:    string(e.Status),
+			File:      e.File,
+			Line:      e.Line,
+			Function:  e.Function,
+			Mutator:   e.Mutator,
+			Original:  e.Original,
+			Mutated:   e.Mutated,
+			CoveredBy: append([]string{}, e.CoveredBy...),
+		}
+
+		m, ok := current[e.ID]
+		if !ok {
+			s.Stale = true
+			survivors = append(survivors, s)
+
+			continue
+		}
+
+		s.Line, s.Column, s.Function = m.Line, m.Column, m.Function
+		s.fillChange(src, abs, m)
+
+		survivors = append(survivors, s)
+	}
+
+	return survivors
+}
+
+// fillChange sets what the mutant changes in src. A mutant that cannot be
+// applied keeps no lines, and the text format falls back to Original and
+// Mutated.
+func (s *Survivor) fillChange(src []byte, abs string, m mutation.Mutant) {
+	mutated, err := mutation.ApplyMutantToSourceKeepingLines(src, abs, m)
+	if err != nil {
+		return
+	}
+
+	first, before, after := changedLines(src, mutated)
+	if first == 0 {
+		return
+	}
+
+	s.Before, s.After = strings.Join(before, "\n"), strings.Join(after, "\n")
+
+	lines := strings.Split(string(src), "\n")
+	sn := &snippet{first: first, before: before, after: after}
+
+	if first > 1 {
+		sn.contextBefore = &numberedLine{first - 1, lines[first-2]}
+	}
+
+	if next := first + len(before); next <= len(lines) && (next < len(lines) || lines[next-1] != "") {
+		sn.contextAfter = &numberedLine{next, lines[next-1]}
+	}
+
+	s.snippet = sn
+}
+
+// lineDirective is the comment the line-preserving apply leaves after a change
+// that adds or removes lines.
+var lineDirective = regexp.MustCompile(`/\*line :\d+:\d+\*/`)
+
+// changedLines returns the lines that differ between original and mutated: the
+// number of the first one, and the lines of each text. first is 0 when the
+// texts are the same.
+func changedLines(original, mutated []byte) (first int, before, after []string) {
+	if len(lineDirective.FindAll(mutated, -1)) > len(lineDirective.FindAll(original, -1)) {
+		mutated = lineDirective.ReplaceAll(mutated, nil)
+	}
+
+	if bytes.Equal(original, mutated) {
+		return 0, nil, nil
+	}
+
+	o, m := strings.Split(string(original), "\n"), strings.Split(string(mutated), "\n")
+
+	prefix := 0
+	for prefix < len(o) && prefix < len(m) && o[prefix] == m[prefix] {
+		prefix++
+	}
+
+	suffix := 0
+	for suffix < len(o)-prefix && suffix < len(m)-prefix && o[len(o)-1-suffix] == m[len(m)-1-suffix] {
+		suffix++
+	}
+
+	return prefix + 1, o[prefix : len(o)-suffix], m[prefix : len(m)-suffix]
+}
+
+func writeSurvivorsJSON(w io.Writer, survivors []Survivor) error {
+	if survivors == nil {
+		survivors = []Survivor{}
+	}
+
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+
+	if err := enc.Encode(survivors); err != nil {
+		return fmt.Errorf("failed to write survivors: %w", err)
+	}
+
+	return nil
+}
+
+func writeSurvivorsText(w io.Writer, survivors []Survivor) error {
+	var b strings.Builder
+
+	if len(survivors) == 0 {
+		b.WriteString("No mutants survived.\n")
+	} else {
+		writeHeader(&b, survivors)
+
+		for _, s := range survivors {
+			b.WriteString("\n")
+			writeBlock(&b, s)
+		}
+	}
+
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("failed to write survivors: %w", err)
+	}
+
+	return nil
+}
+
+// writeHeader writes the instructions that open the text format.
+func writeHeader(b *strings.Builder, survivors []Survivor) {
+	stale := 0
+
+	for _, s := range survivors {
+		if s.Stale {
+			stale++
+		}
+	}
+
+	if len(survivors) == 1 {
+		b.WriteString("1 mutant survived: the tests still pass when the code is changed as shown.\n")
+		b.WriteString("Add or extend a test that fails with the change and passes without it.\n")
+		b.WriteString("Do not change the code under test. Check the mutant with the command shown.\n")
+	} else {
+		fmt.Fprintf(b, "%d mutants survived: the tests still pass when the code is changed as shown.\n", len(survivors))
+		b.WriteString("For each one, add or extend a test that fails with the change and passes without it.\n")
+		b.WriteString("Do not change the code under test. Check a mutant with the command shown.\n")
+	}
+
+	switch stale {
+	case 0:
+	case 1:
+		b.WriteString("1 of them is stale: the code changed after gomu recorded it; `gomu run` refreshes it.\n")
+	default:
+		fmt.Fprintf(b, "%d of them are stale: the code changed after gomu recorded them; `gomu run` refreshes them.\n", stale)
+	}
+}
+
+// writeBlock writes the block of one mutant.
+func writeBlock(b *strings.Builder, s Survivor) {
+	fmt.Fprintf(b, "%s  %s:%d", s.ID, s.File, s.Line)
+
+	if s.Function != "" {
+		b.WriteString("  " + s.Function)
+	}
+
+	b.WriteString("  " + s.Mutator)
+
+	if s.Stale {
+		b.WriteString("  [stale]\n")
+		b.WriteString("  The code changed after this result was recorded. Run `gomu run` to refresh it.\n")
+
+		return
+	}
+
+	b.WriteString("\n")
+
+	if s.snippet != nil {
+		writeSnippet(b, s.snippet)
+	} else {
+		fmt.Fprintf(b, "  Change: %s -> %s\n", s.Original, s.Mutated)
+	}
+
+	switch {
+	case s.Status == string(mutation.StatusNotCovered) && s.Function != "":
+		fmt.Fprintf(b, "  No test runs this line: add a test that calls %s.\n", s.Function)
+	case s.Status == string(mutation.StatusNotCovered):
+		b.WriteString("  No test runs this line: add a test that runs this code.\n")
+	case len(s.CoveredBy) > 0:
+		fmt.Fprintf(b, "  Tests that run this line: %s\n", strings.Join(s.CoveredBy, ", "))
+	}
+
+	fmt.Fprintf(b, "  Check: %s\n", s.Command)
+}
+
+// writeSnippet writes the lines around a change, the original ones marked "-"
+// and the changed ones "+".
+func writeSnippet(b *strings.Builder, sn *snippet) {
+	last := sn.first + max(len(sn.before), len(sn.after)) - 1
+	if sn.contextAfter != nil {
+		last = max(last, sn.contextAfter.number)
+	}
+
+	width := len(fmt.Sprint(last))
+
+	line := func(marker string, number int, text string) {
+		text = strings.TrimRight(text, " \t\r")
+		prefix := fmt.Sprintf("  %s %*d |", marker, width, number)
+
+		if text == "" {
+			b.WriteString(prefix + "\n")
+
+			return
+		}
+
+		b.WriteString(prefix + " " + text + "\n")
+	}
+
+	if c := sn.contextBefore; c != nil {
+		line(" ", c.number, c.text)
+	}
+
+	for i, text := range sn.before {
+		line("-", sn.first+i, text)
+	}
+
+	for i, text := range sn.after {
+		line("+", sn.first+i, text)
+	}
+
+	if c := sn.contextAfter; c != nil {
+		line(" ", c.number, c.text)
+	}
+}
