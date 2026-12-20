@@ -123,6 +123,8 @@ Do not change the code under test. Check a mutant with the command shown.
   - 5 | 	return v < max
   + 5 | 	return v <= max
     6 | }
+  Change: ` + "`v < max` became `v <= max`." + `
+  Missing: a test where v == max (expects false).
   Tests that run this line: TestBelow
   Check: gomu run --only ` + survivor.ID + `
 
@@ -131,6 +133,7 @@ Do not change the code under test. Check a mutant with the command shown.
   - 10 | 	return x * 2
   + 10 | 	return x + 2
     11 | }
+  Change: ` + "`x * 2` became `x + 2`." + `
   No test runs this line: add a test that calls Double.
   Check: gomu run --only ` + notCovered.ID + `
 `
@@ -188,7 +191,7 @@ func TestSurvivors_JSONHasDocumentedFields(t *testing.T) {
 		t.Fatalf("%d mutants, want 2:\n%s", len(got), out)
 	}
 
-	wantKeys := []string{"after", "before", "column", "command", "coveredBy", "file", "function", "id", "line", "mutated", "mutator", "original", "removed", "stale", "status"}
+	wantKeys := []string{"after", "before", "change", "column", "command", "coveredBy", "file", "function", "id", "line", "missing", "mutated", "mutator", "original", "removed", "stale", "status"}
 
 	for _, m := range got {
 		keys := make([]string, 0, len(m))
@@ -217,6 +220,8 @@ func TestSurvivors_JSONHasDocumentedFields(t *testing.T) {
 		"before":    "\treturn v < max",
 		"after":     "\treturn v <= max",
 		"removed":   false,
+		"change":    "`v < max` became `v <= max`.",
+		"missing":   "a test where v == max (expects false).",
 		"coveredBy": []any{"TestBelow"},
 		"stale":     false,
 		"command":   "gomu run --only " + survivor.ID,
