@@ -62,44 +62,15 @@ func functionSpans(fset *token.FileSet, file *ast.File) []funcSpan {
 			continue
 		}
 
-		name := fn.Name.Name
-
-		if fn.Recv != nil && len(fn.Recv.List) == 1 {
-			if recv := receiverName(fn.Recv.List[0].Type); recv != "" {
-				name = recv + "." + name
-			}
-		}
-
 		start, end, ok := byteSpan(fset.File(fn.Pos()), fn)
 		if !ok {
 			continue
 		}
 
-		spans = append(spans, funcSpan{name: name, start: start, end: end})
+		spans = append(spans, funcSpan{name: analysis.FuncName(fn), start: start, end: end})
 	}
 
 	return spans
-}
-
-// receiverName returns the type name of a method receiver, without pointers,
-// parentheses or type arguments.
-func receiverName(expr ast.Expr) string {
-	for {
-		switch t := expr.(type) {
-		case *ast.StarExpr:
-			expr = t.X
-		case *ast.ParenExpr:
-			expr = t.X
-		case *ast.IndexExpr:
-			expr = t.X
-		case *ast.IndexListExpr:
-			expr = t.X
-		case *ast.Ident:
-			return t.Name
-		default:
-			return ""
-		}
-	}
 }
 
 // enclosingFunction returns the name of the function that holds m, or "" for
