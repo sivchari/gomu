@@ -314,18 +314,22 @@ func TestRun_ChangeInATestFileRerunsThePackage(t *testing.T) {
 
 	requireOK(t, runProject(t, project, &RunOptions{}))
 
-	writeProjectFile(t, project, "app/app_test.go", strings.Replace(appTest, "Sum3(1, 2, 3) != 6", "Sum3(2, 2, 2) != 6", 1))
+	// lib is edited rather than app: app has no mutant that its tests decide
+	// (the only one does not compile), which a test change no longer touches.
+	writeProjectFile(t, project, "lib/lib_test.go", strings.Replace(libTest, "Add(2, 3) != 5", "Add(3, 2) != 5", 1))
 
 	second := runProject(t, project, &RunOptions{})
 	requireOK(t, second)
 
-	for dir, wantReused := range map[string]bool{"lib": true, "app": false, "other": true} {
+	for dir, wantReused := range map[string]bool{"lib": false, "app": true, "other": true} {
 		reused, total := second.reusedIn(dir)
 		if total == 0 {
 			t.Fatalf("%s has no results", dir)
 		}
 
-		if (reused == total) != wantReused || (!wantReused && reused != 0) {
+		// A mutant that does not compile does not depend on the tests, so a
+		// package that reruns may still reuse that verdict.
+		if (reused == total) != wantReused {
 			t.Errorf("%s: %d of %d results reused, want reused = %v", dir, reused, total, wantReused)
 		}
 	}
