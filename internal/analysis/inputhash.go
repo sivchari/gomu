@@ -47,15 +47,14 @@ type listedPackage struct {
 	TestGoFiles, XTestGoFiles, TestEmbedFiles, XTestEmbedFiles          []string
 }
 
-// files returns every file of the package that goes into a build of it or of
-// its tests, relative to Dir.
-func (p *listedPackage) files() []string {
+// buildFiles returns the files that go into a build of the package as something
+// others import, relative to Dir: its own tests are not part of it.
+func (p *listedPackage) buildFiles() []string {
 	var all []string
 
 	for _, list := range [][]string{
 		p.GoFiles, p.CgoFiles, p.CFiles, p.CXXFiles, p.MFiles, p.HFiles, p.FFiles, p.SFiles,
 		p.SwigFiles, p.SwigCXXFiles, p.SysoFiles, p.EmbedFiles,
-		p.TestGoFiles, p.XTestGoFiles, p.TestEmbedFiles, p.XTestEmbedFiles,
 	} {
 		all = append(all, list...)
 	}
@@ -578,7 +577,7 @@ func (h *InputHasher) computeDependencyHash(importPath string) (string, error) {
 
 	sum := sha256.New()
 
-	for _, name := range p.files() {
+	for _, name := range p.buildFiles() {
 		path := name
 		if !filepath.IsAbs(path) {
 			path = filepath.Join(p.Dir, name)

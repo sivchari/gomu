@@ -326,4 +326,13 @@ func TestInputHasher_InputsSplitAPackageIntoFunctions(t *testing.T) {
 			t.Error("a change in a dependency left the global part alone")
 		}
 	})
+
+	t.Run("a test of a dependency", func(t *testing.T) {
+		root := hashModule(t)
+		writeModuleFile(t, filepath.Join(root, "lib/lib_test.go"), "package lib\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { _ = Add(2, 2) }\n")
+
+		if after := appInputs(t, root); after.Whole != before.Whole {
+			t.Error("the tests of a package the package imports are not built into it")
+		}
+	})
 }
