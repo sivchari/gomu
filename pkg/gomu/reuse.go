@@ -48,6 +48,9 @@ type reusePlan struct {
 	packages []*packageRun
 	pkgOf    []*packageRun
 	reused   int
+	// partial is set when the run decides only some mutants of its files, so
+	// that storing its results must not drop the entries of the others.
+	partial bool
 }
 
 // optionsKey describes the options of a run that can change a verdict, for the
@@ -82,6 +85,7 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		killers: make(map[string]string),
 		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
+		partial: len(opts.Only) > 0,
 	}
 
 	byDir := make(map[string]*packageRun)
@@ -111,7 +115,7 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		p := plan.pkgOf[i]
 
 		entry, found := results.Entry{}, false
-		if e.store != nil && !opts.Fresh {
+		if e.store != nil && !opts.Fresh && !plan.partial {
 			entry, found = e.store.Lookup(m.ID)
 		}
 
@@ -272,7 +276,11 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 		return
 	}
 
-	e.store.Replace(p.files, plan.packageEntries(p, root))
+	if plan.partial {
+		e.store.Put(plan.packageEntries(p, root))
+	} else {
+		e.store.Replace(p.files, plan.packageEntries(p, root))
+	}
 
 	e.saveStore(verbose)
 }
@@ -280,7 +288,7 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 // refreshReused records the packages whose mutants were all taken over, which no
 // run will store: their mutants may have moved within their files.
 func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
-	if e.store == nil {
+	if e.store == nil || plan.partial {
 		return
 	}
 

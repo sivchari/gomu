@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -319,5 +321,68 @@ func TestRunSilencesUsageOnRunEError(t *testing.T) {
 				t.Errorf("cobra printed the error that main prints: %q", out)
 			}
 		})
+	}
+}
+
+func TestRunOnlyFlagIsRepeatableAndCommaSeparated(t *testing.T) {
+	cmd := newRunCommand()
+	cmd.SetArgs([]string{"--list", "--only", "aaaaaaaaaaaa,bbbbbbbbbbbb", "--only", "cccccccccccc"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	got, err := cmd.Flags().GetStringSlice("only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("only = %v, want %v", got, want)
+	}
+}
+
+func TestExitCode(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"success", nil, 0},
+		{"mutants remain", fmt.Errorf("mutation testing failed: %w", gomu.ErrMutantsRemain), exitMutantsRemain},
+		{"selected mutants could not be run", &runOnlyError{err: errors.New("unknown mutant ID")}, exitFailure},
+		{"any other error", errors.New("quality gate failed"), exitMutantsRemain},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := exitCode(tt.err); got != tt.want {
+				t.Errorf("exitCode(%v) = %d, want %d", tt.err, got, tt.want)
+			}
+		})
+	}
+
+	if exitMutantsRemain == exitFailure {
+		t.Error("a script cannot tell survivors from a failure when both have one exit code")
+	}
+}
+
+func TestRunOnlyWrapsFailuresToRunThem(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	cmd := newRunCommand()
+	cmd.SetArgs([]string{"--only", "aaaaaaaaaaaa"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("want an error: there are no results to take the ID from")
+	}
+
+	if got := exitCode(err); got != exitFailure {
+		t.Errorf("exitCode = %d for %v, want %d", got, err, exitFailure)
 	}
 }
