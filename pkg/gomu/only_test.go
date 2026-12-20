@@ -233,3 +233,57 @@ func TestRunOnly_StoreEntriesKeepTheirHashes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRunOnly_UpdatedEntryKeepsWhatItsVerdictDependsOn(t *testing.T) {
+	project := agentProject(t)
+	_, survivor := agentSurvivor(t, project)
+
+	if survivor.Scope != results.ScopeFunction || len(survivor.Functions) == 0 {
+		t.Fatalf("the survivor of a run should follow functions: %+v", survivor)
+	}
+
+	testFile := filepath.Join(project, "limit", "limit_test.go")
+
+	src, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, testFile, string(src)+agentBoundaryTest)
+
+	if out, err := runOnly(t, project, survivor.ID); err != nil {
+		t.Fatalf("run --only: %v\n%s", err, out)
+	}
+
+	var updated results.Entry
+
+	for _, e := range storedEntries(t, project) {
+		if e.ID == survivor.ID {
+			updated = e
+		}
+	}
+
+	if updated.Status != mutation.StatusKilled || updated.Scope != results.ScopeFunction {
+		t.Fatalf("the updated entry follows no functions: %+v", updated)
+	}
+
+	if _, ok := updated.Functions["Below"]; !ok {
+		t.Errorf("the function that holds the mutant is missing from Functions: %v", updated.Functions)
+	}
+
+	if updated.Tests == survivor.Tests || updated.Tests == "" {
+		t.Errorf("Tests = %q, want the hash of the tests as they are now (was %q)", updated.Tests, survivor.Tests)
+	}
+
+	// A later run takes the verdict over instead of running the mutant.
+	run := runProject(t, project, &RunOptions{})
+	if run.err != nil {
+		t.Fatalf("run: %v\n%s", run.err, run.output)
+	}
+
+	for _, r := range run.summary.Results {
+		if r.Mutant.ID == survivor.ID && !r.Reused {
+			t.Errorf("the mutant killed by --only was run again: %+v", r)
+		}
+	}
+}
