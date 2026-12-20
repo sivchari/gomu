@@ -104,6 +104,46 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	return cmd
 }
 
+// newSurvivorsCommand builds the "survivors" subcommand.
+func newSurvivorsCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "survivors [path]",
+		Short: "List the mutants the tests did not catch, from the last run",
+		Long: `List the mutants that survived the last run, or that no test runs, with the
+change each one makes, so that a test can be written for it. No tests run:
+the results come from .gomu/results.json in the module root, which "gomu run"
+writes.
+
+  gomu survivors
+  gomu survivors ./pkg/parser
+  gomu survivors --format json
+
+path limits the list to a directory or file of the module. Each mutant is
+shown with its ID: check one with "gomu run --only ID". A mutant whose code
+changed since it was recorded is marked stale; "gomu run" refreshes it.
+
+The json format is an array of objects with the fields id, status, file,
+line, column, function, mutator, original, mutated, before, after, coveredBy,
+stale and command.`,
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "."
+			if len(args) > 0 {
+				path = args[0]
+			}
+
+			format, _ := cmd.Flags().GetString("format")
+
+			return gomu.Survivors(cmd.OutOrStdout(), path, &gomu.SurvivorsOptions{Format: format})
+		},
+	}
+
+	cmd.Flags().String("format", gomu.FormatText, "output format (text, json)")
+
+	return cmd
+}
+
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print version information",
@@ -118,6 +158,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 
 	rootCmd.AddCommand(runCmd)
+	rootCmd.AddCommand(newSurvivorsCommand())
 	rootCmd.AddCommand(versionCmd)
 }
 
