@@ -83,6 +83,13 @@ type Plan struct {
 	Key map[int]int
 	// IDs is the number of mutant IDs, which are 1..IDs.
 	IDs int
+	// Funcs names the functions whose entry the plan records (see
+	// WithFunctions): the function Funcs[i] is entered when the key FuncFirst+i
+	// is passed. The name is that of analysis.FuncKey, shared by every function
+	// of the name and the function literals in them. Funcs is empty unless
+	// WithFunctions was given.
+	Funcs     []string
+	FuncFirst int
 }
 
 // switchable lists the mutant types Build can rewrite.
@@ -178,6 +185,8 @@ type fileInfo struct {
 	constraint span
 	// out is the current rewritten content.
 	out []byte
+	// entries are the function bodies recorded in the file.
+	entries []entry
 }
 
 type builder struct {
@@ -191,6 +200,11 @@ type builder struct {
 	// upgrade is set when the module's language version has no generics, which
 	// the helpers need: each rewritten file then asks for go1.18 by itself.
 	upgrade bool
+	// track is set while the entry into functions is recorded; testFiles are
+	// the test files that are rewritten for it, and testOut those that were.
+	track     bool
+	testFiles []string
+	testOut   map[string]bool
 }
 
 // Build rewrites the package pkg so that the mutants in inputs can be chosen at
@@ -200,7 +214,7 @@ type builder struct {
 // An error means the package as a whole cannot be rewritten, for example
 // because it does not use generics-capable language version; the caller should
 // run every mutant the old way.
-func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
+func Build(pkg *analysis.TypedPackage, inputs []Input, opts ...Option) (*Plan, error) {
 	if pkg == nil || !pkg.Clean {
 		return nil, errors.New("schemata: the package did not type-check")
 	}
@@ -238,6 +252,10 @@ func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
 		return nil, fmt.Errorf("schemata: %s exists", filepath.Dir(b.plan.RuntimePath))
 	}
 
+	for _, opt := range opts {
+		opt(b)
+	}
+
 	if err := b.checkRuntime(); err != nil {
 		return nil, err
 	}
@@ -249,6 +267,10 @@ func Build(pkg *analysis.TypedPackage, inputs []Input) (*Plan, error) {
 	}
 
 	b.plan.IDs = b.assignIDs()
+
+	if b.track {
+		b.trackFunctions()
+	}
 
 	if err := b.settle(); err != nil {
 		return nil, err
@@ -491,12 +513,12 @@ func (b *builder) finish() {
 			}
 		}
 
-		if live > 0 {
+		if live > 0 || len(fi.entries) > 0 {
 			b.plan.Files[fi.path] = fi.out
 		}
 	}
 
-	b.plan.Runtime = runtimeSource(opTable, b.nonce, b.plan.IDs, false)
+	b.plan.Runtime = runtimeSource(opTable, b.nonce, b.plan.IDs+len(b.plan.Funcs), false)
 }
 
 // usesTable reports whether the site reads its operator from the operator

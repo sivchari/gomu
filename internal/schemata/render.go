@@ -16,6 +16,14 @@ type renderer struct {
 	// tails are the offsets of the closing braces of the function bodies that
 	// end in a statement no function can end in.
 	tails map[int]bool
+	// marks maps the offset just inside the opening brace of a recorded function
+	// body to the statement that marks entering it, and markAt lists the offsets
+	// in order.
+	marks  map[int]string
+	markAt []int
+	// plain is set for a file with no site, which does not need the language
+	// version the helpers need.
+	plain bool
 }
 
 // terminator is written at the end of a function that returns values and has
@@ -37,14 +45,22 @@ func (b *builder) render(fi *fileInfo) {
 		}
 	}
 
-	r := &renderer{b: b, fi: fi, tails: make(map[int]bool)}
+	r := &renderer{b: b, fi: fi, tails: make(map[int]bool), marks: make(map[int]string), plain: len(live) == 0}
 
-	if len(live) == 0 {
+	if len(live) == 0 && len(fi.entries) == 0 {
 		r.buf.Write(fi.src)
 		fi.out = r.buf.Bytes()
 
 		return
 	}
+
+	for _, e := range fi.entries {
+		r.marks[e.offset] = fmt.Sprintf("%s.Fn(%d);", rtAlias, e.key)
+		r.markAt = append(r.markAt, e.offset)
+	}
+
+	slices.Sort(r.markAt)
+	r.markAt = slices.Compact(r.markAt)
 
 	for _, s := range live {
 		if s.needsTerminator() {
@@ -112,20 +128,52 @@ func (r *renderer) text(a, b int, kids []*site) {
 }
 
 // raw writes the original bytes [a, b), with the terminator in front of a
-// closing brace that needs one.
+// closing brace that needs one, and the mark of entering a function behind its
+// opening brace.
+//
+// A mark belongs to the end of the bytes that end with the brace, so it is
+// written there even when the code that follows is a site that writes itself.
 func (r *renderer) raw(a, b int) {
-	if len(r.tails) > 0 {
-		for t := range r.tails {
-			if t >= a && t < b {
-				r.buf.Write(r.fi.src[a:t])
-				r.buf.WriteString(terminator)
+	type insertion struct {
+		at   int
+		text string
+	}
 
-				a = t
-			}
+	ins := make([]insertion, 0, len(r.tails)+1)
+
+	for _, t := range r.markAt[searchInts(r.markAt, a+1):] {
+		if t > b {
+			break
+		}
+
+		ins = append(ins, insertion{t, r.marks[t]})
+	}
+
+	for t := range r.tails {
+		if t >= a && t < b {
+			ins = append(ins, insertion{t, terminator})
 		}
 	}
 
+	// At one offset the mark, which follows the brace before it, comes first.
+	slices.SortStableFunc(ins, func(x, y insertion) int { return x.at - y.at })
+
+	for _, in := range ins {
+		r.buf.Write(r.fi.src[a:in.at])
+		r.buf.WriteString(in.text)
+
+		a = in.at
+	}
+
 	r.buf.Write(r.fi.src[a:b])
+}
+
+// searchInts returns the index of the first element of the sorted xs that is not
+// less than x.
+func searchInts(xs []int, x int) int {
+	i, _ := slices.BinarySearch(xs, x)
+
+	return i
 }
 
 // node writes the original code of n, with the sites inside it rewritten.
