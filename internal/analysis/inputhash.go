@@ -93,6 +93,7 @@ type InputHasher struct {
 	mu       sync.Mutex
 	pkgHash  map[string]string
 	testdata map[string]string
+	inputs   map[string]*PackageInputs // by import path
 }
 
 // NewInputHasher lists, with the go command, the packages under dir and what
@@ -116,6 +117,7 @@ func NewInputHasher(dir string, buildFlags, env []string, options string) (*Inpu
 		byDir:    make(map[string]string),
 		pkgHash:  make(map[string]string),
 		testdata: make(map[string]string),
+		inputs:   make(map[string]*PackageInputs),
 	}
 
 	if err := h.list(absDir, buildFlags, env); err != nil {
@@ -209,14 +211,17 @@ func globalHash(dir string, buildFlags, env []string, options string) (string, e
 		sidecars = append(sidecars, work, work+".sum")
 	}
 
+	// Only the file names are hashed, not the directories: the same module
+	// checked out elsewhere has the same inputs.
 	for _, f := range sidecars {
 		content, err := os.ReadFile(f)
+		name := filepath.Base(f)
 
 		switch {
 		case err == nil:
-			writePart(sum, f+"\x00"+string(content))
+			writePart(sum, name+"\x00"+string(content))
 		case errors.Is(err, fs.ErrNotExist):
-			writePart(sum, f+"\x00absent")
+			writePart(sum, name+"\x00absent")
 		default:
 			return "", fmt.Errorf("failed to read %s: %w", f, err)
 		}
@@ -244,10 +249,46 @@ func withoutVar(env []string, name string) []string {
 	return kept
 }
 
-// PackageHash returns the hash of the inputs of the package in dir. It returns
-// an error, and so no hash to compare, when the package is unknown to the go
-// command, does not load, or has a file that cannot be read.
+// PackageInputs is everything that decides the verdicts of the mutants of one
+// package, in parts: a verdict may be kept while the functions it depends on are
+// as they were, so what is one function's is told apart from what belongs to the
+// package as a whole.
+type PackageInputs struct {
+	// Global is the hash of what no single function owns: the packages it is
+	// built with, the module, the toolchain and the options, the test data, and
+	// in the package's own files the imports that run code, type, constant and
+	// variable declarations, init functions, the set of methods of each type,
+	// and the directives. A change to any of it can change any verdict.
+	Global string
+	// Funcs maps the key of each function of the package, test files included,
+	// to the hash of its declaration. Comments and layout are not part of it.
+	Funcs map[string]string
+	// Tests is the hash of the functions the test files declare, which is what
+	// changes when a test is added, removed or edited.
+	Tests string
+	// Whole is the hash of everything: Global and every function.
+	Whole string
+	// TestFiles are the test files of the package that the build includes, with
+	// their absolute paths.
+	TestFiles []string
+}
+
+// PackageHash returns the hash of all the inputs of the package in dir, which
+// is Whole of its PackageInputs. It returns an error, and so no hash to
+// compare, when the package is unknown to the go command, does not load, or has
+// a file that cannot be read or parsed.
 func (h *InputHasher) PackageHash(dir string) (string, error) {
+	in, err := h.Inputs(dir)
+	if err != nil {
+		return "", err
+	}
+
+	return in.Whole, nil
+}
+
+// Inputs returns the inputs of the package in dir; see PackageHash for when it
+// cannot.
+func (h *InputHasher) Inputs(dir string) (*PackageInputs, error) {
 	importPath, ok := h.byDir[filepath.Clean(dir)]
 	if !ok {
 		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
@@ -256,9 +297,45 @@ func (h *InputHasher) PackageHash(dir string) (string, error) {
 	}
 
 	if !ok {
-		return "", fmt.Errorf("the go command does not list a package in %s", dir)
+		return nil, fmt.Errorf("the go command does not list a package in %s", dir)
 	}
 
+	h.mu.Lock()
+	cached := h.inputs[importPath]
+	h.mu.Unlock()
+
+	if cached != nil {
+		return cached, nil
+	}
+
+	in, err := h.computeInputs(importPath)
+	if err != nil {
+		return nil, err
+	}
+
+	h.mu.Lock()
+	h.inputs[importPath] = in
+	h.mu.Unlock()
+
+	return in, nil
+}
+
+// ownPackages are the entries of "go list" that are built from the files of the
+// package at importPath: the package, with its test files, and its external
+// tests. They are hashed by function rather than by file.
+func ownPackages(importPath string) map[string]bool {
+	test := " [" + importPath + ".test]"
+
+	return map[string]bool{
+		importPath:                  true,
+		importPath + test:           true,
+		importPath + "_test":        true,
+		importPath + "_test" + test: true,
+		importPath + ".test":        true,
+	}
+}
+
+func (h *InputHasher) computeInputs(importPath string) (*PackageInputs, error) {
 	// The test binary is built from the package, its tests, and what they
 	// import; a package without tests is only built.
 	top := h.byPath[importPath+".test"]
@@ -267,8 +344,10 @@ func (h *InputHasher) PackageHash(dir string) (string, error) {
 	}
 
 	if err := listError(top); err != nil {
-		return "", err
+		return nil, err
 	}
+
+	own := ownPackages(importPath)
 
 	closure := append(slices.Clone(top.Deps), top.ImportPath)
 	slices.Sort(closure)
@@ -277,22 +356,162 @@ func (h *InputHasher) PackageHash(dir string) (string, error) {
 	writePart(sum, h.global)
 
 	for _, path := range closure {
+		if own[path] {
+			continue
+		}
+
 		dep, err := h.dependencyHash(path)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 
 		writePart(sum, path+"\x00"+dep)
 	}
 
-	data, err := h.testdataHash(filepath.Join(filepath.Clean(dir), "testdata"))
+	p := h.byPath[importPath]
+
+	data, err := h.testdataHash(filepath.Join(filepath.Clean(p.Dir), "testdata"))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	writePart(sum, data)
 
-	return hex.EncodeToString(sum.Sum(nil)), nil
+	in := &PackageInputs{Funcs: make(map[string]string)}
+
+	testFuncs := make(map[string]string)
+
+	if err := h.hashOwnFiles(p, sum, in, testFuncs); err != nil {
+		return nil, err
+	}
+
+	in.Global = hex.EncodeToString(sum.Sum(nil))
+	in.Tests = hashFuncs(testFuncs)
+
+	whole := sha256.New()
+	writePart(whole, in.Global)
+	writePart(whole, hashFuncs(in.Funcs))
+
+	in.Whole = hex.EncodeToString(whole.Sum(nil))
+
+	return in, nil
+}
+
+// hashFuncs hashes a map of function hashes, in the order of the keys.
+func hashFuncs(funcs map[string]string) string {
+	keys := make([]string, 0, len(funcs))
+	for k := range funcs {
+		keys = append(keys, k)
+	}
+
+	slices.Sort(keys)
+
+	sum := sha256.New()
+	for _, k := range keys {
+		writePart(sum, k+"\x00"+funcs[k])
+	}
+
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// hashOwnFiles hashes the files of p: Go files by function, with what is not a
+// function's written to global, and every other file by its contents. The
+// functions go to in.Funcs, and those of test files also to testFuncs.
+func (h *InputHasher) hashOwnFiles(p *listedPackage, global hash.Hash, in *PackageInputs, testFuncs map[string]string) error {
+	type goFile struct {
+		name string
+		test bool
+	}
+
+	goFiles := make([]goFile, 0, len(p.GoFiles)+len(p.TestGoFiles)+len(p.XTestGoFiles))
+
+	var raw []string
+
+	for _, name := range p.GoFiles {
+		goFiles = append(goFiles, goFile{name, false})
+	}
+
+	for _, list := range [][]string{p.TestGoFiles, p.XTestGoFiles} {
+		for _, name := range list {
+			goFiles = append(goFiles, goFile{name, true})
+			in.TestFiles = append(in.TestFiles, ownPath(p, name))
+		}
+	}
+
+	for _, list := range [][]string{
+		p.CgoFiles, p.CFiles, p.CXXFiles, p.MFiles, p.HFiles, p.FFiles, p.SFiles,
+		p.SwigFiles, p.SwigCXXFiles, p.SysoFiles, p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles,
+	} {
+		raw = append(raw, list...)
+	}
+
+	slices.SortFunc(goFiles, func(a, b goFile) int { return strings.Compare(a.name, b.name) })
+	slices.Sort(raw)
+
+	funcs := make(map[string][]string)
+	testKeys := make(map[string]bool)
+
+	for _, f := range goFiles {
+		path := ownPath(p, f.name)
+
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("failed to read %s: %w", path, err)
+		}
+
+		s, err := summarize(path, src)
+		if err != nil {
+			return err
+		}
+
+		if s.global != "" {
+			writePart(global, "file\x00"+f.name+"\x00"+s.global)
+		}
+
+		for key, hashes := range s.funcs {
+			funcs[key] = append(funcs[key], hashes...)
+
+			if f.test {
+				testKeys[key] = true
+			}
+		}
+	}
+
+	for _, name := range slices.Compact(raw) {
+		path := ownPath(p, name)
+
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("failed to read %s: %w", path, err)
+		}
+
+		writePart(global, "raw\x00"+name+"\x00"+string(content))
+	}
+
+	for key, hashes := range funcs {
+		slices.Sort(hashes)
+
+		joined := strings.Join(hashes, ",")
+
+		in.Funcs[key] = joined
+		if testKeys[key] {
+			testFuncs[key] = joined
+		}
+	}
+
+	slices.Sort(in.TestFiles)
+
+	return nil
+}
+
+// ownPath returns the absolute path of the file name of p, which "go list"
+// gives relative to the package's directory.
+func ownPath(p *listedPackage, name string) string {
+	if filepath.IsAbs(name) {
+		return name
+	}
+
+	return filepath.Join(p.Dir, name)
 }
 
 // listError returns why the go command could not load p or what it imports.
