@@ -399,6 +399,10 @@ func TestSelection_RecordsOneByOneWhenTheStackDoesNotSayWhichTest(t *testing.T) 
 
 import "testing"
 
+// check must stay out of line: once inlined into TestAdd, the subtest closure
+// is named after TestAdd and the stack would say which test ran.
+//
+//go:noinline
 func check(t *testing.T, f func()) { t.Run("case", func(t *testing.T) { f() }) }
 
 func TestAdd(t *testing.T) {
