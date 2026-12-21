@@ -364,6 +364,11 @@ func (b *builder) collect(inputs []Input) {
 
 		sort.Slice(keys, func(i, j int) bool { return wanted[keys[i]][0].Index < wanted[keys[j]][0].Index })
 
+		// The mutants of the nodes of one constant expression share one site.
+		var groups []*constGroup
+
+		byRoot := make(map[ast.Node]*constGroup)
+
 		for _, k := range keys {
 			nc, ok := found[k]
 			if !ok {
@@ -372,19 +377,49 @@ func (b *builder) collect(inputs []Input) {
 				continue
 			}
 
-			s, reason := b.newSite(fi, nc, wanted[k])
-			if s == nil {
-				b.fallbackAll(wanted[k], reason)
+			if root, ok := b.constRoot(nc); ok {
+				g := byRoot[root.node]
+				if g == nil {
+					g = &constGroup{root: root}
+					byRoot[root.node] = g
+					groups = append(groups, g)
+				}
+
+				g.inputs = append(g.inputs, wanted[k]...)
 
 				continue
 			}
 
-			fi.sites = append(fi.sites, s)
-
-			for _, rej := range s.rejected {
-				b.plan.Fallback[rej.in.Index] = rej.reason
-			}
+			b.addSite(fi, nc, wanted[k], b.newSite)
 		}
+
+		for _, g := range groups {
+			b.addSite(fi, g.root, g.inputs, b.newConstSite)
+		}
+	}
+}
+
+// constGroup is the mutants in a constant expression, with the largest
+// constant expression that holds them.
+type constGroup struct {
+	root   nodeContext
+	inputs []Input
+}
+
+// addSite adds to fi the site that build makes of the inputs at nc, or records
+// why they are not switched.
+func (b *builder) addSite(fi *fileInfo, nc nodeContext, inputs []Input, build func(*fileInfo, nodeContext, []Input) (*site, string)) {
+	s, reason := build(fi, nc, inputs)
+	if s == nil {
+		b.fallbackAll(inputs, reason)
+
+		return
+	}
+
+	fi.sites = append(fi.sites, s)
+
+	for _, rej := range s.rejected {
+		b.plan.Fallback[rej.in.Index] = rej.reason
 	}
 }
 
