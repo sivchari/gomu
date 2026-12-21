@@ -18,6 +18,8 @@ import (
 // statement. Where the new text has another number of lines than the text it
 // replaces, a line directive tells the compiler where the original continues,
 // so that panics and test failures report the lines of the original file.
+// Where a loop that has one variable for all its iterations follows, there is
+// none, as it would give the loop one for each (see loopFollows).
 func ApplyMutantToSourceKeepingLines(src []byte, filename string, mutant Mutant) ([]byte, error) {
 	pristineSet := token.NewFileSet()
 
@@ -72,7 +74,8 @@ func ApplyMutantToSourceKeepingLines(src []byte, filename string, mutant Mutant)
 	out = append(out, src[:start]...)
 	out = append(out, text.Bytes()...)
 
-	if bytes.Count(text.Bytes(), []byte{'\n'}) != bytes.Count(src[start:end], []byte{'\n'}) {
+	if bytes.Count(text.Bytes(), []byte{'\n'}) != bytes.Count(src[start:end], []byte{'\n'}) &&
+		!loopFollows(filename, pristine, pristineSet.File(pristine.FileStart), end) {
 		pos := pristineSet.PositionFor(pristine.FileStart+token.Pos(end), false)
 		out = fmt.Appendf(out, "/*line :%d:%d*/", pos.Line, pos.Column)
 	}
