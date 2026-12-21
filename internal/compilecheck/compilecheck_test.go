@@ -1,9 +1,11 @@
 package compilecheck
 
 import (
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sivchari/gomu/internal/analysis"
@@ -259,5 +261,60 @@ func TestChecker_Check_Concurrent(t *testing.T) {
 				t.Errorf("Check() = %v (%q), want Fails", got.Verdict, got.Message)
 			}
 		})
+	}
+}
+
+// TestChecker_Check_ConcurrentLeavesFileSetUnchanged runs many checks of
+// different files of one package at once, and verifies each verdict and that
+// the shared file set holds only the original files afterwards.
+func TestChecker_Check_ConcurrentLeavesFileSetUnchanged(t *testing.T) {
+	const other = "package m\n\nfunc Double(x int) int { return x * 2 }\n"
+
+	dir, checker := loadModule(t, map[string]string{"m.go": base, "other.go": other})
+
+	pkg, err := checker.bc.LoadPackage(filepath.Join(dir, "m.go"))
+	if err != nil {
+		t.Fatalf("LoadPackage: %v", err)
+	}
+
+	count := func() int {
+		n := 0
+
+		pkg.Fset.Iterate(func(*token.File) bool {
+			n++
+
+			return true
+		})
+
+		return n
+	}
+
+	before := count()
+
+	var wg sync.WaitGroup
+
+	for i := range 32 {
+		wg.Go(func() {
+			path, src, bad := filepath.Join(dir, "m.go"), base, strings.Replace(base, "return err\n", "return nil\n", 1)
+			if i%2 == 1 {
+				path, src, bad = filepath.Join(dir, "other.go"), other, strings.Replace(other, "x * 2", "\"x\"", 1)
+			}
+
+			for range 4 {
+				if got := checker.Check(path, []byte(src)); got.Verdict != Compiles {
+					t.Errorf("Check(%s) = %v (%q), want Compiles", filepath.Base(path), got.Verdict, got.Message)
+				}
+
+				if got := checker.Check(path, []byte(bad)); got.Verdict != Fails {
+					t.Errorf("Check(%s, bad) = %v (%q), want Fails", filepath.Base(path), got.Verdict, got.Message)
+				}
+			}
+		})
+	}
+
+	wg.Wait()
+
+	if after := count(); after != before {
+		t.Errorf("file set holds %d files after the checks, want %d", after, before)
 	}
 }

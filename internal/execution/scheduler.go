@@ -11,7 +11,6 @@ import (
 const (
 	prioRun = iota
 	prioBuild
-	prioCheck
 	numPrios
 )
 
@@ -62,16 +61,29 @@ func (s *scheduler) work() {
 		}
 
 		s.execute(job)
-
-		s.mu.Lock()
-		s.pending--
-
-		if s.pending == 0 {
-			s.cond.Broadcast()
-		}
-
-		s.mu.Unlock()
+		s.release()
 	}
+}
+
+// hold counts work that happens outside the scheduler as pending, so run does
+// not return while it may still submit jobs. Every hold must be followed by
+// one release, after the last job the work submits.
+func (s *scheduler) hold() {
+	s.mu.Lock()
+	s.pending++
+	s.mu.Unlock()
+}
+
+// release ends a hold, or accounts for a job that has finished.
+func (s *scheduler) release() {
+	s.mu.Lock()
+	s.pending--
+
+	if s.pending == 0 {
+		s.cond.Broadcast()
+	}
+
+	s.mu.Unlock()
 }
 
 // next blocks until a job is available, or reports false once everything is

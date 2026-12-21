@@ -284,7 +284,9 @@ func (e *Engine) warnf(format string, args ...any) {
 
 // RunAll runs the tests of every mutant, workers at a time, and returns the
 // results in the order of mutants. Mutants of all packages share one queue, so
-// the build of one package overlaps with the test runs of another.
+// the build of one package overlaps with the test runs of another. workers
+// bounds the test processes and builds; the compile checks that come before
+// them use as many goroutines as there are CPUs (see scheduleSchemata).
 //
 // onResult, if not nil, is called once per mutant as soon as its result is
 // known, possibly from several goroutines at once. When ctx ends, running
@@ -333,6 +335,7 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 	}
 
 	r.sched.run(workers)
+	r.checks.wait()
 
 	if err := ctx.Err(); err != nil {
 		return r.results, fmt.Errorf("interrupted: %w", err)
@@ -355,6 +358,8 @@ type run struct {
 
 	onResult func(int, mutation.Result)
 	sched    *scheduler
+	// checks runs the compile checks, apart from the scheduler's workers.
+	checks checkPool
 
 	testBinArgs []string
 	ownTimeout  bool
@@ -522,17 +527,35 @@ func (r *run) failPackage(g *pkgRun, base mutation.Result, engine string) {
 	}
 }
 
-// scheduleSchemata groups the mutants by package and queues their compile
-// checks; the rest follows from the jobs that finish.
+// scheduleSchemata groups the mutants by package and starts their compile
+// checks on r.checks; the rest follows from the jobs that finish.
+//
+// The checks run on runtime.GOMAXPROCS goroutines whatever the number of
+// workers is: workers bound the test processes and builds, whereas a check is
+// in-process CPU work that is only limited by the cores. Each package holds
+// the scheduler (see scheduler.hold) until its last check has queued its
+// build, so the build starts as soon as the package is checked, and run only
+// returns when no check or job is left. A cancelled context makes the
+// remaining checks return at once. The shared state a check touches is safe
+// for concurrent use: compilecheck.Checker, the token.FileSet it adds to and
+// removes from, and the overlay's reads of the source.
 func (r *run) scheduleSchemata() {
+	var tasks []func()
+
 	for _, g := range r.groups() {
 		g.verdicts = make([]compilecheck.Result, len(g.members))
 		g.checks.Store(int64(len(g.members)))
 
+		// The package's build is queued by its last check, which may come
+		// after the scheduler has run out of other jobs.
+		r.sched.hold()
+
 		for k := range g.members {
-			r.sched.submit(prioCheck, func() { r.check(g, k) })
+			tasks = append(tasks, func() { r.sched.execute(func() { r.check(g, k) }) })
 		}
 	}
+
+	r.checks.start(runtime.GOMAXPROCS(0), tasks)
 }
 
 // check decides whether member k of g compiles, and queues the package's
@@ -541,6 +564,7 @@ func (r *run) check(g *pkgRun, k int) {
 	defer func() {
 		if g.checks.Add(-1) == 0 {
 			r.sched.submit(prioBuild, func() { r.build(g) })
+			r.sched.release()
 		}
 	}()
 
