@@ -126,6 +126,9 @@ type site struct {
 	// fnBody is the body of the function that contains the site, when that
 	// function returns values.
 	fnBody *ast.BlockStmt
+	// post is set for the post statement of a for loop, which is written as the
+	// call of a function literal that holds the statements of the site.
+	post bool
 
 	kids  []*site // directly nested live sites, ordered by start
 	spans []span  // where the site was written in the rewritten file
@@ -499,9 +502,11 @@ func (b *builder) unary(s *site, n *ast.UnaryExpr) string {
 
 // assign prepares a site for a compound assignment.
 func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
-	if !nc.inStmtList {
+	if !nc.inStmtList && !nc.inPost {
 		return reasonNotInBlock
 	}
+
+	s.post = nc.inPost
 
 	if reason := s.takeRemoval(typeAssignRemoval); reason != "" {
 		return reason
@@ -550,9 +555,11 @@ func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
 
 // incDec prepares a site for x++ and x--.
 func (b *builder) incDec(s *site, n *ast.IncDecStmt, nc nodeContext) string {
-	if !nc.inStmtList {
+	if !nc.inStmtList && !nc.inPost {
 		return reasonNotInBlock
 	}
+
+	s.post = nc.inPost
 
 	if reason := s.takeRemoval(typeStmtRemoval); reason != "" {
 		return reason

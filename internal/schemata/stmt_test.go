@@ -352,6 +352,8 @@ type ownBuildResult struct {
 	reasons  map[string][]string
 	// compared is the number of mutants that also compile on their own.
 	compared int
+	// original is what the tests print with no mutant switched on.
+	original string
 }
 
 // compareWithOwnBuilds rewrites the module of src and test, and runs every
@@ -360,7 +362,14 @@ type ownBuildResult struct {
 func compareWithOwnBuilds(t *testing.T, src, test string, include func(Input) bool) ownBuildResult {
 	t.Helper()
 
-	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": src, "a_test.go": test})
+	return compareWithOwnBuildsIn(t, testGoMod, src, test, include)
+}
+
+// compareWithOwnBuildsIn is compareWithOwnBuilds for the module with go.mod.
+func compareWithOwnBuildsIn(t *testing.T, goMod, src, test string, include func(Input) bool) ownBuildResult {
+	t.Helper()
+
+	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": src, "a_test.go": test, "go.mod": goMod})
 	install(t, plan)
 
 	bin := compileTests(t, dir)
@@ -375,7 +384,10 @@ func compareWithOwnBuilds(t *testing.T, src, test string, include func(Input) bo
 		id int
 	}
 
-	res := ownBuildResult{plan: plan, inputs: inputs, switched: map[string]int{}, reasons: map[string][]string{}}
+	res := ownBuildResult{
+		plan: plan, inputs: inputs, switched: map[string]int{}, reasons: map[string][]string{},
+		original: summarize(original, true).lines,
+	}
 
 	jobs := make([]job, 0, len(inputs))
 
@@ -653,7 +665,6 @@ func TestBuild_LeavesWhatItCannotSwitch(t *testing.T) {
 		{"a := [...]string{2:", "2", "3", "array or slice literal"},
 		{"switch i {", "", "", ""},
 		{"A int", "`json:\"a\"`", "\"\"", "struct tag"},
-		{"for i := 0; i < 2; i++ {", "i++", "<removed>", "not a statement of a block"},
 		{"return 2.5, 3", "2.5", "0", "float literal returned as an interface"},
 	} {
 		if tc.original == "" {

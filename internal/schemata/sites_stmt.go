@@ -79,9 +79,11 @@ func (b *builder) caseBody(s *site, n *ast.CaseClause) string {
 
 // removal prepares a site for a statement that is removed and nothing else.
 func (b *builder) removal(s *site, nc nodeContext, typ string) string {
-	if !nc.inStmtList {
+	if !nc.inStmtList && !nc.inPost {
 		return reasonNotInBlock
 	}
+
+	s.post = nc.inPost
 
 	if reason := s.takeRemoval(typ); reason != "" {
 		return reason

@@ -128,6 +128,9 @@ type nodeContext struct {
 	// inStmtList reports that node is a statement of a block or of a case
 	// clause, where an if statement may stand in its place.
 	inStmtList bool
+	// inPost reports that node is the post statement of a for statement, where
+	// only a simple statement may stand.
+	inPost bool
 	// parents are the ancestors of node, the outermost first.
 	parents []ast.Node
 }
@@ -347,7 +350,7 @@ func (b *builder) collect(inputs []Input) {
 			if start, end, ok := offsets(fi.tok, n); ok {
 				k := nodeKey{start, end, kindOf(n)}
 				if _, want := wanted[k]; want {
-					found[k] = nodeContext{node: n, inStmtList: inStmtList(n, stack), parents: slices.Clone(stack)}
+					found[k] = nodeContext{node: n, inStmtList: inStmtList(n, stack), inPost: inPost(n, stack), parents: slices.Clone(stack)}
 				}
 			}
 
@@ -794,6 +797,18 @@ func offsets(f *token.File, n ast.Node) (start, end int, ok bool) {
 	}
 
 	return f.Offset(pos), f.Offset(endPos), true
+}
+
+// inPost reports whether n, with ancestors, is the post statement of a for
+// statement.
+func inPost(n ast.Node, ancestors []ast.Node) bool {
+	if len(ancestors) == 0 {
+		return false
+	}
+
+	loop, ok := ancestors[len(ancestors)-1].(*ast.ForStmt)
+
+	return ok && loop.Post == n
 }
 
 // inStmtList reports whether n, with ancestors, is a statement of a statement
