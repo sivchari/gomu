@@ -3,8 +3,10 @@ package execution
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -376,4 +378,41 @@ func TestRunAll_VerifyComparesWithTheOverlay(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestRunAll_CancelledRunStopsTheChecksAndLeaksNothing verifies that a run
+// whose context has ended returns, reports every mutant as not executed, and
+// leaves no check goroutine behind.
+func TestRunAll_CancelledRunStopsTheChecksAndLeaksNothing(t *testing.T) {
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
+	e := engineFor(t, bc, ModeSchemata, "-short")
+
+	before := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	results, err := e.RunAll(ctx, mutants, 1, 60, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("RunAll error = %v, want context.Canceled", err)
+	}
+
+	if len(results) != len(mutants) {
+		t.Fatalf("%d results for %d mutants", len(results), len(mutants))
+	}
+
+	for i, r := range results {
+		if r.Status != mutation.StatusError {
+			t.Errorf("mutant %d: status %s, want %s", i, r.Status, mutation.StatusError)
+		}
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if after := runtime.NumGoroutine(); after > before {
+		t.Errorf("%d goroutines after the run, %d before", after, before)
+	}
 }
