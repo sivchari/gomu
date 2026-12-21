@@ -26,3 +26,9 @@ func TestShift(t *testing.T) {
 		t.Error("Shift")
 	}
 }
+
+func TestHalf(t *testing.T) {
+	if Half(100, 6) != 53 {
+		t.Errorf("Half = %d", Half(100, 6))
+	}
+}

@@ -118,6 +118,13 @@ func Shift(x int) int {
 	return x << (1 + 2)
 }
 
+// Half shifts by a literal count, which is converted to uint.
+func Half(x int, n uint8) int {
+	x >>= 1
+
+	return x>>1 + int(n>>1)
+}
+
 // Local has a constant of its own.
 func Local() int {
 	const c = 4 + 4
@@ -151,6 +158,7 @@ func TestAll(t *testing.T) {
 	out("Ret", fmt.Sprint(Ret()))
 	out("Operand", fmt.Sprint(Operand(1, 2, 255)), fmt.Sprint(Operand(4, 2, 0)))
 		out("Calls", fmt.Sprint(Calls(nil)))
+	out("Half", Half(100, 6))
 	out("Idx", Idx(), len(Arr), K)
 	out("Cond", Cond(), Shift(1), Local(), T{A: 1})
 }
@@ -198,6 +206,7 @@ func TestBuild_ConstantExpressionsActLikeTheirOwnBuilds(t *testing.T) {
 		{"s = append(s, 1+2)", "+", "-"},
 		{"k := map[int]string{1 + 1:", "+", "-"},
 		{"typed(7 / 2)", "/", "*"},
+		{"return x>>1 + int(n>>1)", "1", "0"},
 	} {
 		line := lineOf(t, constExprSrc, tc.needle)
 
@@ -222,6 +231,7 @@ func TestBuild_ConstantExpressionsActLikeTheirOwnBuilds(t *testing.T) {
 		{"return x << (1 + 2)", "+", "-", "constant expression"},
 		{"const c = 4 + 4", "+", "-", "constant expression"},
 		{"A int ", "`json:\"a\"`", `""`, "struct tag"},
+		{"x >>= 1", "1", "2", "type of the literal"},
 	} {
 		line := lineOf(t, constExprSrc, tc.needle)
 
