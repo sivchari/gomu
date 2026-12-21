@@ -42,8 +42,7 @@ func Scale(c, k Celsius) Celsius { return c*k + 32 }
 
 func Timeout(d time.Duration) time.Duration { return d*2 - time.Second }
 
-// Counter counts to n. Its for loop has a post statement, which is built on
-// its own; the guard keeps every mutant of the loop finite.
+// Counter counts to n. The guard keeps every mutant of its for loop finite.
 func Counter(n int) int {
 	c := 0
 

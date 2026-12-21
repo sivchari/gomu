@@ -465,7 +465,7 @@ func Shift(x int) int { return x << 2.0 }
 `
 
 // TestBuild_FallsBackWhereASwitchCannotBeWritten checks that constant
-// expressions, loop clauses and shifts the helper cannot type are left to the
+// expressions and shifts the helper cannot type are left to the
 // overlay path, and that the neighbours are still switched.
 func TestBuild_FallsBackWhereASwitchCannotBeWritten(t *testing.T) {
 	_, _, inputs, plan := buildPlan(t, map[string]string{"a.go": constSrc})
@@ -478,7 +478,6 @@ func TestBuild_FallsBackWhereASwitchCannotBeWritten(t *testing.T) {
 		{"const K", "*", "+", "constant expression"},
 		{"var Arr", "+", "-", "constant expression"},
 		{"const local", "+", "-", "constant expression"},
-		{"i++", "++", "--", "not a statement of a block"},
 		{"x << 2.0", "<<", ">>", "does not compile"},
 	} {
 		line := lineOf(t, constSrc, tc.needle)
@@ -499,7 +498,7 @@ func TestBuild_FallsBackWhereASwitchCannotBeWritten(t *testing.T) {
 	for _, tc := range []struct {
 		needle           string
 		original, mutant string
-	}{{"return x + local", "+", "-"}, {"return 1 << s", "<<", ">>"}, {"y++", "++", "--"}, {"y += v", "+=", "-="}} {
+	}{{"return x + local", "+", "-"}, {"return 1 << s", "<<", ">>"}, {"y++", "++", "--"}, {"y += v", "+=", "-="}, {"i++", "++", "--"}} {
 		line := lineOf(t, constSrc, tc.needle)
 
 		if reason, found := reasonAt(plan, inputs, line, tc.original, tc.mutant); !found || reason != "" {

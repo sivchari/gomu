@@ -201,7 +201,25 @@ func (r *renderer) site(s *site) {
 }
 
 // write emits the rewritten form of s.
+//
+// The post statement of a for loop is a simple statement, so the statements of
+// the site go into a function literal that is called at once. It sees the
+// variables of the loop as the statement itself does, including the copy that
+// each iteration has since Go 1.22.
 func (s *site) write(r *renderer) {
+	if !s.post {
+		s.writeStmts(r)
+
+		return
+	}
+
+	r.lit("func() { ")
+	s.writeStmts(r)
+	r.lit(" }()")
+}
+
+// writeStmts emits s as the statements that take the place of the original one.
+func (s *site) writeStmts(r *renderer) {
 	switch s.form {
 	case formAssign, formIncDec, formBranch, formPlain:
 		s.writeHit(r, "", " ")
