@@ -70,7 +70,7 @@ func compileTests(t *testing.T, dir string) string {
 func runActive(t *testing.T, plan *Plan, bin, dir string, id int) (string, bool) {
 	t.Helper()
 
-	cmd := exec.Command(bin, "-test.v", "-test.count=1")
+	cmd := exec.Command(bin, "-test.v", "-test.count=1", "-test.timeout=10s")
 	cmd.Dir = dir
 
 	cmd.Env = append(os.Environ(), EnvVar+"="+plan.ActiveValue(id))

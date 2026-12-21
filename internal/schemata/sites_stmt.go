@@ -9,7 +9,6 @@ import (
 
 // Reasons a statement or literal is not switched, which are shown to the user.
 const (
-	reasonSwitchBody     = "the body of a switch or select"
 	reasonUnknownLitType = "the type of the literal is unknown"
 	reasonLitTypeName    = "the type of the literal cannot be written"
 )
@@ -39,10 +38,50 @@ func (b *builder) block(s *site, n *ast.BlockStmt, nc nodeContext) string {
 	case *ast.IfStmt, *ast.BlockStmt, *ast.CaseClause, *ast.CommClause, *ast.LabeledStmt:
 		s.form = formBlockWrap
 	case *ast.SwitchStmt, *ast.TypeSwitchStmt, *ast.SelectStmt:
-		return reasonSwitchBody
+		return b.switchBody(s, nc)
 	default:
 		return "the block is not the body of a function or a statement"
 	}
+
+	return ""
+}
+
+// switchBody prepares a site for the body of a switch, type switch or select
+// that is emptied.
+//
+// The site is the whole statement. While the mutant is on, only what an emptied
+// statement still evaluates runs, which is its init statement and tag; the
+// statement as it was is the other branch, so that its labels, breaks and
+// fallthroughs stay where they were.
+func (b *builder) switchBody(s *site, nc nodeContext) string {
+	stmt, ok := nc.parent().(ast.Stmt)
+	if !ok {
+		return reasonUnsupportedMutant
+	}
+
+	if _, labeled := nc.ancestor(1).(*ast.LabeledStmt); labeled {
+		// A label would name the if statement, and no break could end the switch by it.
+		return "a labeled switch or select"
+	}
+
+	if !inStmtList(stmt, nc.parents[:len(nc.parents)-1]) {
+		return reasonNotInBlock
+	}
+
+	if ts, ok := stmt.(*ast.TypeSwitchStmt); ok {
+		if _, declares := ts.Assign.(*ast.AssignStmt); declares {
+			// Emptied, the variable is declared and not used.
+			return "a type switch that declares a variable"
+		}
+	}
+
+	if b.callsRecover(stmt) {
+		return "the code calls recover"
+	}
+
+	s.node = stmt
+	s.start, s.end, _ = offsets(s.file.tok, stmt)
+	s.form = formSwitchEmpty
 
 	return ""
 }
@@ -208,7 +247,7 @@ func (s *site) needsTerminator() bool {
 	}
 
 	switch s.form {
-	case formPlain, formBlockWrap, formCaseBreak:
+	case formPlain, formBlockWrap, formCaseBreak, formSwitchEmpty:
 		return true
 	}
 

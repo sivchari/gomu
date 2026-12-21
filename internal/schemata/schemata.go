@@ -9,9 +9,10 @@
 //
 // The source is edited by inserting text at the byte offsets of the mutated
 // nodes, never by printing the AST again, so the lines of the original are
-// kept. A mutant that cannot be expressed as a switch (a constant expression,
-// the post statement of a for loop, an operand whose type cannot be inferred,
-// and so on) is left out of the plan; the caller runs it the old way.
+// kept. A mutant that cannot be expressed as a switch (a constant that the
+// language requires, an operand whose type cannot be inferred, a labeled
+// switch whose body is emptied, and so on) is left out of the plan; the caller
+// runs it the old way.
 package schemata
 
 import (

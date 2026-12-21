@@ -103,3 +103,23 @@ func TestMulti(t *testing.T) {
 		t.Errorf("Multi = %d", got)
 	}
 }
+
+func TestHead(t *testing.T) {
+	Log = nil
+
+	if Head(4) != 2 || Head(1) != 0 {
+		t.Error("Head")
+	}
+
+	if want := []string{"probe", "probe", "probe", "probe"}; !slices.Equal(Log[:4], want) {
+		t.Errorf("Log = %v", Log)
+	}
+
+	Log = nil
+}
+
+func TestNamed(t *testing.T) {
+	if Named(1) != 3 || Named(2) != 0 {
+		t.Error("Named")
+	}
+}

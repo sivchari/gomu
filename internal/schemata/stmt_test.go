@@ -331,7 +331,9 @@ func runOverlayWay(t *testing.T, dir, src string, in Input) (res result, built b
 		return result{}, false
 	}
 
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", ".")
+	// An emptied select blocks for good: the timeout ends the run, with the same
+	// message however it is built.
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-timeout=10s", ".")
 	cmd.Dir = work
 
 	out, err := cmd.CombinedOutput()
@@ -429,9 +431,9 @@ func compareWithOwnBuildsIn(t *testing.T, goMod, src, test string, include func(
 
 			compared.Add(1)
 
-			mine, _ := runActive(t, plan, bin, dir, j.id)
+			mine, mineOK := runActive(t, plan, bin, dir, j.id)
 
-			got := summarize(mine, !strings.Contains(mine, "FAIL"))
+			got := summarize(mine, mineOK)
 			if got.lines != theirs.lines || got.ok != theirs.ok {
 				t.Errorf("%s (%s at line %d, %s -> %s) differs:\nswitched:\n%s\nok=%v\nbuilt alone:\n%s\nok=%v",
 					j.in.Mutant.Description, j.in.Mutant.Type, j.in.Mutant.Line, j.in.Mutant.Original, j.in.Mutant.Mutated,
@@ -576,7 +578,8 @@ func Stmt() {
 		"{ return };\n\t",
 		"{ continue };\n\t",
 		")) { gomuRT.Hit(7, 7); if gomuRT.Active != ",
-		"case gomuRT.Sel[int](10, gomuRT.Sel[int](11, 1, 0), 2): gomuRT.Hit(9, 9); if gomuRT.Active == ",
+		"gomuRT.Hit(9, 9); if gomuRT.Active == 9 { switch n {} } else { switch n {\n",
+		"case gomuRT.Sel[int](11, gomuRT.Sel[int](12, 1, 0), 2): gomuRT.Hit(10, 10); if gomuRT.Active == ",
 		"{ break };\n\t",
 		"if gomuRT.Active != ",
 	} {
