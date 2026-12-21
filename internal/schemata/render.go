@@ -221,7 +221,7 @@ func (s *site) write(r *renderer) {
 // writeStmts emits s as the statements that take the place of the original one.
 func (s *site) writeStmts(r *renderer) {
 	switch s.form {
-	case formAssign, formIncDec, formBranch, formPlain:
+	case formAssign, formIncDec, formBranch, formPlain, formSwitchEmpty:
 		s.writeHit(r, "", " ")
 	}
 
@@ -316,6 +316,8 @@ func (s *site) writeForm(r *renderer) {
 		s.writeHit(r, " ", "")
 		r.lit(" if gomuRT.Active == %d { break };", s.lo())
 		r.text(colon, s.end, s.kids)
+	case formSwitchEmpty:
+		s.writeSwitchEmpty(r)
 	case formSel:
 		for _, v := range s.vars {
 			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
@@ -327,6 +329,36 @@ func (s *site) writeForm(r *renderer) {
 			r.lit(", %s)", s.vars[i].text)
 		}
 	}
+}
+
+// writeSwitchEmpty writes the statement of s twice: emptied while the mutant is
+// on, and as it is otherwise.
+func (s *site) writeSwitchEmpty(r *renderer) {
+	var body *ast.BlockStmt
+
+	switch n := s.node.(type) {
+	case *ast.SwitchStmt:
+		body = n.Body
+	case *ast.TypeSwitchStmt:
+		body = n.Body
+	case *ast.SelectStmt:
+		body = n.Body
+	}
+
+	open := r.fi.tok.Offset(body.Lbrace)
+
+	r.lit("if gomuRT.Active == %d { ", s.lo())
+	r.text(s.start, open, s.kids)
+	r.lit("{} } else { ")
+
+	// What follows is the original again, wherever the text before it ended.
+	if bytes.IndexByte(r.fi.src[s.start:open], '\n') >= 0 {
+		pos := r.fi.tok.PositionFor(r.fi.tok.Pos(s.start), false)
+		r.lit("/*line :%d:%d*/", pos.Line, pos.Column)
+	}
+
+	r.text(s.start, s.end, s.kids)
+	r.lit(" }")
 }
 
 // writeHit writes the statement that marks a pass over s, with lead in front

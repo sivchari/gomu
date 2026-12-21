@@ -63,6 +63,7 @@ const (
 	formBlockContinue             // { if gomuRT.Active == id { continue }; ... }
 	formCaseBreak                 // case x: if gomuRT.Active == id { break }; ...
 	formSel                       // gomuRT.Sel[T](id, orig, alt)
+	formSwitchEmpty               // if gomuRT.Active == id { switch init; tag {} } else { switch ... }
 )
 
 // variant is one mutant of a site.

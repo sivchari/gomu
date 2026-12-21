@@ -211,3 +211,45 @@ func Multi(a, b int) int {
 
 	return n + Where()
 }
+
+func probe(n int) int {
+	note("probe")
+
+	return n
+}
+
+// Head has a switch whose init statement and tag are evaluated even when its
+// body is removed, and case expressions that are not.
+func Head(n int) int {
+	r := 0
+
+	switch x := probe(n); probe(x + 1) {
+	case probe(4):
+		r = 1
+	case probe(5):
+		r = 2
+	}
+
+	return r
+}
+
+// Named has a switch that a labeled break leaves, which stays as it is.
+func Named(n int) int {
+	r := 0
+
+outer:
+	switch n {
+	case 1:
+		for i := 0; i < 5; i++ {
+			r++
+
+			if i == 2 {
+				break outer
+			}
+		}
+
+		r += 100
+	}
+
+	return r
+}
