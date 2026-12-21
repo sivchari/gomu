@@ -48,3 +48,8 @@ var Arr [K + 1]int
 func Shift(x int) int {
 	return x << (1 + 2)
 }
+
+// Half shifts by a literal count, which is converted to uint.
+func Half(x int, n uint8) int {
+	return x>>1 + int(n>>1)
+}

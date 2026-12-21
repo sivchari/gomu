@@ -160,6 +160,15 @@ func (b *builder) literal(s *site, n *ast.BasicLit, nc nodeContext) string {
 	}
 
 	for i := range s.vars {
+		if b.isShiftCount(n, nc) {
+			// go/types leaves the count untyped; the language converts a
+			// constant count to uint.
+			s.vars[i].typ = "uint"
+			s.vars[i].text = s.vars[i].in.Mutant.Mutated
+
+			continue
+		}
+
 		if reason := b.setLiteral(s.file, &s.vars[i], n); reason != "" {
 			return reason
 		}
@@ -168,6 +177,19 @@ func (b *builder) literal(s *site, n *ast.BasicLit, nc nodeContext) string {
 	s.form = formSel
 
 	return ""
+}
+
+// isShiftCount reports whether the literal n is the count of a shift
+// expression and go/types has left it untyped. A shift assignment is not one:
+// its operator is replaced by others that give the count another type.
+func (b *builder) isShiftCount(n *ast.BasicLit, nc nodeContext) bool {
+	if t := b.typeOf(n); t == nil || !isUntyped(t) {
+		return false
+	}
+
+	p, ok := nc.parent().(*ast.BinaryExpr)
+
+	return ok && (p.Op == token.SHL || p.Op == token.SHR) && p.Y == ast.Expr(n)
 }
 
 // setLiteral records on v the value and the type that replace lit.
