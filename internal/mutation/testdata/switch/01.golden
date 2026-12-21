@@ -1,7 +1,9 @@
 package sample
 
 func classify(x int) string {
+	switch x {
 
+	}
 }
 
 func tagless(x int) string {

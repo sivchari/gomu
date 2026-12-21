@@ -5,5 +5,5 @@ func logical(a, b bool) bool {
 	_ = a || b
 	_ = !a
 
-	return (a && b)
+	return !(a || b)
 }

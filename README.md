@@ -293,6 +293,7 @@ testdata/
 
 ### Empty Block Mutations
 - Remove all statements inside a block (e.g. `{ ... }` becomes `{}`)
+- The body of a function or function literal that returns values is not emptied (it can only fail with `missing return`); the blocks nested in it still are
 
 ### Assignment Removal Mutations
 - Remove assignment statements (`=`, `+=`, ...; short variable declarations `:=` are not targeted)

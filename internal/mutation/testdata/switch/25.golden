@@ -16,7 +16,7 @@ func tagless(x int) string {
 	case x > 0:
 		return "positive"
 	default:
-		return ""
+		return "non-positive"
 	}
 }
 
@@ -24,7 +24,7 @@ func withNilCase(err error) error {
 	switch err {
 	case nil:
 	default:
-		return err
+
 	}
 
 	return nil

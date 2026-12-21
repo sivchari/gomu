@@ -9,7 +9,7 @@ func returnFalse() bool {
 }
 
 func returnInt() int {
-
+	return 43
 }
 
 func returnFloatVal() float64 {

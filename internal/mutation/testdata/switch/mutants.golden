@@ -1,29 +1,26 @@
-01	3:29	empty_block	"{...}" -> "{}"	Remove all statements in block
-02	4:11	empty_block	"{...}" -> "{}"	Remove all statements in block
-03	5:2	switch_case_body_removal	"case 1, 2" -> "<removed>"	Remove statements in "case 1, 2" case
-04	5:7	boundary_value	"1" -> "0"	Replace integer literal 1 with 0
-05	5:7	boundary_value	"1" -> "2"	Replace integer literal 1 with 2
-06	5:10	boundary_value	"2" -> "1"	Replace integer literal 2 with 1
-07	5:10	boundary_value	"2" -> "3"	Replace integer literal 2 with 3
-08	7:2	switch_case_body_removal	"case 3" -> "<removed>"	Remove statements in "case 3" case
-09	7:7	boundary_value	"3" -> "2"	Replace integer literal 3 with 2
-10	7:7	boundary_value	"3" -> "4"	Replace integer literal 3 with 4
-11	8:3	return_zero_value	"\"small\"" -> "\"\""	Replace return "small" with return ""	[return+string_literal]
-12	9:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
-13	10:3	return_zero_value	"\"large\"" -> "\"\""	Replace return "large" with return ""	[return+string_literal]
-14	14:28	empty_block	"{...}" -> "{}"	Remove all statements in block
-15	15:9	empty_block	"{...}" -> "{}"	Remove all statements in block
-16	16:2	switch_case_body_removal	"case x > 0" -> "<removed>"	Remove statements in "case x > 0" case
-17	16:7	conditional_binary	">" -> "!="	Replace > with !=
-18	16:7	conditional_binary	">" -> "<"	Replace > with <
-19	16:7	conditional_binary	">" -> "<="	Replace > with <=
-20	16:7	conditional_binary	">" -> "=="	Replace > with ==
-21	16:7	conditional_binary	">" -> ">="	Replace > with >=
-22	16:11	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
-23	17:3	return_zero_value	"\"positive\"" -> "\"\""	Replace return "positive" with return ""	[return+string_literal]
-24	18:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
-25	19:3	return_zero_value	"\"non-positive\"" -> "\"\""	Replace return "non-positive" with return ""	[return+string_literal]
-26	23:35	empty_block	"{...}" -> "{}"	Remove all statements in block
-27	24:13	empty_block	"{...}" -> "{}"	Remove all statements in block
-28	26:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
-29	27:3	error_nilify	"err" -> "nil"	Replace return err with return nil
+01	4:11	empty_block	"{...}" -> "{}"	Remove all statements in block
+02	5:2	switch_case_body_removal	"case 1, 2" -> "<removed>"	Remove statements in "case 1, 2" case
+03	5:7	boundary_value	"1" -> "0"	Replace integer literal 1 with 0
+04	5:7	boundary_value	"1" -> "2"	Replace integer literal 1 with 2
+05	5:10	boundary_value	"2" -> "1"	Replace integer literal 2 with 1
+06	5:10	boundary_value	"2" -> "3"	Replace integer literal 2 with 3
+07	7:2	switch_case_body_removal	"case 3" -> "<removed>"	Remove statements in "case 3" case
+08	7:7	boundary_value	"3" -> "2"	Replace integer literal 3 with 2
+09	7:7	boundary_value	"3" -> "4"	Replace integer literal 3 with 4
+10	8:3	return_zero_value	"\"small\"" -> "\"\""	Replace return "small" with return ""	[return+string_literal]
+11	9:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
+12	10:3	return_zero_value	"\"large\"" -> "\"\""	Replace return "large" with return ""	[return+string_literal]
+13	15:9	empty_block	"{...}" -> "{}"	Remove all statements in block
+14	16:2	switch_case_body_removal	"case x > 0" -> "<removed>"	Remove statements in "case x > 0" case
+15	16:7	conditional_binary	">" -> "!="	Replace > with !=
+16	16:7	conditional_binary	">" -> "<"	Replace > with <
+17	16:7	conditional_binary	">" -> "<="	Replace > with <=
+18	16:7	conditional_binary	">" -> "=="	Replace > with ==
+19	16:7	conditional_binary	">" -> ">="	Replace > with >=
+20	16:11	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
+21	17:3	return_zero_value	"\"positive\"" -> "\"\""	Replace return "positive" with return ""	[return+string_literal]
+22	18:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
+23	19:3	return_zero_value	"\"non-positive\"" -> "\"\""	Replace return "non-positive" with return ""	[return+string_literal]
+24	24:13	empty_block	"{...}" -> "{}"	Remove all statements in block
+25	26:2	switch_case_body_removal	"default" -> "<removed>"	Remove statements in "default" case
+26	27:3	error_nilify	"err" -> "nil"	Replace return err with return nil

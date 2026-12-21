@@ -9,7 +9,7 @@ func returnFalse() bool {
 }
 
 func returnInt() int {
-	return 41
+	return 42
 }
 
 func returnFloatVal() float64 {
@@ -17,7 +17,7 @@ func returnFloatVal() float64 {
 }
 
 func returnString() string {
-	return "s"
+	return ""
 }
 
 func returnIdentNil(x int) (int, error) {

@@ -38,6 +38,14 @@ func Kind(x int) string {
 
 	return ""
 }
+
+func Sign(x int) int {
+	if x > 0 {
+		return 1
+	} else {
+		return -1
+	}
+}
 `
 
 const checkedTest = `package m
@@ -136,8 +144,11 @@ func TestRunSingleMutation_NotViableWithoutGo(t *testing.T) {
 		match  func(mutation.Mutant) bool
 		reason string
 	}{
-		{"emptied body without return", func(m mutation.Mutant) bool {
-			return m.Type == "empty_block" && strings.HasPrefix(m.Description, "Remove all") && m.Line == 5
+		// Emptying the else block leaves an if without else, which does not
+		// end the function. The body of a function with results is never
+		// emptied, so it is not the way to get here.
+		{"emptied else without return", func(m mutation.Mutant) bool {
+			return m.Type == "empty_block" && strings.HasPrefix(m.Description, "Remove all") && m.Line == 33
 		}, "missing return"},
 		{"returned err replaced by nil", func(m mutation.Mutant) bool { return m.Type == "error_nilify" }, "declared and not used"},
 	}

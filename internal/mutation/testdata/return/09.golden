@@ -13,7 +13,7 @@ func returnInt() int {
 }
 
 func returnFloatVal() float64 {
-
+	return 1.5
 }
 
 func returnString() string {
@@ -25,5 +25,5 @@ func returnIdentNil(x int) (int, error) {
 }
 
 func returnTwo() (int, string) {
-	return 0, "a"
+	return 1, "a"
 }

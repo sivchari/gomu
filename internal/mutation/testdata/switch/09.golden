@@ -4,7 +4,7 @@ func classify(x int) string {
 	switch x {
 	case 1, 2:
 		fallthrough
-	case 2:
+	case 4:
 		return "small"
 	default:
 		return "large"
