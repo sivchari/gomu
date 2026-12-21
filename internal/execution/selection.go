@@ -609,6 +609,21 @@ func (rc *recorder) giveUp(reason string) {
 	rc.r.e.warnf("Warning: every test runs for each mutant of %s: %s\n", rc.g.dir, reason)
 }
 
+// selectedLimit returns how long a run of selected tests may take, which took
+// when they were recorded. The time of each test was measured in a process of
+// its own, with the recording on, so the sum over many tests is far more than
+// the tests take in one process: a package whose tests took one second ran its
+// mutants for half a minute. A part of the tests cannot need more than all of
+// them, whose time without a mutant is known, so that bounds the limit.
+func (r *run) selectedLimit(plan *builtPlan, took time.Duration) time.Duration {
+	limit := r.limit(took)
+	if plan.limit > 0 {
+		limit = min(limit, plan.limit)
+	}
+
+	return limit
+}
+
 // loopLimit returns how often a run may pass the site of its mutant when the
 // test passed it count times without one.
 func loopLimit(count int64) int64 {
@@ -663,7 +678,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		dir:        g.dir,
 		args:       args,
 		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-		timeout:    r.limit(took),
+		timeout:    r.selectedLimit(plan, took),
 		ownTimeout: r.ownTimeout,
 	})
 
@@ -706,7 +721,7 @@ func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutati
 		dir:        g.dir,
 		args:       append(slices.Clone(r.testBinArgs), runPattern(prior)),
 		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-		timeout:    r.limit(sel.units[sel.passes[key][at].unit].took),
+		timeout:    r.selectedLimit(plan, sel.units[sel.passes[key][at].unit].took),
 		ownTimeout: r.ownTimeout,
 	})
 
