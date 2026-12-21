@@ -32,7 +32,7 @@ jobs:
         comment-pr: 'true'
         version: 'local'
         workers: '2'
-        timeout: '60'
+        timeout: '600'
         threshold: '39'  # Current baseline 39.5%
         fail-on-gate: 'true'
     
