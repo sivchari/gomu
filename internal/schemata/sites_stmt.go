@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 )
 
 // Reasons a statement or literal is not switched, which are shown to the user.
@@ -113,7 +114,7 @@ func (b *builder) literal(s *site, n *ast.BasicLit, nc nodeContext) string {
 		}
 	}
 
-	if reason := b.literalContext(n, nc); reason != "" {
+	if reason := b.valueContext(n, nc); reason != "" {
 		return reason
 	}
 
@@ -146,11 +147,11 @@ func (b *builder) setLiteral(fi *fileInfo, v *variant, lit *ast.BasicLit) string
 	return ""
 }
 
-// literalContext reports why the literal n cannot be replaced by a call, or
-// "". A call is not a constant, so a literal that has to be one, or that is
-// part of a constant expression which the compiler evaluates with more
-// precision than the type of the literal has, stays as it is.
-func (b *builder) literalContext(n *ast.BasicLit, nc nodeContext) string {
+// valueContext reports why the constant e, which stands where nc says, cannot be
+// replaced by a call, or "". A call is not a constant, so a value that has to be
+// one, or that is part of a constant expression which the compiler evaluates
+// with more precision than the type of the value has, stays as it is.
+func (b *builder) valueContext(e ast.Expr, nc nodeContext) string {
 	switch p := nc.parent().(type) {
 	case *ast.ImportSpec:
 		return "an import path"
@@ -159,13 +160,17 @@ func (b *builder) literalContext(n *ast.BasicLit, nc nodeContext) string {
 	case *ast.ArrayType:
 		return "an array length"
 	case *ast.CaseClause:
-		return "a case value"
+		// Case values need not be constants, and a constant is converted to
+		// the type of the tag as an argument is to the type of its parameter.
+		if _, ok := nc.ancestor(2).(*ast.SwitchStmt); !ok || !slices.Contains(p.List, e) {
+			return "a case of a type switch"
+		}
 	case *ast.ValueSpec:
 		if decl, ok := nc.ancestor(1).(*ast.GenDecl); ok && decl.Tok == token.CONST {
 			return "a constant declaration"
 		}
 	case *ast.KeyValueExpr:
-		if p.Key != ast.Expr(n) {
+		if p.Key != e {
 			break
 		}
 
