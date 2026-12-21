@@ -2,7 +2,7 @@ package sample
 
 func classify(x int) string {
 	switch x {
-	case 0, 2:
+	case 2, 2:
 		fallthrough
 	case 3:
 		return "small"

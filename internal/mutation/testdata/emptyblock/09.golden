@@ -1,8 +1,8 @@
 package sample
 
 func emptyBlock(n int) int {
-	if n > 1 {
-		n++
+	if n > 0 {
+
 	}
 
 	{

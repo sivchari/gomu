@@ -13,8 +13,8 @@ func classify(x int) string {
 
 func tagless(x int) string {
 	switch {
-	case x >= 0:
-		return "positive"
+	case x > 0:
+		return ""
 	default:
 		return "non-positive"
 	}

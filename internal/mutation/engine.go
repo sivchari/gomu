@@ -211,6 +211,7 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 	var allMutants []Mutant
 
 	syntactic := syntacticStatements(fileInfo.FileAST)
+	valueBodies := valueFuncBodies(fileInfo.FileAST)
 
 	// Walk the AST and apply mutators
 	ast.Inspect(fileInfo.FileAST, func(node ast.Node) bool {
@@ -231,6 +232,11 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 		}
 
 		for _, mutator := range e.mutators {
+			// Emptying such a body always fails with "missing return".
+			if valueBodies[node] && mutator.Name() == emptyBlockMutatorName {
+				continue
+			}
+
 			if mutator.CanMutate(node) {
 				mutants := mutator.Mutate(node, fileInfo.FileSet)
 
@@ -297,6 +303,34 @@ func syntacticStatements(file *ast.File) map[ast.Node]bool {
 			}
 		case *ast.TypeSwitchStmt:
 			found[n.Assign] = true
+		}
+
+		return true
+	})
+
+	return found
+}
+
+// valueFuncBodies returns the bodies of the functions and function literals
+// that declare results.
+func valueFuncBodies(file *ast.File) map[ast.Node]bool {
+	found := make(map[ast.Node]bool)
+
+	ast.Inspect(file, func(n ast.Node) bool {
+		var (
+			ft   *ast.FuncType
+			body *ast.BlockStmt
+		)
+
+		switch n := n.(type) {
+		case *ast.FuncDecl:
+			ft, body = n.Type, n.Body
+		case *ast.FuncLit:
+			ft, body = n.Type, n.Body
+		}
+
+		if body != nil && ft.Results != nil && len(ft.Results.List) > 0 {
+			found[body] = true
 		}
 
 		return true

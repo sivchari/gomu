@@ -1,7 +1,7 @@
 package example
 
 func process(err error) error {
-	if false {
+	if true {
 		return err
 	}
 

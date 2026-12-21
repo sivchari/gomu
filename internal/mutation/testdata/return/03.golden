@@ -5,11 +5,11 @@ func returnTrue() bool {
 }
 
 func returnFalse() bool {
-
+	return false
 }
 
 func returnInt() int {
-	return 42
+	return 0
 }
 
 func returnFloatVal() float64 {

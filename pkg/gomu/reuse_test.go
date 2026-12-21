@@ -38,6 +38,10 @@ func TestAdd(t *testing.T) {
 import "example.com/proj/lib"
 
 func Sum3(a, b, c int) int {
+	if a < 0 {
+		return 0
+	}
+
 	return lib.Add(lib.Add(a, b), c)
 }
 `
@@ -314,8 +318,6 @@ func TestRun_ChangeInATestFileRerunsThePackage(t *testing.T) {
 
 	requireOK(t, runProject(t, project, &RunOptions{}))
 
-	// lib is edited rather than app: app has no mutant that its tests decide
-	// (the only one does not compile), which a test change no longer touches.
 	writeProjectFile(t, project, "lib/lib_test.go", strings.Replace(libTest, "Add(2, 3) != 5", "Add(3, 2) != 5", 1))
 
 	second := runProject(t, project, &RunOptions{})

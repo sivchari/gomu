@@ -15,6 +15,9 @@ const (
 
 // EmptyBlockMutator empties the body of a block statement, testing whether the
 // statements inside the block are properly covered by tests.
+//
+// The engine does not offer it the body of a function that returns values,
+// which never compiles once emptied.
 type EmptyBlockMutator struct {
 }
 

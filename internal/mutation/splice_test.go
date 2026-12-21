@@ -280,7 +280,8 @@ func TestApplyMutantToSourceKeepingLines_KeepsTheLinesAfterARemoval(t *testing.T
 		}
 	}
 
-	if removals < 5 {
+	// Target returns a value, so its whole body is not emptied.
+	if removals < 4 {
 		t.Errorf("only %d removals were checked", removals)
 	}
 }
