@@ -342,11 +342,25 @@ func runOverlayWay(t *testing.T, dir, src string, in Input) (res result, built b
 	return summarize(string(out), err == nil), true
 }
 
-// TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds runs every mutant
-// that removes code or replaces a literal twice, switched on in the one build
-// and built by itself, and compares what the tests print.
-func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
-	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": stmtSrc, "a_test.go": stmtTest})
+// ownBuildResult is what compareWithOwnBuilds found out about a fixture.
+type ownBuildResult struct {
+	plan   *Plan
+	inputs []Input
+	// switched counts the compared mutants by type and reasons lists why the
+	// others of the same types are built on their own.
+	switched map[string]int
+	reasons  map[string][]string
+	// compared is the number of mutants that also compile on their own.
+	compared int
+}
+
+// compareWithOwnBuilds rewrites the module of src and test, and runs every
+// switched mutant of a.go that include accepts twice, switched on in the one
+// build and built by itself, comparing what the tests print.
+func compareWithOwnBuilds(t *testing.T, src, test string, include func(Input) bool) ownBuildResult {
+	t.Helper()
+
+	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": src, "a_test.go": test})
 	install(t, plan)
 
 	bin := compileTests(t, dir)
@@ -356,31 +370,28 @@ func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
 		t.Fatalf("the original fails:\n%s", original)
 	}
 
-	want := summarize(original, true)
-
 	type job struct {
 		in Input
 		id int
 	}
 
+	res := ownBuildResult{plan: plan, inputs: inputs, switched: map[string]int{}, reasons: map[string][]string{}}
+
 	jobs := make([]job, 0, len(inputs))
 
-	switched := map[string]int{}
-	reasons := map[string][]string{}
-
 	for _, in := range inputs {
-		if !stmtTypes[in.Mutant.Type] || filepath.Base(in.Path) != "a.go" {
+		if !include(in) || filepath.Base(in.Path) != "a.go" {
 			continue
 		}
 
 		id, ok := plan.ID[in.Index]
 		if !ok {
-			reasons[in.Mutant.Type] = append(reasons[in.Mutant.Type], plan.Fallback[in.Index])
+			res.reasons[in.Mutant.Type] = append(res.reasons[in.Mutant.Type], plan.Fallback[in.Index])
 
 			continue
 		}
 
-		switched[in.Mutant.Type]++
+		res.switched[in.Mutant.Type]++
 
 		jobs = append(jobs, job{in, id})
 	}
@@ -397,7 +408,7 @@ func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
 		wg.Go(func() {
 			defer func() { <-sem }()
 
-			theirs, built := runOverlayWay(t, dir, stmtSrc, j.in)
+			theirs, built := runOverlayWay(t, dir, src, j.in)
 			if !built {
 				// Not a mutant the executor would run: it is NOT_VIABLE
 				// before any engine is asked.
@@ -419,33 +430,42 @@ func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
 
 	wg.Wait()
 
-	t.Logf("%d switched mutants, %d of them compile on their own and were compared", len(jobs), compared.Load())
+	res.compared = int(compared.Load())
 
-	if compared.Load() < int32(len(jobs))/2 {
-		t.Errorf("only %d of %d mutants compile on their own: the fixture compares too little", compared.Load(), len(jobs))
-	}
+	t.Logf("%d switched mutants, %d of them compile on their own and were compared", len(jobs), res.compared)
 
-	for typ := range stmtTypes {
-		if switched[typ] == 0 {
-			t.Errorf("no %s mutant was switched; fallbacks: %v", typ, reasons[typ])
-		}
+	if res.compared < len(jobs)/2 {
+		t.Errorf("only %d of %d mutants compile on their own: the fixture compares too little", res.compared, len(jobs))
 	}
 
 	if testing.Verbose() {
-		types := make([]string, 0, len(reasons))
-		for typ := range reasons {
+		types := make([]string, 0, len(res.reasons))
+		for typ := range res.reasons {
 			types = append(types, typ)
 		}
 
 		sort.Strings(types)
 
 		for _, typ := range types {
-			slices.Sort(reasons[typ])
-			t.Logf("%s: %d switched, left out: %v", typ, switched[typ], slices.Compact(reasons[typ]))
+			slices.Sort(res.reasons[typ])
+			t.Logf("%s: %d switched, left out: %v", typ, res.switched[typ], slices.Compact(res.reasons[typ]))
 		}
 	}
 
-	_ = want
+	return res
+}
+
+// TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds runs every mutant
+// that removes code or replaces a literal twice, switched on in the one build
+// and built by itself, and compares what the tests print.
+func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
+	res := compareWithOwnBuilds(t, stmtSrc, stmtTest, func(in Input) bool { return stmtTypes[in.Mutant.Type] })
+
+	for typ := range stmtTypes {
+		if res.switched[typ] == 0 {
+			t.Errorf("no %s mutant was switched; fallbacks: %v", typ, res.reasons[typ])
+		}
+	}
 }
 
 // TestBuild_KeepsLinesWhereStatementsAreRemoved checks that the line of every
@@ -544,7 +564,7 @@ func Stmt() {
 		"{ return };\n\t",
 		"{ continue };\n\t",
 		")) { gomuRT.Hit(7, 7); if gomuRT.Active != ",
-		"case 1: gomuRT.Hit(9, 9); if gomuRT.Active == ",
+		"case gomuRT.Sel[int](10, gomuRT.Sel[int](11, 1, 0), 2): gomuRT.Hit(9, 9); if gomuRT.Active == ",
 		"{ break };\n\t",
 		"if gomuRT.Active != ",
 	} {
@@ -628,7 +648,7 @@ func TestBuild_LeavesWhatItCannotSwitch(t *testing.T) {
 	for _, tc := range []struct {
 		needle, original, mutated, reason string
 	}{
-		{"d := 5 * time.Second", "5", "6", "constant expression"},
+		{"const K = 3", "3", "4", "a constant declaration"},
 		{"case 1:\n", "", "", ""},
 		{"a := [...]string{2:", "2", "3", "array or slice literal"},
 		{"switch i {", "", "", ""},
