@@ -717,7 +717,7 @@ func TestBuild_RewritesModulesThatPredateGenerics(t *testing.T) {
 			})
 
 			plain := string(plan.Files[filepath.Join(dir, "a.go")])
-			if !strings.HasPrefix(plain, "//go:build go1.18\n\n//line :1\n// Package m is old.\npackage m;") {
+			if !strings.HasPrefix(plain, "//go:build go1.18\n\n// Package m is old.\npackage m;") {
 				t.Errorf("a file without a constraint must get one that moves no line:\n%s", plain)
 			}
 

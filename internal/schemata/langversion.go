@@ -3,7 +3,10 @@ package schemata
 import (
 	"bytes"
 	"errors"
+	"go/ast"
 	"go/version"
+	"slices"
+	"sort"
 )
 
 // genericsVersion is the first language version with the type parameters the
@@ -15,6 +18,70 @@ const genericsVersion = "go1.18"
 // command, which v == "" stands for.
 func needsGenerics(v string) bool {
 	return v == "" || version.Compare(v, genericsVersion) < 0
+}
+
+// loopVarVersion is the first language version in which each iteration of a
+// for loop has variables of its own.
+const loopVarVersion = "go1.22"
+
+// keepsLoopVars reports whether the loops of fi, as the compiler sees the
+// file, still have one variable for all their iterations, and fi has loops.
+//
+// A compiler up to Go 1.26.2 finds the language version of a file by the
+// position of a loop, which a line directive replaces by one the version is not
+// known for, so that the loops after the directive have the variables of
+// Go 1.22 whatever the module asks for. The rewrite has to write no directive
+// where a loop would follow it.
+func (b *builder) keepsLoopVars(fi *fileInfo) bool {
+	if len(fi.loopOffsets()) == 0 {
+		return false
+	}
+
+	v := b.pkg.GoVersion
+
+	if fv := fi.ast.GoVersion; fv != "" {
+		// The compiler takes the version of the file from its constraint, but
+		// not one older than go1.21.
+		v = fv
+		if version.Compare(v, "go1.21") < 0 {
+			v = "go1.21"
+		}
+	}
+
+	return v == "" || version.Compare(v, loopVarVersion) < 0
+}
+
+// loopOffsets returns the offsets of the for and range statements of fi in
+// order.
+func (fi *fileInfo) loopOffsets() []int {
+	if fi.loops != nil || fi.ast == nil {
+		return fi.loops
+	}
+
+	fi.loops = []int{}
+
+	ast.Inspect(fi.ast, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.ForStmt:
+			fi.loops = append(fi.loops, fi.tok.Offset(n.For))
+		case *ast.RangeStmt:
+			fi.loops = append(fi.loops, fi.tok.Offset(n.For))
+		}
+
+		return true
+	})
+
+	slices.Sort(fi.loops)
+
+	return fi.loops
+}
+
+// hasLoop reports whether a for or range statement starts in src[a:b].
+func (fi *fileInfo) hasLoop(a, b int) bool {
+	loops := fi.loopOffsets()
+	i := sort.SearchInts(loops, a)
+
+	return i < len(loops) && loops[i] < b
 }
 
 // langVersion returns the language version the rewritten package is
@@ -66,8 +133,45 @@ func findConstraint(src []byte, pkgOff int) (span, error) {
 	return found, nil
 }
 
+// lineDirectiveReason is why a site is left to the overlay engine where its
+// line directive would be followed by a loop.
+const lineDirectiveReason = "a line directive would give the loops after it a variable for each iteration, " +
+	"which the module's language version does not"
+
+// newlinesAfter returns the offsets of the first two newlines of the white space
+// that starts at at, if it can lose them without changing the code: a line
+// comment that follows must keep a line start of its own, as the compiler reads
+// the directives in it, such as //go:embed, only there.
+func newlinesAfter(src []byte, at int) ([2]int, bool) {
+	var lines []int
+
+	i := at
+
+	for ; i < len(src) && bytes.IndexByte([]byte(" \t\r\n"), src[i]) >= 0; i++ {
+		if src[i] == '\n' {
+			lines = append(lines, i)
+		}
+	}
+
+	keep := 0
+	if bytes.HasPrefix(src[i:], []byte("//")) {
+		keep = 1
+	}
+
+	if len(lines) < 2+keep {
+		return [2]int{}, false
+	}
+
+	return [2]int{lines[0], lines[1]}, true
+}
+
 // header writes src[:end] with a request for go1.18 added to the file's
-// build constraints, without moving any line of the original.
+// build constraints.
+//
+// A file that has no constraint gets one on a line of its own and a blank line
+// after it. They move the lines of the original, which is undone where the
+// original has two newlines to spare after the package clause, and otherwise by
+// a line directive that puts the first line of the original back on line 1.
 func (r *renderer) header(end int) {
 	fi := r.fi
 
@@ -79,9 +183,12 @@ func (r *renderer) header(end int) {
 		r.lit("(%s) && %s", fi.src[fi.constraint.start:fi.constraint.end], genericsVersion)
 		r.buf.Write(fi.src[fi.constraint.end:end])
 	default:
-		// The constraint needs a blank line after it, and the line directive
-		// puts the original's first line back on line 1.
-		r.lit("//go:build %s\n\n//line :1\n", genericsVersion)
+		r.lit("//go:build %s\n\n", genericsVersion)
+
+		if !r.dropped {
+			r.lit("//line :1\n")
+		}
+
 		r.buf.Write(fi.src[:end])
 	}
 }

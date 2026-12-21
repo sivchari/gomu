@@ -24,6 +24,16 @@ type renderer struct {
 	// plain is set for a file with no site, which does not need the language
 	// version the helpers need.
 	plain bool
+	// drop holds the two newlines after the package clause that are left out
+	// where dropped is set, in place of the line directive of the header.
+	drop    [2]int
+	dropped bool
+	// guard is set for a file whose loops must have one variable for all
+	// iterations. directives are the sites that have written a line directive,
+	// and culprits those of them in front of the first loop that follows one.
+	guard      bool
+	directives []*site
+	culprits   []*site
 }
 
 // terminator is written at the end of a function that returns values and has
@@ -32,8 +42,20 @@ type renderer struct {
 // rejects; it cannot be reached by a mutant that compiles on its own.
 const terminator = "; panic(\"gomu: unreachable\") "
 
-// render rewrites fi from the live sites it holds.
+// render rewrites fi from the live sites it holds, leaving to the overlay
+// engine the sites that would write a line directive in front of a loop that
+// must keep one variable for all iterations.
 func (b *builder) render(fi *fileInfo) {
+	for {
+		if b.renderOnce(fi) {
+			return
+		}
+	}
+}
+
+// renderOnce rewrites fi. It returns false after it has demoted sites, which
+// asks for the file to be rendered again.
+func (b *builder) renderOnce(fi *fileInfo) bool {
 	var live []*site
 
 	for _, s := range fi.sites {
@@ -51,7 +73,22 @@ func (b *builder) render(fi *fileInfo) {
 		r.buf.Write(fi.src)
 		fi.out = r.buf.Bytes()
 
-		return
+		return true
+	}
+
+	r.guard = len(live) > 0 && b.keepsLoopVars(fi)
+
+	// The import goes on the line of the package clause, so no line moves.
+	_, clauseEnd, _ := offsets(fi.tok, fi.ast.Name)
+
+	if b.upgrade && fi.constraint == (span{}) && len(live) > 0 {
+		r.drop, r.dropped = newlinesAfter(fi.src, clauseEnd)
+
+		if !r.dropped && r.guard {
+			demote(live, lineDirectiveReason)
+
+			return false
+		}
 	}
 
 	for _, e := range fi.entries {
@@ -68,14 +105,34 @@ func (b *builder) render(fi *fileInfo) {
 		}
 	}
 
-	// The import goes on the line of the package clause, so no line moves.
-	_, clauseEnd, _ := offsets(fi.tok, fi.ast.Name)
-
 	r.header(clauseEnd)
 	r.lit("; import %s %q", rtAlias, b.plan.RuntimeImport)
-	r.text(clauseEnd, len(fi.src), nest(live))
+
+	if r.dropped {
+		r.lit("; ")
+		r.raw(clauseEnd, r.drop[0])
+		r.raw(r.drop[0]+1, r.drop[1])
+		r.text(r.drop[1]+1, len(fi.src), nest(live))
+	} else {
+		r.text(clauseEnd, len(fi.src), nest(live))
+	}
 
 	fi.out = r.buf.Bytes()
+
+	if len(r.culprits) > 0 {
+		demote(r.culprits, lineDirectiveReason)
+
+		return false
+	}
+
+	return true
+}
+
+// demote leaves each of sites to the overlay engine, for reason.
+func demote(sites []*site, reason string) {
+	for _, s := range sites {
+		s.demoted = reason
+	}
 }
 
 // nest links each site to the sites directly inside it and returns the sites
@@ -134,6 +191,10 @@ func (r *renderer) text(a, b int, kids []*site) {
 // A mark belongs to the end of the bytes that end with the brace, so it is
 // written there even when the code that follows is a site that writes itself.
 func (r *renderer) raw(a, b int) {
+	if r.guard && len(r.directives) > 0 && r.culprits == nil && r.fi.hasLoop(a, b) {
+		r.culprits = slices.Clone(r.directives)
+	}
+
 	type insertion struct {
 		at   int
 		text string
@@ -195,9 +256,17 @@ func (r *renderer) site(s *site) {
 	s.spans = append(s.spans, span{begin, r.buf.Len()})
 
 	if bytes.Count(r.buf.Bytes()[begin:], []byte{'\n'}) != bytes.Count(r.fi.src[s.start:s.end], []byte{'\n'}) {
-		pos := r.fi.tok.PositionFor(r.fi.tok.Pos(s.end), false)
-		r.lit("/*line :%d:%d*/", pos.Line, pos.Column)
+		r.lineDirective(s, s.end)
 	}
+}
+
+// lineDirective writes the line directive of s that says the original continues
+// at the offset off.
+func (r *renderer) lineDirective(s *site, off int) {
+	pos := r.fi.tok.PositionFor(r.fi.tok.Pos(off), false)
+	r.lit("/*line :%d:%d*/", pos.Line, pos.Column)
+
+	r.directives = append(r.directives, s)
 }
 
 // write emits the rewritten form of s.
@@ -353,8 +422,7 @@ func (s *site) writeSwitchEmpty(r *renderer) {
 
 	// What follows is the original again, wherever the text before it ended.
 	if bytes.IndexByte(r.fi.src[s.start:open], '\n') >= 0 {
-		pos := r.fi.tok.PositionFor(r.fi.tok.Pos(s.start), false)
-		r.lit("/*line :%d:%d*/", pos.Line, pos.Column)
+		r.lineDirective(s, s.start)
 	}
 
 	r.text(s.start, s.end, s.kids)

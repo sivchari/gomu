@@ -187,6 +187,8 @@ type fileInfo struct {
 	sites []*site
 	// constraint is the build constraint the file already has, if any.
 	constraint span
+	// loops are the offsets of the loops of the file, once they are looked up.
+	loops []int
 	// out is the current rewritten content.
 	out []byte
 	// entries are the function bodies recorded in the file.
