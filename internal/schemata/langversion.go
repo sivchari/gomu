@@ -7,6 +7,8 @@ import (
 	"go/version"
 	"slices"
 	"sort"
+
+	"github.com/sivchari/gomu/internal/analysis"
 )
 
 // genericsVersion is the first language version with the type parameters the
@@ -33,7 +35,7 @@ const loopVarVersion = "go1.22"
 // Go 1.22 whatever the module asks for. The rewrite has to write no directive
 // where a loop would follow it.
 func (b *builder) keepsLoopVars(fi *fileInfo) bool {
-	if len(fi.loopOffsets()) == 0 {
+	if analysis.LineDirectivesKeepLoopVars(b.pkg.Compiler) || len(fi.loopOffsets()) == 0 {
 		return false
 	}
 
@@ -165,13 +167,72 @@ func newlinesAfter(src []byte, at int) ([2]int, bool) {
 	return [2]int{lines[0], lines[1]}, true
 }
 
+// freeHeaderLine returns the span of a line of the file header src[:pkgOff]
+// that is blank or an ordinary comment, outside any block comment. The line can
+// be given to a //go:build line without moving any other line.
+func freeHeaderLine(src []byte, pkgOff int) (span, bool) {
+	inBlock := false
+
+	for pos := 0; pos < pkgOff; {
+		end := bytes.IndexByte(src[pos:pkgOff], '\n')
+		if end < 0 {
+			return span{}, false
+		}
+
+		line := bytes.TrimSpace(src[pos : pos+end])
+
+		if !inBlock && (len(line) == 0 || bytes.Equal(line, []byte("//")) || isPlainComment(line)) {
+			return span{pos, pos + end}, true
+		}
+
+		inBlock = endsInBlockComment(line, inBlock)
+		pos += end + 1
+	}
+
+	return span{}, false
+}
+
+// isPlainComment reports whether line is a line comment that is no directive
+// of the compiler or the go command.
+func isPlainComment(line []byte) bool {
+	text, ok := bytes.CutPrefix(line, []byte("// "))
+
+	return ok && !bytes.HasPrefix(text, []byte("+build"))
+}
+
+// endsInBlockComment reports whether a block comment is open after line, given
+// whether one was open before it.
+func endsInBlockComment(line []byte, open bool) bool {
+	for {
+		if open {
+			_, rest, found := bytes.Cut(line, []byte("*/"))
+			if !found {
+				return true
+			}
+
+			line, open = rest, false
+
+			continue
+		}
+
+		block := bytes.Index(line, []byte("/*"))
+		if comment := bytes.Index(line, []byte("//")); block < 0 || (comment >= 0 && comment < block) {
+			return false
+		}
+
+		line, open = line[block+2:], true
+	}
+}
+
 // header writes src[:end] with a request for go1.18 added to the file's
 // build constraints.
 //
 // A file that has no constraint gets one on a line of its own and a blank line
 // after it. They move the lines of the original, which is undone where the
-// original has two newlines to spare after the package clause, and otherwise by
-// a line directive that puts the first line of the original back on line 1.
+// original has two newlines to spare after the package clause. Otherwise the
+// constraint takes the place of a blank line or a comment of the header, which
+// moves nothing, and where there is none of those either, a line directive puts
+// the first line of the original back on line 1.
 func (r *renderer) header(end int) {
 	fi := r.fi
 
@@ -182,6 +243,10 @@ func (r *renderer) header(end int) {
 		r.buf.Write(fi.src[:fi.constraint.start])
 		r.lit("(%s) && %s", fi.src[fi.constraint.start:fi.constraint.end], genericsVersion)
 		r.buf.Write(fi.src[fi.constraint.end:end])
+	case r.inPlace != (span{}):
+		r.buf.Write(fi.src[:r.inPlace.start])
+		r.lit("//go:build %s", genericsVersion)
+		r.buf.Write(fi.src[r.inPlace.end:end])
 	default:
 		r.lit("//go:build %s\n\n", genericsVersion)
 

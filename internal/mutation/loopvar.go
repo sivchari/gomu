@@ -8,11 +8,29 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/sivchari/gomu/internal/analysis"
 )
 
 // loopVarVersion is the first language version in which each iteration of a
 // for loop has variables of its own.
 const loopVarVersion = "go1.22"
+
+// compilers caches the version of the go command that builds the code of a
+// directory, as analysis.GoCommandVersion gives it.
+var compilers sync.Map
+
+// compilerOf returns the version of the go command of dir.
+func compilerOf(dir string) string {
+	v, ok := compilers.Load(dir)
+	if !ok {
+		v, _ = compilers.LoadOrStore(dir, analysis.GoCommandVersion(dir, nil))
+	}
+
+	s, _ := v.(string)
+
+	return s
+}
 
 // goVersions caches the language version of the module of a directory.
 var goVersions sync.Map
@@ -50,7 +68,8 @@ func moduleGoVersion(dir string) string {
 // all their iterations, because of the version of the module of filename or of
 // the file itself, include one that starts at or after the offset end.
 //
-// A compiler up to Go 1.26.2 reads the language version of a file by the
+// None do where the compiler is Go 1.26.3 or later. A compiler up to Go 1.26.2
+// reads the language version of a file by the
 // position of a loop, which a line directive replaces by one that has no
 // version, so that the loops after the directive have the variables of Go 1.22
 // whatever the module asks for.
@@ -58,6 +77,10 @@ func loopFollows(filename string, f *ast.File, tf *token.File, end int) bool {
 	dir := filepath.Dir(filename)
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
+	}
+
+	if analysis.LineDirectivesKeepLoopVars(compilerOf(dir)) {
+		return false
 	}
 
 	v := moduleGoVersion(dir)
