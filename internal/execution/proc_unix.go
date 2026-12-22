@@ -7,12 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"syscall"
-	"time"
 )
-
-// killDelay bounds how long Wait lingers on a pipe that a surviving
-// descendant still holds open after the process group was killed.
-const killDelay = 5 * time.Second
 
 // isolate puts cmd in a process group of its own and makes cancelling its
 // context kill the whole group, so a test that spawned children leaves nothing

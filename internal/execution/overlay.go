@@ -41,6 +41,11 @@ func NewOverlayMutator() (*OverlayMutator, error) {
 	}, nil
 }
 
+// goTmpDir is the GOTMPDIR of the go commands, removed by Cleanup.
+func (om *OverlayMutator) goTmpDir() string {
+	return filepath.Join(om.baseDir, "gotmp")
+}
+
 // MutatedSource returns the absolute path of mutant's file and its content
 // with mutant applied, without touching the disk. Only the code the mutant
 // changes is written again, so the lines of the file do not move.

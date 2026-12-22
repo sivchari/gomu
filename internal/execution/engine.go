@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -202,10 +203,7 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 	args := append([]string{"build", "-o", os.DevNull, "-overlay=" + mutCtx.OverlayPath}, buildflags.Build(e.testArgs)...)
 	args = append(args, ".")
 
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = compileDir
-	cmd.Env = cleanEnv(compileDir)
-	isolate(cmd)
+	cmd := e.goCommand(ctx, compileDir, args)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -214,6 +212,17 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 
 	return nil
 }
+
+const (
+	// killDelay bounds how long Wait lingers on a pipe that a surviving
+	// descendant still holds open after a command was killed.
+	killDelay = 5 * time.Second
+
+	// testTimeoutMargin is added to the limit of a "go test" run to form the
+	// -timeout of its test binary. The run is killed at the limit, so the flag
+	// only matters when gomu dies before it can do that.
+	testTimeoutMargin = 10 * time.Second
+)
 
 // errInterrupted is the Error of a result whose run was cut short because the
 // run as a whole was cancelled.
@@ -248,6 +257,25 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 	return result
 }
 
+// goCommand returns the go command that runs args in dir. It is killed with
+// everything it started when ctx ends. Its scratch space is kept under the
+// engine's directory, since a killed go command cannot remove its own.
+func (e *Engine) goCommand(ctx context.Context, dir string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	cmd.Env = cleanEnv(dir)
+
+	// The go command does not create GOTMPDIR, and an engine that was closed
+	// is still usable.
+	if tmp := e.overlay.goTmpDir(); os.MkdirAll(tmp, 0o750) == nil {
+		cmd.Env = append(cmd.Env, "GOTMPDIR="+tmp)
+	}
+
+	isolate(cmd)
+
+	return cmd
+}
+
 // goTest runs the go command with args in dir and classifies the outcome the
 // way a mutant's run is judged: success is SURVIVED, a failing test KILLED, a
 // run that exceeds timeout TIMED_OUT, and a package whose tests did not build
@@ -261,10 +289,13 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = dir
-	cmd.Env = cleanEnv(dir)
-	isolate(cmd)
+	// Go's own default of ten minutes would let a test binary that outlives
+	// gomu run far longer than it is given here.
+	if len(args) > 0 && args[0] == "test" && !buildflags.HasTestFlag(e.testArgs, "timeout") {
+		args = slices.Insert(slices.Clone(args), 1, "-timeout="+(timeout+testTimeoutMargin).String())
+	}
+
+	cmd := e.goCommand(ctx, dir, args)
 
 	start := time.Now()
 	output, err := cmd.CombinedOutput()
