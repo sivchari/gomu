@@ -147,6 +147,10 @@ changes count, and a base that cannot be used is an error.
 
 `gomu survivors` exits 0, or 2 if it could not list them.
 
+A run that tested nothing has no mutation score: the reports say `nothing was tested` (`mutationScore` is `null` in
+JSON). It exits 2 if mutants ended in an error or a file could not be mutated, and 0 if there was nothing to test, such
+as a change to type declarations only.
+
 ### Examples
 
 ```bash

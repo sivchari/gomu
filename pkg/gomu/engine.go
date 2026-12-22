@@ -160,6 +160,10 @@ var ErrMutantsRemain = errors.New("gomu: not all mutants were killed")
 // the threshold it has to meet.
 var ErrQualityGate = errors.New("quality gate failed")
 
+// ErrNothingTested is wrapped by the error of a run that had mutants to test
+// and got no verdict on any of them.
+var ErrNothingTested = errors.New("gomu: no mutant could be tested")
+
 // ValidateOnly rejects options that make no sense for a run of selected
 // mutants, which has neither a dry run nor a quality gate.
 func ValidateOnly(opts *RunOptions) error {
@@ -544,6 +548,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	writePackageFailures(os.Stdout, summary.PackageFailures)
 
 	gateErr := e.handleCIWorkflow(ctx, summary, opts)
+	nothingErr := checkTested(os.Stdout, summary, outcome.unmutated)
 
 	if opts.Verbose {
 		log.Printf("Mutation testing completed in %v", time.Since(start))
@@ -552,6 +557,10 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// A run that could not test a package fails whatever the gate says.
 	if err := packagesError(summary.PackageFailures); err != nil {
 		return err
+	}
+
+	if nothingErr != nil {
+		return nothingErr
 	}
 
 	return gateErr
@@ -574,6 +583,8 @@ type outcome struct {
 	mutants int
 	files   int
 	reused  int
+	// unmutated is the number of files whose mutants could not be generated.
+	unmutated int
 }
 
 // noFilesMessage says why a run has no file to mutate.
@@ -619,6 +630,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	e.executor.ForgetPackages()
 
+	unmutated := 0
+
 	for i, file := range files {
 		say("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
 
@@ -630,6 +643,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		if err != nil {
 			say("(error: %v)\n", err)
 			dirs.add(file)
+
+			unmutated++
 
 			if opts.Verbose {
 				log.Printf("Warning: failed to generate mutants for %s: %v", file, err)
@@ -675,7 +690,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	if len(mutants) == 0 {
-		return &outcome{}, e.checkPackages(ctx, dirs.sorted(), opts)
+		return &outcome{unmutated: unmutated}, e.checkPackages(ctx, dirs.sorted(), opts)
 	}
 
 	plan := e.planReuse(mutants, opts, scope, root)
@@ -727,7 +742,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	reused := plan.reused - e.discardVerdicts(plan.results)
 
-	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: reused}, nil
+	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: reused, unmutated: unmutated}, nil
 }
 
 // run runs the mutants of plan that were not taken over, and stores a package's
@@ -1060,13 +1075,7 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 	var qualityResult *ci.QualityGateResult
 	if e.qualityGate != nil {
 		qualityResult = e.qualityGate.Evaluate(ciSummary)
-		fmt.Printf("Quality Gate: %s (Score: %.1f%%, %s)\n",
-			map[bool]string{true: "PASSED", false: "FAILED"}[qualityResult.Pass],
-			qualityResult.MutationScore, report.ScoreFormula)
-
-		if !qualityResult.Pass {
-			fmt.Printf("Reason: %s\n", qualityResult.Reason)
-		}
+		printGate(os.Stdout, qualityResult)
 	}
 
 	if e.ciReporter != nil {

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sivchari/gomu/internal/ci"
 	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
@@ -139,6 +140,56 @@ func packagesError(failures []report.PackageFailure) error {
 	}
 
 	return fmt.Errorf("%w in %s", ErrTestsDoNotPass, strings.Join(names, ", "))
+}
+
+// checkTested says when a run tested nothing, so that it is not taken for a
+// pass, and returns an error when that was not for lack of mutants to test.
+// unmutated is the number of files that could not be mutated.
+func checkTested(w io.Writer, summary *report.Summary, unmutated int) error {
+	stats := summary.Statistics
+	if stats.Tested() > 0 {
+		return nil
+	}
+
+	var why string
+
+	var err error
+
+	switch {
+	case stats.Errors > 0:
+		why = fmt.Sprintf("%d of %d mutant(s) ended in an error (-v and --output=json say why)", stats.Errors, summary.TotalMutants)
+		err = fmt.Errorf("%w: %s", ErrNothingTested, why)
+	case unmutated > 0:
+		why = fmt.Sprintf("%d file(s) could not be mutated", unmutated)
+		err = fmt.Errorf("%w: %s", ErrNothingTested, why)
+	case summary.TotalMutants > 0:
+		why = "no mutant compiles"
+	default:
+		why = "the files have no code to mutate"
+	}
+
+	fmt.Fprintf(w, "\nNothing was tested: %s.\n", why)
+
+	return err
+}
+
+// printGate writes the verdict of the quality gate.
+func printGate(w io.Writer, gate *ci.QualityGateResult) {
+	switch {
+	case gate.NoScore && gate.Pass:
+		fmt.Fprintln(w, "Quality Gate: SKIPPED (nothing was tested)")
+
+		return
+	case gate.NoScore:
+		fmt.Fprintln(w, "Quality Gate: FAILED (nothing was tested)")
+	default:
+		fmt.Fprintf(w, "Quality Gate: %s (Score: %.1f%%, %s)\n",
+			map[bool]string{true: "PASSED", false: "FAILED"}[gate.Pass], gate.MutationScore, report.ScoreFormula)
+	}
+
+	if !gate.Pass {
+		fmt.Fprintf(w, "Reason: %s\n", gate.Reason)
+	}
 }
 
 // dirSet collects package directories.

@@ -86,6 +86,25 @@ func (r *Reporter) Generate(summary *report.Summary, qualityGate *QualityGateEva
 	}
 }
 
+// scoreText returns the score to display, or says that there is none.
+func scoreText(score float64, qualityResult *QualityGateResult) string {
+	if qualityResult != nil && qualityResult.NoScore {
+		return report.NoScoreText
+	}
+
+	return fmt.Sprintf("%.1f%%", score)
+}
+
+// fileScoreText returns the score of a file to display, or says that there is
+// none because none of its mutants was tested.
+func fileScoreText(file *report.FileReport, score float64) string {
+	if file.TotalMutants > 0 && file.Errors+file.NotViable == file.TotalMutants {
+		return "n/a"
+	}
+
+	return fmt.Sprintf("%.1f%%", score)
+}
+
 // summaryScore computes the overall score from the summary when no quality gate supplied one.
 func summaryScore(summary *report.Summary) float64 {
 	return report.MutationScore(report.ScoreInput{
@@ -116,6 +135,10 @@ func (r *Reporter) generateJSONReport(summary *report.Summary, qualityResult *Qu
 		data["mutationScore"] = summaryScore(summary)
 		data["qualityGatePassed"] = "N/A"
 		data["qualityGateReason"] = noQualityGateMessage
+	}
+
+	if qualityResult != nil && qualityResult.NoScore {
+		data["mutationScore"] = nil
 	}
 
 	if len(summary.PackageFailures) > 0 {
@@ -158,9 +181,9 @@ func (r *Reporter) generateHTMLReport(summary *report.Summary, qualityResult *Qu
             <td>%d</td>
             <td>%d</td>
             <td>%d</td>
-            <td>%.1f%%</td>
+            <td>%s</td>
         </tr>`, displayPath(file.FilePath), file.TotalMutants, file.KilledMutants,
-			file.TimedOut, file.NotViable, file.Errors, score)
+			file.TimedOut, file.NotViable, file.Errors, fileScoreText(file, score))
 	}
 
 	var (
@@ -170,7 +193,9 @@ func (r *Reporter) generateHTMLReport(summary *report.Summary, qualityResult *Qu
 
 	if qualityResult != nil {
 		mutationScore = qualityResult.MutationScore
-		if qualityResult.Pass {
+		if qualityResult.Pass && qualityResult.NoScore {
+			qualityGateStatus = "SKIPPED"
+		} else if qualityResult.Pass {
 			qualityGateStatus = "PASSED"
 		} else {
 			qualityGateStatus = fmt.Sprintf("FAILED - %s", qualityResult.Reason)
@@ -196,7 +221,7 @@ func (r *Reporter) generateHTMLReport(summary *report.Summary, qualityResult *Qu
 <body>
     <div class="header">
         <h1>Mutation Testing Report</h1>
-        <div class="score">Overall Score: %.1f%%</div>
+        <div class="score">Overall Score: %s</div>
         <p>Score formula: %s</p>
         <p>Quality Gate: %s</p>
     </div>
@@ -222,7 +247,7 @@ func (r *Reporter) generateHTMLReport(summary *report.Summary, qualityResult *Qu
 </body>
 </html>`,
 		r.getScoreColor(mutationScore),
-		mutationScore,
+		scoreText(mutationScore, qualityResult),
 		report.ScoreFormula,
 		qualityGateStatus,
 		summary.TotalMutants,
@@ -257,10 +282,19 @@ func writeConsoleReport(w io.Writer, summary *report.Summary, qualityResult *Qua
 		score = qualityResult.MutationScore
 	}
 
-	fmt.Fprintf(w, "Mutation Score: %.1f%% (%s)\n", score, report.ScoreFormula)
+	if qualityResult != nil && qualityResult.NoScore {
+		fmt.Fprintf(w, "Mutation Score: %s\n", report.NoScoreText)
+	} else {
+		fmt.Fprintf(w, "Mutation Score: %.1f%% (%s)\n", score, report.ScoreFormula)
+	}
 
 	if qualityResult != nil {
-		fmt.Fprintf(w, "Quality Gate: %s\n", map[bool]string{true: "PASSED", false: "FAILED"}[qualityResult.Pass])
+		status := map[bool]string{true: "PASSED", false: "FAILED"}[qualityResult.Pass]
+		if qualityResult.Pass && qualityResult.NoScore {
+			status = "SKIPPED"
+		}
+
+		fmt.Fprintf(w, "Quality Gate: %s\n", status)
 	}
 
 	fmt.Fprintf(w, "Total Mutants: %d\n", summary.TotalMutants)

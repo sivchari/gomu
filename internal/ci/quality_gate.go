@@ -11,6 +11,9 @@ type QualityGateResult struct {
 	Pass          bool    `json:"pass"`
 	MutationScore float64 `json:"mutationScore"`
 	Reason        string  `json:"reason"`
+	// NoScore is set when nothing was tested, so that MutationScore is not a
+	// score of the tests.
+	NoScore bool `json:"noScore,omitempty"`
 }
 
 // QualityGateEvaluator evaluates quality gates.
@@ -34,6 +37,7 @@ func (e *QualityGateEvaluator) Evaluate(summary *report.Summary) *QualityGateRes
 			Pass:          false,
 			MutationScore: summary.Statistics.Score,
 			Reason:        fmt.Sprintf("tests do not pass without any mutation in %d package(s)", len(summary.PackageFailures)),
+			NoScore:       summary.Statistics.Tested() == 0,
 		}
 	}
 
@@ -42,6 +46,19 @@ func (e *QualityGateEvaluator) Evaluate(summary *report.Summary) *QualityGateRes
 			Pass:          true,
 			MutationScore: 0.0,
 			Reason:        "No mutants generated (skipped)",
+			NoScore:       true,
+		}
+	}
+
+	if stats := summary.Statistics; stats.Tested() == 0 {
+		switch {
+		case stats.Errors > 0:
+			return &QualityGateResult{
+				Reason:  fmt.Sprintf("no mutant could be tested: %d ended in an error", stats.Errors),
+				NoScore: true,
+			}
+		case stats.NotViable == summary.TotalMutants:
+			return &QualityGateResult{Pass: true, Reason: "No mutant compiles (skipped)", NoScore: true}
 		}
 	}
 

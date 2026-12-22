@@ -193,7 +193,7 @@ runs:
         
         # Parse results if report exists
         if [ -f "mutation-report.json" ]; then
-          mutation_score=$(jq -r '.mutationScore // 0' mutation-report.json)
+          mutation_score=$(jq -r '.mutationScore // "n/a"' mutation-report.json)
           total_mutants=$(jq -r '.totalMutants // 0' mutation-report.json)
           killed_mutants=$(jq -r '.killedMutants // 0' mutation-report.json)
           survived_mutants=$(jq -r '.survivedMutants // 0' mutation-report.json)

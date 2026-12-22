@@ -120,6 +120,9 @@ func wantRun(t *testing.T, code int, out string, wantCode int, contains ...strin
 	}
 }
 
+// scorePattern matches a mutation score given as a percentage.
+var scorePattern = regexp.MustCompile(`Mutation Score: [0-9.]+%`)
+
 const (
 	goodSource = "package good\n\nfunc Add(a, b int) int { return a + b }\n"
 	goodTest   = `package good
@@ -311,6 +314,51 @@ func TestRun_RejectsInvalidFlags(t *testing.T) {
 
 			if strings.Contains(out, "Processing") {
 				t.Errorf("the run started\n%s", out)
+			}
+		})
+	}
+}
+
+func TestRun_NothingTestedHasNoScore(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		args  []string
+		code  int
+	}{
+		{
+			name:  "every mutant is an error",
+			files: map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest},
+			args:  []string{"--", "-run", "^TestNothing$"},
+			code:  exitFailure,
+		},
+		{
+			name:  "every mutant is an error in ci mode",
+			files: map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest},
+			args:  []string{"--ci-mode", "--fail-on-gate=false", "--", "-run", "^TestNothing$"},
+			code:  exitFailure,
+		},
+		{
+			name:  "no mutant",
+			files: map[string]string{"good/good.go": "package good\n\ntype T struct{}\n"},
+			args:  []string{"--threshold=80"},
+			code:  0,
+		},
+		{
+			name:  "no mutant in ci mode",
+			files: map[string]string{"good/good.go": "package good\n\ntype T struct{}\n"},
+			args:  []string{"--ci-mode"},
+			code:  0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out := gomuRun(t, writeModule(t, tt.files), tt.args...)
+			wantRun(t, code, out, tt.code, "nothing was tested")
+
+			if scorePattern.MatchString(out) || strings.Contains(out, "Quality Gate: PASSED") {
+				t.Errorf("a run that tested nothing shows a score or a pass\n%s", out)
 			}
 		})
 	}

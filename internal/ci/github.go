@@ -274,7 +274,11 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 	}
 
 	// Summary
-	fmt.Fprintf(&buf, "**Overall Mutation Score:** %.1f%% (%s)\n", mutationScore, report.ScoreFormula)
+	if qualityResult != nil && qualityResult.NoScore {
+		fmt.Fprintf(&buf, "**Overall Mutation Score:** %s\n", report.NoScoreText)
+	} else {
+		fmt.Fprintf(&buf, "**Overall Mutation Score:** %.1f%% (%s)\n", mutationScore, report.ScoreFormula)
+	}
 	fmt.Fprintf(&buf, "**Total Mutants:** %d\n", actualTotalMutants)
 	fmt.Fprintf(&buf, "**Not viable:** %d\n", actualNotViable)
 	fmt.Fprintf(&buf, "**Errors:** %d\n", actualErrors)
@@ -310,9 +314,9 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 				continue
 			}
 
-			fmt.Fprintf(&buf, "| %s | %.1f%% | %d | %d | %d | %d | %d |\n",
+			fmt.Fprintf(&buf, "| %s | %s | %d | %d | %d | %d | %d |\n",
 				displayPath(fileReport.FilePath),
-				fileReport.MutationScore,
+				fileScoreText(fileReport, fileReport.MutationScore),
 				fileReport.TotalMutants,
 				fileReport.KilledMutants,
 				fileReport.TimedOut,
