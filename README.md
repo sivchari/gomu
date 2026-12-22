@@ -604,7 +604,9 @@ gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until
 `gomu survivors [packages]` reads the stored results and runs no tests. It lists the mutants that
 `SURVIVED` and those that are `NOT_COVERED` (no test runs their line), grouped by file and
 ordered by line. Packages, written as for `gomu run` (see [Choosing packages](#choosing-packages)),
-limit the list. Each block gives the ID, where
+limit the list. In the text format, changes to the same code that the same test would catch (a
+constant made one larger and one smaller) share one block with all their IDs; `--format json`
+keeps one object per mutant. Each block gives the ID, where
 the change is, the line before (`-`) and after (`+`) the change, the tests that run the line, and
 the command that checks it. `Change:` says in words what the mutant does and `Missing:` which
 test case would catch it. For comparisons and `&&` / `||` the case is derived exactly, by

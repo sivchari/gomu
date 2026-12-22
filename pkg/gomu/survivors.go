@@ -86,6 +86,7 @@ type snippet struct {
 	before, after []string
 	removed       bool
 	caseBody      bool // the removed lines are the body of a case
+	sameLine      bool // each of after is a change of the line first
 	contextBefore *numberedLine
 	contextAfter  *numberedLine
 }
@@ -470,9 +471,9 @@ func writeSurvivorsText(w io.Writer, survivors []Survivor) error {
 	} else {
 		writeHeader(&b, survivors)
 
-		for _, s := range survivors {
+		for _, group := range joinSame(survivors) {
 			b.WriteString("\n")
-			writeBlock(&b, s)
+			writeBlock(&b, group)
 		}
 	}
 
@@ -542,9 +543,48 @@ func mutants(n int) string {
 	return fmt.Sprintf("%d mutants", n)
 }
 
-// writeBlock writes the block of one mutant.
-func writeBlock(b *strings.Builder, s Survivor) {
-	fmt.Fprintf(b, "%s  %s:%d", s.ID, s.File, s.Line)
+// joinSame groups the survivors that change the same code and that the same
+// test would catch, such as a constant made one larger and one smaller, in the
+// order of their first.
+func joinSame(survivors []Survivor) [][]Survivor {
+	type place struct {
+		file, original, mutator, status, missing string
+		line, column                             int
+	}
+
+	groups := make([][]Survivor, 0, len(survivors))
+
+	at := make(map[place]int)
+
+	for _, s := range survivors {
+		key := place{s.File, s.Original, s.Mutator, s.Status, s.Missing, s.Line, s.Column}
+
+		if i, ok := at[key]; ok && !s.Stale {
+			groups[i] = append(groups[i], s)
+
+			continue
+		}
+
+		if !s.Stale {
+			at[key] = len(groups)
+		}
+
+		groups = append(groups, []Survivor{s})
+	}
+
+	return groups
+}
+
+// writeBlock writes the block of the mutants of one group (see joinSame).
+func writeBlock(b *strings.Builder, group []Survivor) {
+	s := group[0]
+
+	ids := make([]string, len(group))
+	for i, m := range group {
+		ids[i] = m.ID
+	}
+
+	fmt.Fprintf(b, "%s  %s:%d", strings.Join(ids, ", "), s.File, s.Line)
 
 	if s.Function != "" {
 		b.WriteString("  " + s.Function)
@@ -562,10 +602,12 @@ func writeBlock(b *strings.Builder, s Survivor) {
 	b.WriteString("\n")
 
 	if s.snippet != nil {
-		writeSnippet(b, s.snippet)
+		writeSnippet(b, joinedSnippet(group))
 	}
 
-	fmt.Fprintf(b, "  Change: %s\n", s.Change)
+	for _, m := range group {
+		fmt.Fprintf(b, "  Change: %s\n", m.Change)
+	}
 
 	if s.Missing != "" {
 		fmt.Fprintf(b, "  Missing: %s\n", s.Missing)
@@ -580,7 +622,31 @@ func writeBlock(b *strings.Builder, s Survivor) {
 		fmt.Fprintf(b, "  Tests that run this line: %s\n", strings.Join(s.CoveredBy, ", "))
 	}
 
-	fmt.Fprintf(b, "  Check: %s\n", s.Command)
+	// --only takes all IDs at once; a module named after the ID stays last.
+	command := s.Command
+	if len(ids) > 1 {
+		command = strings.Replace(command, s.ID, strings.Join(ids, ","), 1)
+	}
+
+	fmt.Fprintf(b, "  Check: %s\n", command)
+}
+
+// joinedSnippet is the lines of the first mutant of a group with the changed
+// lines of the others, where all change one line into another.
+func joinedSnippet(group []Survivor) *snippet {
+	joined := *group[0].snippet
+
+	for _, s := range group[1:] {
+		sn := s.snippet
+		if sn == nil || sn.removed || joined.removed || len(sn.before) != 1 || len(sn.after) != 1 {
+			return group[0].snippet
+		}
+
+		joined.after = append(slices.Clip(joined.after), sn.after...)
+		joined.sameLine = true
+	}
+
+	return &joined
 }
 
 // maxSnippetLines is how many removed lines the text format shows.
@@ -590,6 +656,10 @@ const maxSnippetLines = 8
 // and the changed ones "+".
 func writeSnippet(b *strings.Builder, sn *snippet) {
 	last := sn.first + max(len(sn.before), len(sn.after)) - 1
+	if sn.sameLine {
+		last = sn.first
+	}
+
 	if sn.contextAfter != nil {
 		last = max(last, sn.contextAfter.number)
 	}
@@ -641,7 +711,12 @@ func writeSnippet(b *strings.Builder, sn *snippet) {
 		line("+", sn.first, indent+marker)
 	} else {
 		for i, text := range sn.after {
-			line("+", sn.first+i, text)
+			number := sn.first + i
+			if sn.sameLine {
+				number = sn.first
+			}
+
+			line("+", number, text)
 		}
 	}
 
