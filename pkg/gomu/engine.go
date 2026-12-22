@@ -49,7 +49,7 @@ type RunOptions struct {
 	Timeout     int
 	Output      string
 	Incremental bool
-	BaseBranch  string
+	BaseBranch  string // Branch to compare with; empty means the default branch
 	BaseSHA     string // Commit to diff against for incremental analysis; takes precedence over BaseBranch
 	Threshold   float64
 	FailOnGate  bool
@@ -312,7 +312,6 @@ func (e *Engine) setDefaultOptions(opts *RunOptions) *RunOptions {
 			Timeout:     30,
 			Output:      "console",
 			Incremental: true,
-			BaseBranch:  "main",
 			Threshold:   80.0,
 			FailOnGate:  true,
 			Verbose:     false,
@@ -368,6 +367,19 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 		e.incrementalAnalyzer.PrintAnalysisReport(analysisResults)
 	}
 
+	switch selection := e.incrementalAnalyzer.Selection(); {
+	case selection.All:
+		// opts is this run's own copy: later messages then do not speak of a
+		// comparison that did not happen.
+		opts.Incremental = false
+	case opts.BaseSHA == "":
+		opts.BaseBranch = selection.Base
+	}
+
+	if note := e.incrementalAnalyzer.Selection().Note; note != "" {
+		fmt.Println(note)
+	}
+
 	// Get files that need processing
 	files, err := e.incrementalAnalyzer.GetFilesNeedingUpdate()
 	if err != nil {
@@ -417,7 +429,9 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 // "./..." every package below it, and without patterns the whole module.
 // All of them must belong to one module.
 func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOptions) error {
-	opts = e.setDefaultOptions(opts)
+	// The run adjusts its own copy of the options.
+	ownOpts := *e.setDefaultOptions(opts)
+	opts = &ownOpts
 
 	if err := ValidateTestArgs(opts.TestArgs); err != nil {
 		return err

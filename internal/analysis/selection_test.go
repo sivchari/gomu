@@ -1,0 +1,202 @@
+package analysis
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// selectIn returns the files a run in dir covers when comparing with branch or
+// sha, and how they were chosen. Both empty means nothing was named.
+func selectIn(t *testing.T, dir, branch, sha string) ([]string, Selection, error) {
+	t.Helper()
+
+	a, err := NewIncrementalAnalyzer(dir, true, branch)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.SetBaseSHA(sha)
+
+	files, err := a.GetFilesNeedingUpdate()
+
+	return relFiles(dir, files), a.Selection(), err
+}
+
+// sourceRepo makes a repository on branch with the files a.go and b.go.
+func sourceRepo(t *testing.T, branch string) (string, func(args ...string)) {
+	t.Helper()
+
+	dir := writeTree(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.22\n"})
+	git := initUnsignedRepo(t, dir)
+	git("symbolic-ref", "HEAD", "refs/heads/"+branch)
+	commitFiles(t, dir, git, map[string]string{"a.go": "package m\n", "b.go": "package m\n"})
+
+	return dir, git
+}
+
+// cloneRepo clones src and returns the clone and a runner for git in it.
+func cloneRepo(t *testing.T, src string, args ...string) (string, func(args ...string)) {
+	t.Helper()
+
+	dir := filepath.Join(writeTree(t, nil), "clone")
+	run := newTestGitRunner(t, src)
+	run(slices.Concat([]string{"clone", "-q"}, args, []string{"file://" + src, dir})...)
+
+	git := newTestGitRunner(t, dir)
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "Test")
+	git("config", "commit.gpgsign", "false")
+
+	return dir, git
+}
+
+func assertSelection(t *testing.T, dir, branch, wantBase string, want []string) {
+	t.Helper()
+
+	files, sel, err := selectIn(t, dir, branch, "")
+	if err != nil {
+		t.Fatalf("select: %v", err)
+	}
+
+	if sel.Base != wantBase || !slices.Equal(files, want) {
+		t.Errorf("base %q, files %v; want base %q, files %v (note %q)", sel.Base, files, wantBase, want, sel.Note)
+	}
+}
+
+func TestSelection_DetectsTheDefaultBranch(t *testing.T) {
+	change := map[string]string{"a.go": "package m // changed\n"}
+
+	t.Run("origin HEAD of a clone", func(t *testing.T) {
+		src, _ := sourceRepo(t, "trunk")
+		dir, git := cloneRepo(t, src)
+		git("checkout", "-q", "-b", "feature")
+		commitFiles(t, dir, git, change)
+
+		assertSelection(t, dir, "", "origin/trunk", []string{"a.go"})
+	})
+
+	t.Run("local master", func(t *testing.T) {
+		dir, git := sourceRepo(t, "master")
+		git("checkout", "-q", "-b", "feature")
+		commitFiles(t, dir, git, change)
+
+		assertSelection(t, dir, "", "master", []string{"a.go"})
+	})
+
+	t.Run("main before master", func(t *testing.T) {
+		dir, git := sourceRepo(t, "master")
+		git("checkout", "-q", "-b", "main")
+		commitFiles(t, dir, git, map[string]string{"b.go": "package m // on main\n"})
+		git("checkout", "-q", "-b", "feature")
+		commitFiles(t, dir, git, change)
+
+		assertSelection(t, dir, "", "main", []string{"a.go"})
+		assertSelection(t, dir, "master", "master", []string{"a.go", "b.go"})
+	})
+
+	t.Run("a named branch that only the remote has", func(t *testing.T) {
+		src, srcGit := sourceRepo(t, "main")
+		srcGit("branch", "release")
+
+		dir, git := cloneRepo(t, src)
+		git("checkout", "-q", "-b", "feature")
+		commitFiles(t, dir, git, change)
+
+		assertSelection(t, dir, "release", "origin/release", []string{"a.go"})
+	})
+}
+
+func TestSelection_WithoutAComparisonMutatesEverything(t *testing.T) {
+	everything := []string{"a.go", "b.go"}
+
+	noRepository := func(t *testing.T) string {
+		t.Helper()
+
+		return writeTree(t, map[string]string{"a.go": "package m\n", "b.go": "package m\n"})
+	}
+
+	noDefaultBranch := func(t *testing.T) string {
+		t.Helper()
+
+		dir, _ := sourceRepo(t, "trunk")
+
+		return dir
+	}
+
+	noCommit := func(t *testing.T) string {
+		t.Helper()
+
+		dir := noRepository(t)
+		initUnsignedRepo(t, dir)
+
+		return dir
+	}
+
+	shallow := func(t *testing.T) string {
+		t.Helper()
+
+		src, git := sourceRepo(t, "master")
+		git("checkout", "-q", "-b", "feature")
+		commitFiles(t, src, git, map[string]string{"a.go": "package m // one\n"})
+		git("checkout", "-q", "master")
+		commitFiles(t, src, git, map[string]string{"b.go": "package m // two\n"})
+
+		dir, clone := cloneRepo(t, src, "--depth=1", "--branch=feature")
+		clone("fetch", "-q", "--depth=1", "origin", "master:refs/remotes/origin/master")
+
+		return dir
+	}
+
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) string
+		// note is what the one-line explanation says, and advice what the
+		// error says when a base was named.
+		note, advice string
+	}{
+		{"no repository", noRepository, "not a git repository", "without --base-branch"},
+		{"no default branch", noDefaultBranch, "no default branch", "--base-branch"},
+		{"no commit yet", noCommit, "no default branch", "--base-branch"},
+		{"shallow clone", shallow, "shallow", "--unshallow"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := tt.setup(t)
+
+			files, sel, err := selectIn(t, dir, "", "")
+			if err != nil {
+				t.Fatalf("select: %v", err)
+			}
+
+			if !sel.All || !slices.Equal(files, everything) {
+				t.Errorf("All = %v, files = %v, want everything", sel.All, files)
+			}
+
+			if !strings.Contains(sel.Note, tt.note) || strings.Contains(sel.Note, "\n") {
+				t.Errorf("note = %q, want one line with %q", sel.Note, tt.note)
+			}
+
+			branch := "main"
+			if tt.name == "shallow clone" {
+				branch = "master"
+			}
+
+			if _, _, err := selectIn(t, dir, branch, ""); err == nil || !strings.Contains(err.Error(), tt.advice) {
+				t.Errorf("with --base-branch: err = %v, want one with %q", err, tt.advice)
+			}
+		})
+	}
+}
+
+func TestSelection_AMissingBaseSHASaysHowToGetIt(t *testing.T) {
+	dir, _ := sourceRepo(t, "main")
+
+	const sha = "0000000000000000000000000000000000000bad"
+
+	if _, _, err := selectIn(t, dir, "", sha); err == nil || !strings.Contains(err.Error(), "git fetch --depth=1 origin "+sha) {
+		t.Errorf("err = %v, want one that says how to fetch the commit", err)
+	}
+}

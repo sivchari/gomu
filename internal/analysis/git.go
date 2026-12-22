@@ -73,25 +73,19 @@ func (g *GitIntegration) IsGitRepository() bool {
 	}
 }
 
-// GetChangedFiles returns the list of changed files compared to the base branch.
+// GetChangedFiles returns the changed files compared to the base branch, or to
+// the default branch when baseBranch is empty.
 func (g *GitIntegration) GetChangedFiles(baseBranch string) ([]string, error) {
 	if !g.IsGitRepository() {
 		return nil, fmt.Errorf("not a git repository")
 	}
 
-	// Get the merge base with the base branch
-	ctx := context.Background()
-	mergeBaseCmd := exec.CommandContext(ctx, "git", "merge-base", "HEAD", baseBranch)
-	mergeBaseCmd.Dir = g.workDir
-
-	mergeBaseOutput, err := mergeBaseCmd.Output()
+	_, commit, err := g.MergeBase(baseBranch)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get merge base: %w", err)
 	}
 
-	mergeBase := strings.TrimSpace(string(mergeBaseOutput))
-
-	return g.changedGoFiles(ctx, mergeBase)
+	return g.changedGoFiles(context.Background(), commit)
 }
 
 // GetChangedFilesSince returns the Go files changed between baseSHA and HEAD.
@@ -101,6 +95,13 @@ func (g *GitIntegration) GetChangedFiles(baseBranch string) ([]string, error) {
 func (g *GitIntegration) GetChangedFilesSince(baseSHA string) ([]string, error) {
 	if !g.IsGitRepository() {
 		return nil, fmt.Errorf("not a git repository")
+	}
+
+	if !g.hasCommit(baseSHA) {
+		return nil, &baseError{
+			fmt.Sprintf("base commit %q is not in this clone", baseSHA),
+			"fetch it first: git fetch --depth=1 origin " + baseSHA,
+		}
 	}
 
 	return g.changedGoFiles(context.Background(), baseSHA)
