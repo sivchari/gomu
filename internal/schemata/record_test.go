@@ -320,3 +320,38 @@ func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
 		t.Errorf("a subtest written by a helper cannot be named: %v %v", got.Ambiguous, got.Units[mul])
 	}
 }
+
+// TestBuild_RecordStopValueEndsAtTheFirstSiteOfAnUnknownTest runs all tests
+// in recording mode only to learn whether they can be told apart: the run ends
+// at the site TestHelper passes, before TestSpawn after it would run.
+func TestBuild_RecordStopValueEndsAtTheFirstSiteOfAnUnknownTest(t *testing.T) {
+	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
+	install(t, plan)
+
+	bin := compileTests(t, dir)
+	mul := keyAt(t, plan, inputs, lineOf(t, recordSrc, "func Mul"), "*")
+	sub := keyAt(t, plan, inputs, lineOf(t, recordSrc, "func Sub"), "-")
+
+	file := filepath.Join(t.TempDir(), "record")
+
+	cmd := exec.Command(bin, "-test.run", "^(TestHelper|TestSub)$", "-test.count=1", "-test.shuffle=off")
+	cmd.Dir = dir
+
+	cmd.Env = append(os.Environ(), EnvRecord+"="+plan.RecordStopValue(file))
+
+	_ = cmd.Run()
+
+	// TestSub is declared first and runs first; TestHelper ends the run.
+	if code := cmd.ProcessState.ExitCode(); code != RecordStopExitCode {
+		t.Fatalf("exit status %d, want %d", code, RecordStopExitCode)
+	}
+
+	got, err := ReadRecord(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !got.Ambiguous[mul] || !got.Passed(sub) {
+		t.Errorf("record: ambiguous %v, counts %v; want what was passed up to the stop", got.Ambiguous, got.Count)
+	}
+}

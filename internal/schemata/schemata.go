@@ -25,6 +25,7 @@ import (
 	"go/scanner"
 	"go/token"
 	"go/types"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +45,9 @@ const (
 	// LoopExitCode is the exit status of a test binary that passed the site
 	// of the active mutant more often than it was allowed to.
 	LoopExitCode = 87
+	// RecordStopExitCode is the exit status of a recording run that stopped
+	// itself (see Plan.RecordStopValue).
+	RecordStopExitCode = 89
 	// LoopMessage is what such a test binary prints before it exits.
 	LoopMessage = "gomu: the mutated site was passed more often than allowed"
 )
@@ -118,6 +122,19 @@ func (p *Plan) ActiveValue(id int) string {
 // id has been passed limit times.
 func (p *Plan) ActiveLimited(id int, limit int64) string {
 	return p.ActiveValue(id) + ":" + strconv.FormatInt(limit, 10)
+}
+
+// RecordStopValue is RecordValue for a run that only asks whether the tests
+// can be told apart from one run of all of them: it ends, with
+// RecordStopExitCode, at the first site of a mutant passed from a test whose
+// unit the stack does not give, since nothing it writes after that is used.
+func (p *Plan) RecordStopValue(file string) string {
+	below := p.FuncFirst
+	if below == 0 {
+		below = math.MaxInt32
+	}
+
+	return p.Nonce + "!" + strconv.Itoa(below) + ":" + file
 }
 
 // RecordValue returns the value of GOMU_RECORD that makes a run write the
