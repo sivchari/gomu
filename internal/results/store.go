@@ -154,12 +154,17 @@ type Store struct {
 
 	mu   sync.Mutex
 	byID map[string]Entry
+	// allMutants is the mutant set of the last run that decided whole files.
+	allMutants bool
 }
 
 // storedFile is the content of the results file.
 type storedFile struct {
-	Version int     `json:"version"`
-	Entries []Entry `json:"entries"`
+	Version int `json:"version"`
+	// AllMutants says that the last run that decided whole files generated
+	// every replacement operator, not only the minimal set.
+	AllMutants bool    `json:"allMutants,omitempty"`
+	Entries    []Entry `json:"entries"`
 }
 
 // Open reads the results file at path. A file that is missing, is not JSON, or
@@ -177,23 +182,45 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("failed to read the results: %w", err)
 	}
 
-	for _, e := range decode(data) {
+	file := decode(data)
+	s.allMutants = file.AllMutants
+
+	for _, e := range file.Entries {
 		s.byID[e.ID] = e
 	}
 
 	return s, nil
 }
 
-// decode returns the entries of a results file, or none when the data is not
-// a results file of this version.
-func decode(data []byte) []Entry {
+// decode returns the content of a results file, or an empty one when the data
+// is not a results file of this version.
+func decode(data []byte) storedFile {
 	var file storedFile
 
 	if json.Unmarshal(data, &file) != nil || file.Version != Version {
-		return nil
+		return storedFile{}
 	}
 
-	return file.Entries
+	return file
+}
+
+// AllMutants reports whether the last run that decided whole files generated
+// every replacement operator (see SetAllMutants). Entries of files that run did
+// not look at may come from the other set.
+func (s *Store) AllMutants() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.allMutants
+}
+
+// SetAllMutants records which mutant set the run that writes the store
+// generates.
+func (s *Store) SetAllMutants(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.allMutants = on
 }
 
 // Lookup returns the entry of the mutant with the given ID.
@@ -274,7 +301,7 @@ func (s *Store) Save() error {
 
 	entries := s.sortedLocked()
 
-	data, err := json.MarshalIndent(storedFile{Version: Version, Entries: entries}, "", " ")
+	data, err := json.MarshalIndent(storedFile{Version: Version, AllMutants: s.allMutants, Entries: entries}, "", " ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal the results: %w", err)
 	}
