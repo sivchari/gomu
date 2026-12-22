@@ -18,9 +18,13 @@ const (
 	liveEvery  = 500 * time.Millisecond
 	plainEvery = 30 * time.Second
 
-	// The time left is only estimated once this many tests have run for this
-	// long, or a tenth of the mutants have.
+	// The time left is only estimated once tests have run for estimateAfter,
+	// at least estimateTests of them or a tenth of the mutants, and a
+	// quarter of the mutants of the run are decided. The mutants that are
+	// built one by one come first and take far longer than the others, so an
+	// estimate from the start of a run is many times too long.
 	estimateTests = 20
+	estimateShare = 4
 	estimateAfter = 10 * time.Second
 )
 
@@ -40,6 +44,7 @@ type progress struct {
 	width   int // of the line on the terminal
 	phase   string
 	total   int // mutants of the run; zero until they are tested
+	reused  int // of them, those decided by earlier runs
 
 	done, survivors int
 	ran             int       // mutants decided by running tests
@@ -122,7 +127,7 @@ func (p *progress) testing(total, reused, survivors int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	p.total, p.done, p.survivors = total, reused, survivors
+	p.total, p.reused, p.done, p.survivors = total, reused, reused, survivors
 
 	if p.live {
 		return
@@ -240,8 +245,9 @@ func (p *progress) lineLocked() string {
 // take.
 func (p *progress) estimable() bool {
 	enough := p.ran >= estimateTests || (p.ran > 1 && p.ran*10 >= p.total)
+	far := (p.done-p.reused)*estimateShare >= p.total-p.reused
 
-	return enough && p.done < p.total && p.now().Sub(p.firstRan) >= estimateAfter
+	return enough && far && p.done < p.total && p.now().Sub(p.firstRan) >= estimateAfter
 }
 
 // roughly writes a duration to the precision an estimate has.
