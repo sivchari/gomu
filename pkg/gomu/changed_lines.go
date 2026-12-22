@@ -7,7 +7,6 @@ import (
 	"sort"
 
 	"github.com/sivchari/gomu/internal/analysis"
-	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -28,12 +27,10 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 		buildDir = filepath.Dir(buildDir)
 	}
 
-	buildCtx, err := analysis.LoadBuildContext(buildDir, buildflags.Discovery(opts.TestArgs), os.Environ())
+	buildCtx, err := e.loadBuildContext(buildDir, opts)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to load build configuration: %w", err)
 	}
-
-	e.mutator.SetBuildContext(buildCtx)
 
 	git := analysis.NewGitIntegration(path)
 	git.SetIgnoreParser(ignore)
@@ -82,7 +79,7 @@ func (e *Engine) generateSelectedMutants(file string, ranges map[string][]analys
 	selected := make([]mutation.Mutant, 0, len(mutants))
 	for _, m := range mutants {
 		for _, r := range ranges[file] {
-			if m.SelectionStartLine <= r.End && r.Start <= m.SelectionEndLine {
+			if selectChangedSpan(&m, r) {
 				selected = append(selected, m)
 
 				break
@@ -91,4 +88,22 @@ func (e *Engine) generateSelectedMutants(file string, ranges map[string][]analys
 	}
 
 	return selected, nil
+}
+
+// selectChangedSpan uses any generating node of a deduplicated mutant, while
+// retaining its stable identity and application offsets. Show the matching
+// physical span in dry-run rather than a span that does not overlap the diff.
+func selectChangedSpan(m *mutation.Mutant, r analysis.LineRange) bool {
+	if m.SelectionStartLine <= r.End && r.Start <= m.SelectionEndLine {
+		return true
+	}
+
+	for _, span := range m.SelectionAlternatives {
+		if span.Start <= r.End && r.Start <= span.End {
+			m.SelectionStartLine, m.SelectionEndLine = span.Start, span.End
+			return true
+		}
+	}
+
+	return false
 }

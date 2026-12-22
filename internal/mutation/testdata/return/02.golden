@@ -1,11 +1,11 @@
 package sample
 
 func returnTrue() bool {
-	return false
+	return true
 }
 
 func returnFalse() bool {
-	return false
+	return true
 }
 
 func returnInt() int {

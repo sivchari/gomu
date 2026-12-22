@@ -279,6 +279,11 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 	fmt.Fprintf(&buf, "**Not viable:** %d\n", actualNotViable)
 	fmt.Fprintf(&buf, "**Errors:** %d\n", actualErrors)
 	fmt.Fprintf(&buf, "**Killed:** %d\n", actualKilledMutants)
+
+	if summary != nil && summary.Statistics.NotCovered > 0 {
+		fmt.Fprintf(&buf, "**Not covered:** %d (no test runs the mutated code; they count against the score)\n", summary.Statistics.NotCovered)
+	}
+
 	fmt.Fprintf(&buf, "**Timed out:** %d\n", actualTimedOut)
 	buf.WriteString("\n")
 

@@ -1,0 +1,358 @@
+package gomu
+
+import (
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/buildflags"
+	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/results"
+)
+
+// packageRun is the mutants of one package directory in a run, and what it
+// takes to store their results once the package is done.
+type packageRun struct {
+	dir string
+	// inputs are what the verdicts of the package depend on, or nil when they
+	// cannot be hashed, in which case nothing is reused or stored for it.
+	inputs *analysis.PackageInputs
+	// files are the files of the package that have mutants, relative to the
+	// module root.
+	files []string
+	// members are the indexes of the package's mutants in the run.
+	members []int
+	// pending is how many of them still have to be run.
+	pending int
+}
+
+// reusePlan says, for the mutants of a run, which verdicts are taken over from
+// the last run and which mutants have to run.
+type reusePlan struct {
+	mutants []mutation.Mutant
+	// results holds one result per mutant: reused ones are final, the others
+	// are filled in as they are decided.
+	results []mutation.Result
+	// toRun are the indexes of the mutants that have to run.
+	toRun []int
+	// kept holds, for each reused mutant, the entry its verdict was taken from.
+	kept map[int]results.Entry
+	// killers maps the ID of a mutant that has to run to the test that killed
+	// it in the last run.
+	killers  map[string]string
+	packages []*packageRun
+	pkgOf    []*packageRun
+	reused   int
+	// partial is set when the run decides only some mutants of its files, so
+	// that storing its results must not drop the entries of the others.
+	partial bool
+}
+
+// optionsKey describes the options of a run that can change a verdict, for the
+// hash of a package's inputs.
+func optionsKey(opts *RunOptions) string {
+	mode := opts.Engine
+	if mode == "" {
+		mode = "schemata"
+	}
+
+	return strings.Join([]string{
+		"gomu=" + results.ToolVersion(),
+		"engine=" + mode,
+		"select-tests=" + strconv.FormatBool(!opts.NoTestSelection),
+		"timeout=" + strconv.Itoa(opts.Timeout) + "/" + strconv.FormatBool(opts.TimeoutSet),
+		"args=" + strings.Join(opts.TestArgs, "\x00"),
+	}, "\n")
+}
+
+// planReuse decides for every mutant whether the last run's verdict is taken
+// over. That is so when the store has a verdict for the mutant's ID that is one
+// that says something (never an ERROR) and that was reached from what is still
+// as it was: see reusable. Every other mutant runs, the one that was killed
+// before with a hint at which test to try first.
+//
+// scope is the directory the go command lists packages under and root the
+// module root that file names in the store are relative to.
+func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, root string) *reusePlan {
+	plan := &reusePlan{
+		mutants: mutants,
+		results: make([]mutation.Result, len(mutants)),
+		killers: make(map[string]string),
+		kept:    make(map[int]results.Entry),
+		pkgOf:   make([]*packageRun, len(mutants)),
+		partial: len(opts.Only) > 0,
+	}
+
+	byDir := make(map[string]*packageRun)
+
+	for i, m := range mutants {
+		dir := filepath.Dir(m.FilePath)
+
+		p := byDir[dir]
+		if p == nil {
+			p = &packageRun{dir: dir}
+			byDir[dir] = p
+
+			plan.packages = append(plan.packages, p)
+		}
+
+		if rel := results.Relative(root, m.FilePath); !slices.Contains(p.files, rel) {
+			p.files = append(p.files, rel)
+		}
+
+		p.members = append(p.members, i)
+		plan.pkgOf[i] = p
+	}
+
+	e.hashPackages(plan.packages, opts, scope)
+
+	for i, m := range mutants {
+		p := plan.pkgOf[i]
+
+		entry, found := results.Entry{}, false
+		if e.store != nil && !opts.Fresh && !plan.partial {
+			entry, found = e.store.Lookup(m.ID)
+		}
+
+		if found && p.inputs != nil && reusable(entry, p.inputs) {
+			plan.results[i] = entry.Result(m)
+			plan.kept[i] = entry
+			plan.reused++
+
+			continue
+		}
+
+		if found && entry.Status == mutation.StatusKilled && entry.KilledBy != "" {
+			plan.killers[m.ID] = entry.KilledBy
+		}
+
+		plan.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
+		plan.toRun = append(plan.toRun, i)
+		p.pending++
+	}
+
+	return plan
+}
+
+// reusable reports whether the verdict stored in entry still holds for a
+// package whose inputs are now in.
+//
+// An entry that follows functions holds while the package's global inputs and
+// every function it depends on are as they were. That is every function the
+// tests that judged the mutant entered, and the function that holds it; a
+// verdict that no test failed on, because the mutant survived or no test
+// reached it, also needs the tests unchanged, since one that is added or edited
+// might fail. An entry of the whole package holds while nothing in it changed.
+func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
+	if !results.Reusable(entry.Status) {
+		return false
+	}
+
+	if entry.Scope != results.ScopeFunction {
+		return entry.InputHash == in.Whole
+	}
+
+	if entry.InputHash != in.Global {
+		return false
+	}
+
+	for name, hash := range entry.Functions {
+		if now, ok := in.Funcs[name]; !ok || now != hash {
+			return false
+		}
+	}
+
+	switch entry.Status {
+	case mutation.StatusSurvived, mutation.StatusNotCovered:
+		return entry.Tests == in.Tests
+	case mutation.StatusKilled, mutation.StatusTimedOut, mutation.StatusNotViable, mutation.StatusError:
+	}
+
+	return true
+}
+
+// newEntry returns the entry that stores r, the verdict of a mutant of a package
+// whose inputs are in.
+//
+// A verdict that is known to depend on a set of functions is stored as one that
+// follows them. A mutant that does not compile depends on the function that
+// holds it and on the package's declarations, and on no test.
+func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) results.Entry {
+	entry := results.NewEntry(root, r)
+
+	functions := r.Functions
+	if r.Status == mutation.StatusNotViable {
+		functions = []string{}
+		if _, ok := in.Funcs[r.Mutant.Function]; ok {
+			functions = []string{r.Mutant.Function}
+		}
+	}
+
+	deps := make(map[string]string, len(functions))
+
+	for _, name := range functions {
+		hash, ok := in.Funcs[name]
+		if !ok {
+			functions = nil
+
+			break
+		}
+
+		deps[name] = hash
+	}
+
+	if functions == nil {
+		entry.InputHash = in.Whole
+
+		return entry
+	}
+
+	entry.Scope = results.ScopeFunction
+	entry.InputHash = in.Global
+	entry.Tests = in.Tests
+
+	if len(deps) > 0 {
+		entry.Functions = deps
+	}
+
+	return entry
+}
+
+// hashPackages computes the inputs of each package. A package whose inputs
+// cannot be hashed keeps none.
+func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope string) {
+	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), os.Environ(), optionsKey(opts))
+	if err != nil {
+		log.Printf("Warning: results are neither reused nor stored: %v", err)
+
+		return
+	}
+
+	for _, p := range packages {
+		inputs, err := hasher.Inputs(p.dir)
+		if err != nil {
+			if opts.Verbose {
+				log.Printf("Warning: results of %s are neither reused nor stored: %v", p.dir, err)
+			}
+
+			continue
+		}
+
+		p.inputs = inputs
+	}
+}
+
+// packageEntries returns the entries that store the verdicts of the mutants of
+// p, which have all been decided. A verdict taken over from the store is kept
+// as it was, with the position of its mutant as it is now.
+func (plan *reusePlan) packageEntries(p *packageRun, root string) []results.Entry {
+	entries := make([]results.Entry, 0, len(p.members))
+
+	for _, i := range p.members {
+		if kept, ok := plan.kept[i]; ok {
+			entries = append(entries, kept.Refreshed(root, plan.mutants[i]))
+
+			continue
+		}
+
+		if r := plan.results[i]; results.Reusable(r.Status) {
+			entries = append(entries, newEntry(root, r, p.inputs))
+		}
+	}
+
+	return entries
+}
+
+// storePackage records the results of p, whose mutants have all been decided,
+// and writes the store to disk, so that a run interrupted later still keeps
+// them.
+func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbose bool) {
+	if e.store == nil || p.inputs == nil {
+		return
+	}
+
+	if plan.partial {
+		e.store.Put(plan.packageEntries(p, root))
+	} else {
+		e.store.Replace(p.files, plan.packageEntries(p, root))
+	}
+
+	e.saveStore(verbose)
+}
+
+// refreshReused records the packages whose mutants were all taken over, which no
+// run will store: their mutants may have moved within their files.
+func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
+	if e.store == nil || plan.partial {
+		return
+	}
+
+	refreshed := false
+
+	for _, p := range plan.packages {
+		if p.pending == 0 && p.inputs != nil {
+			e.store.Replace(p.files, plan.packageEntries(p, root))
+
+			refreshed = true
+		}
+	}
+
+	if refreshed {
+		e.saveStore(verbose)
+	}
+}
+
+// saveStore writes the store to disk.
+func (e *Engine) saveStore(verbose bool) {
+	if err := e.store.Save(); err != nil && verbose {
+		log.Printf("Warning: failed to save the results: %v", err)
+	}
+}
+
+// tracked returns the directories of the packages whose functions are recorded
+// when their tests are, with their test files.
+func (plan *reusePlan) tracked() map[string][]string {
+	out := make(map[string][]string)
+
+	for _, p := range plan.packages {
+		if p.inputs == nil {
+			continue
+		}
+
+		dir, err := filepath.Abs(p.dir)
+		if err != nil {
+			dir = p.dir
+		}
+
+		out[dir] = p.inputs.TestFiles
+	}
+
+	return out
+}
+
+// groupDigits writes n with a comma between thousands.
+func groupDigits(n int) string {
+	s := strconv.Itoa(n)
+
+	var b strings.Builder
+
+	for i, c := range s {
+		if i > 0 && (len(s)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+
+		b.WriteRune(c)
+	}
+
+	return b.String()
+}
+
+// reuseSummary is the line that says how many results were taken over.
+func reuseSummary(reused, total int) string {
+	return fmt.Sprintf("Reused %s of %s results from the last run; --fresh reruns them", groupDigits(reused), groupDigits(total))
+}

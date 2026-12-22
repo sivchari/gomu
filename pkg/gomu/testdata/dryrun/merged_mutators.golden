@@ -1,0 +1,4 @@
+
+foo.go (2 mutants)
+  L4:2  return+string_literal  Replace return "x" with return ""
+  L9:7  arithmetic             Replace + with -

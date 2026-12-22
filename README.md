@@ -34,7 +34,8 @@ Mutation testing evaluates the quality of your test suite by introducing control
 - **.gomuignore Support**: Exclude files and directories from mutation testing
 
 ### Advanced Analysis
-- **History Tracking**: JSON-based incremental analysis for faster reruns
+- **Result Reuse**: verdicts are kept in `.gomu/results.json` and reused while the functions the tests ran for them are unchanged
+- **Built for Coding Agents**: `gomu survivors` prints each uncaught mutant as an instruction, `gomu run --only` checks one
 - **Git Integration**: Automatic detection of changed files
 - **Mutation Score**: Comprehensive quality metrics
 - **Detailed Reports**: Line-by-line mutation analysis
@@ -85,6 +86,7 @@ gomu run --threshold 85.0 --workers 8
 ### Basic Usage
 
 - `gomu run [path]` - Run mutation testing on the specified path (default: current directory)
+- `gomu survivors [path]` - List the mutants the last run did not catch, with the change each makes (see [Working with a coding agent](#working-with-a-coding-agent))
 - `gomu version` - Show version information
 
 ### Run Command Options
@@ -94,11 +96,16 @@ gomu run --threshold 85.0 --workers 8
 | `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
 | `--threshold` | `80.0` | Minimum mutation score threshold (0-100) |
 | `--workers` | `4` | Number of parallel workers |
-| `--timeout` | `30` | Test timeout in seconds |
-| `--incremental` | `true` | Only test changed files; `false` runs all files and ignores history |
+| `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
+| `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
+| `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
+| `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
+| `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--changed-lines` | `false` | Restrict mutations to committed changed lines; requires incremental analysis |
 | `--base-branch` | `main` | Base branch for incremental analysis |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
+| `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
+| `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results. Exit code: 0 all killed, 1 one was not, 2 they could not be run (see below) |
 | `--output` | `console` | Output format (console, json, html, text) |
 | `--fail-on-gate` | `true` | Fail build when quality gate is not met |
 | `--include-generated` | `false` | Include files marked with the standard Go generated-code comment (`// Code generated ... DO NOT EDIT.`) as mutation targets |
@@ -122,8 +129,11 @@ gomu run --workers 8 --timeout 60
 # Run on specific package with verbose output
 gomu run ./internal/mypackage -v
 
-# Disable incremental analysis (run all files, ignoring history)
+# Disable incremental analysis (run all files)
 gomu run --incremental=false
+
+# Rerun every mutant, ignoring the results of earlier runs
+gomu run --fresh
 ```
 
 ### Mutation testing of changed lines
@@ -166,9 +176,9 @@ local changes are allowed. Tests run against the current working tree; test and
 dependency changes are not included in the mutation selection. Support for
 selecting staged or unstaged source edits is outside this mode's current scope.
 
-Changed-lines runs bypass history-based skipping and do not update or save
-`.gomu_history.json`. Existing history is still loaded during engine initialization,
-so errors loading it are reported as usual. An empty selection prints
+Changed-lines runs execute the selected mutants afresh and neither reuse nor
+update the results stored in `.gomu/results.json`. This preserves the results of
+ordinary runs. Changed-lines cannot be combined with `--only`. An empty selection prints
 `No mutants selected from changed lines; skipped` and succeeds without producing
 score reports; the CI quality gate is skipped. The existing file-level mode remains
 the default.
@@ -176,8 +186,8 @@ the default.
 ### Forwarding flags to go test
 
 Flags placed after `--` are forwarded to `go test` verbatim, and the subset of them that
-`go build` also understands (such as `-tags` or `-race`) are forwarded to the compile check
-that precedes it, so the build stays consistent across the whole run:
+`go build` also understands (such as `-tags` or `-race`) are forwarded to the package load
+and the compile check that precede it, so the build stays consistent across the whole run:
 
 ```bash
 # Run only tests not guarded by testing.Short()
@@ -203,6 +213,11 @@ allowed.
 gomu's own `--timeout` (a per-mutant execution timeout) still applies on top of any `-timeout`
 forwarded after `--`.
 
+With the default `schemata` engine the forwarded test flags are handed to the compiled test binary
+as `-test.*` flags (`-run X` becomes `-test.run=X`, `-shuffle on` a fixed seed). A flag that a test
+binary cannot take, such as `-json` or `-exec`, makes the whole run use the `overlay` engine instead.
+`-failfast` is always on: the first failing test is all it takes to kill a mutant.
+
 ## .gomuignore
 
 Create a `.gomuignore` file in your project root to exclude files and directories from mutation testing. The syntax is similar to `.gitignore`:
@@ -219,6 +234,63 @@ testdata/
 # Negate pattern (include previously excluded)
 !cmd/important/
 ```
+
+## How Mutants Are Built and Checked
+
+- **One build per package (`--engine=schemata`, the default).** Compiling and linking a program for every mutant
+  costs about a second each, most of it not the tests. Instead, gomu rewrites a package so that each place a mutant
+  applies reads a switch, builds the test binary once (`go test -c`), and runs that binary directly for every mutant with
+  `GOMU_ACTIVE=<nonce>:<id>` set. The switch lives in a package that exists only in the build's overlay,
+  `<module>/internal/gomurt`, which is initialized before any variable of the mutated package. The source is edited by
+  inserting text, not by printing the syntax tree again, so line numbers do not move. Operands are evaluated exactly once
+  and in order; `&&` and `||` stay short-circuit. Every mutator is switched at run time where it can be: operators and
+  conditions, removed statements and blocks (a removed statement runs only while its mutant is off, a removed function or
+  loop body is left by a `return` or `continue`, a removed case body by a `break`), and replaced literals and results
+  (`string_literal`, `boundary_value`, `return`). What stays built one mutant at a time as before: constant expressions
+  and literals that have to be constant (constant and array declarations, case values, struct tags, array indexes), the
+  init and post statement of `for`, the init of `if` and `switch`, the body of a `switch` or `select` as a whole,
+  operands whose type cannot be written or inferred, and code that calls `recover`. A rewritten site that does not
+  type-check is dropped back to that path, and so is a package whose rewritten form does not build. The mutants built
+  on their own are written by replacing only the code they change, so their line numbers do not move either.
+- **A mutant runs only against the tests that reach it (`--select-tests`, the default).** With the `schemata` engine
+  the test binary of a package is first run once with all its tests and `GOMU_RECORD=<nonce>:<file>` set (a `Test`
+  function, an `Example` with an output comment, a `Fuzz` target's seed corpus; benchmarks do not run). The runtime
+  writes down, as it goes, which switched sites were passed, how often, and which test they were passed on behalf of,
+  which it reads from the stack. A site passed from outside any test (an `init` function, `TestMain`, a goroutine no
+  test is waiting for, a process a test started), or very often (4096 times), counts as reached by every test. If a
+  site is passed from a subtest that a helper function writes, the stack does not say which test it belongs to, and the
+  package's tests are recorded one by one instead (`-v` says so). A mutant is run, in one process, against only the tests
+  that passed its site, in their usual order and stopping at the first failure; that test killed it (`killedBy` in
+  the JSON report; `coveredBy` lists the tests that reach it). A mutant no test reaches is not run and is reported
+  `NOT_COVERED`. It counts in the score as a survivor does, because code the tests do not run is code they do not
+  check, so the score is what it was without selection; the reports only show the two apart. A run that passes the
+  site of its mutant a hundred times as often as the whole suite did (and at least a million times) ends by itself and
+  is `TIMED_OUT`, so a mutant that loops does not wait for the timeout, and the time limit of a mutant follows from
+  how long the selected tests took. A test that kills a mutant is run once alone with no mutant on; if it fails, it
+  needed another test, and the mutant is run against every test instead. A mutant that only the leftover state of a
+  test that does not reach it exposes (a global one test sets and another reads) survives with selection and is killed
+  without it; `--verify` reports such mutants as disagreements. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test
+  flag leaves the choice of tests to you, and then every test runs for each mutant.
+- **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
+  binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
+  If they fail, every mutant of the package is reported `ERROR`: nothing is counted as killed by a failure that was there
+  before. The baseline's duration sets the time limit of the mutants.
+- **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
+  an interrupt the group is killed with `SIGKILL`, children included.
+
+- **One mutant per distinct program.** Different mutators can produce the same change (for example
+  `return "x"` is rewritten to `return ""` by both `return` and `string_literal`, and a block holding one
+  statement is emptied by both `empty_block` and `statement_removal`). Such mutants are merged into one: it is built,
+  tested and scored once, and lists every mutator that produced it (`--dry-run` shows `return+string_literal`; the
+  JSON report has a `mutators` array next to `mutator`).
+- **Compile errors are found without the go command.** Each package is loaded once together with its
+  dependencies (from any module, not only the standard library) and a mutant is re-type-checked in memory. A mutant that
+  does not compile (missing `return`, an unused variable or import, a duplicate `case`, ...) is reported `NOT_VIABLE`
+  without running `go build` or `go test`. Packages that use cgo, or that do not compile before mutation, are
+  still checked with `go build`.
+- **Mutants are located by source position.** JSON mutants carry `startOffset`, `endOffset` and `nodeType`
+  (and `operand` for a `return` with several results) that identify the exact node, so nested expressions such as
+  `a && b && c` get one mutant per operator, each applied to its own operator.
 
 ## Mutation Types
 
@@ -269,6 +341,7 @@ testdata/
 
 ### Empty Block Mutations
 - Remove all statements inside a block (e.g. `{ ... }` becomes `{}`)
+- The body of a function or function literal that returns values is not emptied (it can only fail with `missing return`); the blocks nested in it still are
 
 ### Assignment Removal Mutations
 - Remove assignment statements (`=`, `+=`, ...; short variable declarations `:=` are not targeted)
@@ -332,7 +405,7 @@ jobs:
 
 Quality gates automatically fail the build when mutation score falls below threshold:
 
-- Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded
+- Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded; `NOT_COVERED` mutants (no test runs the code) stay in, as survivors do
 - Configurable minimum mutation score via `--threshold`
 - Fail or continue build via `--fail-on-gate`
 - Detailed failure reporting in CI output
@@ -352,16 +425,10 @@ Running mutation testing with the following settings:
   Threshold: 80.0%
   Fail on Gate: true
 
-Analyzing files for changes...
-Incremental Analysis Report
-==========================
-- src/calculator.go - File content changed
-- src/utils.go - No previous history
-
-Summary: 2 files need testing, 3 files skipped
-Performance improvement: 60.0% files skipped
-
-Running mutation testing on 2 files...
+Processing 2 file(s)...
+[1/2] calculator.go (96 mutants)
+[2/2] utils.go (40 mutants)
+Reused 112 of 136 results from the last run; --fresh reruns them
 Quality Gate: PASSED (Score: 84.4%, (killed + timed out) / (total - not viable - errors))
 
 Mutation testing completed successfully
@@ -375,16 +442,141 @@ The HTML report provides:
 - Survived mutant details with code snippets
 - Quality gate status and recommendations
 
-## Incremental Analysis
+## Reusing results
 
-gomu features PITest-inspired incremental analysis that dramatically speeds up repeated runs:
+gomu keeps the verdict of every mutant in `.gomu/results.json` in the module root, and a
+later run takes it over instead of running the mutant again. Add `.gomu/` to `.gitignore`,
+or cache it in CI (the GitHub Action does).
 
-1. **File Hashing**: Tracks changes to source files and tests
-2. **Git Integration**: Automatically detects changed files since last commit
-3. **Result Caching**: Reuses previous results for unchanged code
-4. **JSON Storage**: Transparent, debuggable history format (`.gomu_history.json`)
+A mutant is identified by its file, its function, what is changed into what, and how many
+identical changes precede it in that function: not by its line, so code added elsewhere
+does not renumber it.
 
-This can reduce execution time from minutes to seconds on large codebases.
+Its stored verdict is reused when what the verdict depends on is unchanged. That is
+followed function by function. While the tests of a package run, gomu records which
+functions of the package (test files included) each test enters, and stores with a verdict
+the hash of every function the tests that judged the mutant entered, and of the function
+that holds it. A later run takes the verdict over when
+
+- the **global inputs** of the package are unchanged, and
+- every one of those functions is unchanged, and
+- for `SURVIVED` and `NOT_COVERED`, the package's test functions are unchanged too, since a
+  test that is added or edited might kill the mutant. A `KILLED` verdict stays while its
+  killer and everything it runs are as they were.
+
+So adding a function no test runs, editing a comment, or reformatting reruns nothing, and
+editing one function reruns the mutants whose tests enter it. Functions are hashed from
+their syntax, so comments and layout do not count. The hash of a function also covers the
+imports of its file.
+
+The global inputs are everything that is not one function's: the package's type, constant
+and variable declarations (struct tags included), its `init` functions, the set of methods
+of each type, blank imports and compiler directives such as `//go:embed`, and its other
+files (assembly, cgo, embedded files); the contents of every file the package is built
+with that belongs to the module (or to a `replace`d local directory), and the version of
+every other dependency; `go.mod`, `go.sum` and `go.work`; the package's `testdata`
+directory; the Go version, `GOOS`, `GOARCH`, `CGO_ENABLED`, `GOFLAGS`, the flags after
+`--`, and the gomu version and options that change a verdict (`--timeout`, `--engine`,
+`--select-tests`). A change to any of these reruns the package, and a change to a package
+reruns the packages that import it.
+
+A mutant that every test runs (code that runs while the package is set up, or in a
+goroutine, or very often) and a mutant that is built on its own depend on every function any
+test enters. When the functions cannot be recorded (`--engine overlay`,
+`--select-tests=false`, a test flag that selects tests), the verdicts depend on the whole
+package, and any change to it reruns them.
+
+`KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are reused; `ERROR` never
+is. What cannot be seen is not part of the hashes: environment variables a test reads, and
+files it reads from outside the module or the package's `testdata`. Run with `--fresh` after
+changing those.
+
+When a mutant has to run again, the test that killed it last time runs first, alone; if it
+fails again the mutant is killed without running the others. Results are written after each
+package finishes, so an interrupted run (Ctrl+C) keeps the packages that were done and the
+next run continues from there.
+
+The report covers every file of the run, reused results included. They are marked
+`"reused": true` in the JSON report, and the console says how many were taken over.
+
+`--incremental`, `--base-branch` and `--base-sha` only choose which files are in the run
+(the files changed against the base). They do not decide what is reused.
+
+## Working with a coding agent
+
+gomu never calls an LLM. It prints what an agent (or a person) needs to close a gap in the
+tests, and lets them check the result in seconds. The loop is:
+
+```bash
+gomu run                       # 1. run once; the results are stored in .gomu/results.json
+gomu survivors                 # 2. read the mutants the tests did not catch
+# 3. write a test that fails with the change shown and passes without it
+gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until it is KILLED
+```
+
+`gomu survivors [path]` reads the stored results and runs no tests. It lists the mutants that
+`SURVIVED` and those that are `NOT_COVERED` (no test runs their line), grouped by file and
+ordered by line. `path` limits the list to a directory or file. Each block gives the ID, where
+the change is, the line before (`-`) and after (`+`) the change, the tests that run the line, and
+the command that checks it. `Change:` says in words what the mutant does and `Missing:` which
+test case would catch it. For comparisons and `&&` / `||` the case is derived exactly, by
+comparing the original and the mutant over every case (operands less, equal or greater; or
+every truth value of the operands). For other kinds `Missing:` states what no test checks. A
+mutant in code no test runs has no `Missing:` line. The header counts the mutants that survived and those in code no
+test runs separately:
+
+```
+1 mutant survived: the tests still pass when the code is changed as shown.
+Add or extend a test that fails with the change and passes without it.
+Do not change the code under test. Check the mutant with the command shown.
+
+ae99fb6b0022  limit/limit.go:5  Below  conditional
+    4 | func Below(v, max int) bool {
+  - 5 | 	return v < max
+  + 5 | 	return v <= max
+    6 | }
+  Change: `v < max` became `v <= max`.
+  Missing: a test where v == max (expects false).
+  Tests that run this line: TestBelow
+  Check: gomu run --only ae99fb6b0022
+```
+
+A mutant whose code has changed since it was recorded is listed as `[stale]`, without a change
+or a check command, instead of being hidden: `gomu run` refreshes it.
+
+`--format json` prints an array of objects with stable fields:
+
+| Field | Meaning |
+|-------|---------|
+| `id` | The ID to pass to `gomu run --only` |
+| `status` | `SURVIVED` or `NOT_COVERED` |
+| `file`, `line`, `column` | Where the change is in the current source (`file` is relative to the module root; for a stale mutant `line` is the recorded one and `column` is 0) |
+| `function` | The enclosing function (`Name` or `Recv.Name`), empty outside any function |
+| `mutator`, `original`, `mutated` | The mutator, and what it changes into what |
+| `before`, `after` | The changed lines of the current source without and with the change, joined by newlines; empty if stale. `after` is also empty when the change deletes the line |
+| `change` | What the mutant does, in words; empty if stale |
+| `missing` | The test case that would catch the mutant, or what no test checks; empty if stale or if no test runs the code |
+| `removed` | `true` if the change deletes the line (the text format shows `(line removed)` after the `+`) |
+| `coveredBy` | The tests that run the changed code (`[]` if none, or if the run did not record them) |
+| `stale` | `true` if the code of the mutant is no longer in the source |
+| `command` | The command that checks it: `gomu run --only ID`, or `gomu run` if stale |
+
+`gomu run --only ID[,ID...]` (also repeatable: `--only A --only B`) runs just those mutants,
+whatever is stored for them, and updates only their entries in `.gomu/results.json`. The store
+tells which files to analyze. It prints one line each:
+
+```
+a1b2c3d4e5f6 KILLED by TestBelowEqual
+9f8e7d6c5b4a SURVIVED
+```
+
+The exit code says whether all of them were killed, so a script or an agent can loop on it:
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | every given mutant was killed |
+| 1 | at least one was `SURVIVED`, `NOT_COVERED`, `TIMED_OUT`, `NOT_VIABLE` or `ERROR` |
+| 2 | they could not be run: an unknown ID, no stored results, or code that changed since the mutant was recorded |
 
 ## Contributing
 

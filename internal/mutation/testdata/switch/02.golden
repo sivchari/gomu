@@ -2,7 +2,12 @@ package sample
 
 func classify(x int) string {
 	switch x {
+	case 1, 2:
 
+	case 3:
+		return "small"
+	default:
+		return "large"
 	}
 }
 

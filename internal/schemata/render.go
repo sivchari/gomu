@@ -1,0 +1,565 @@
+package schemata
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"slices"
+	"strings"
+)
+
+// renderer writes one rewritten file.
+type renderer struct {
+	b   *builder
+	fi  *fileInfo
+	buf bytes.Buffer
+	// tails are the offsets of the closing braces of the function bodies that
+	// end in a statement no function can end in.
+	tails map[int]bool
+	// marks maps the offset just inside the opening brace of a recorded function
+	// body to the statement that marks entering it, and markAt lists the offsets
+	// in order.
+	marks  map[int]string
+	markAt []int
+	// plain is set for a file with no site, which does not need the language
+	// version the helpers need.
+	plain bool
+	// drop holds the two newlines after the package clause that are left out
+	// where dropped is set, in place of the line directive of the header.
+	drop    [2]int
+	dropped bool
+	// guard is set for a file whose loops must have one variable for all
+	// iterations. directives are the sites that have written a line directive,
+	// and culprits those of them in front of the first loop that follows one.
+	guard      bool
+	directives []*site
+	culprits   []*site
+}
+
+// terminator is written at the end of a function that returns values and has
+// a statement removed or skipped at run time. Without the statement the
+// function may no longer end in a terminating statement, which the compiler
+// rejects; it cannot be reached by a mutant that compiles on its own.
+const terminator = "; panic(\"gomu: unreachable\") "
+
+// render rewrites fi from the live sites it holds, leaving to the overlay
+// engine the sites that would write a line directive in front of a loop that
+// must keep one variable for all iterations.
+func (b *builder) render(fi *fileInfo) {
+	for {
+		if b.renderOnce(fi) {
+			return
+		}
+	}
+}
+
+// renderOnce rewrites fi. It returns false after it has demoted sites, which
+// asks for the file to be rendered again.
+func (b *builder) renderOnce(fi *fileInfo) bool {
+	var live []*site
+
+	for _, s := range fi.sites {
+		s.spans = nil
+		s.kids = nil
+
+		if s.demoted == "" {
+			live = append(live, s)
+		}
+	}
+
+	r := &renderer{b: b, fi: fi, tails: make(map[int]bool), marks: make(map[int]string), plain: len(live) == 0}
+
+	if len(live) == 0 && len(fi.entries) == 0 {
+		r.buf.Write(fi.src)
+		fi.out = r.buf.Bytes()
+
+		return true
+	}
+
+	r.guard = len(live) > 0 && b.keepsLoopVars(fi)
+
+	// The import goes on the line of the package clause, so no line moves.
+	_, clauseEnd, _ := offsets(fi.tok, fi.ast.Name)
+
+	if b.upgrade && fi.constraint == (span{}) && len(live) > 0 {
+		r.drop, r.dropped = newlinesAfter(fi.src, clauseEnd)
+
+		if !r.dropped && r.guard {
+			demote(live, lineDirectiveReason)
+
+			return false
+		}
+	}
+
+	for _, e := range fi.entries {
+		r.marks[e.offset] = fmt.Sprintf("%s.Fn(%d);", rtAlias, e.key)
+		r.markAt = append(r.markAt, e.offset)
+	}
+
+	slices.Sort(r.markAt)
+	r.markAt = slices.Compact(r.markAt)
+
+	for _, s := range live {
+		if s.needsTerminator() {
+			r.tails[fi.tok.Offset(s.fnBody.Rbrace)] = true
+		}
+	}
+
+	r.header(clauseEnd)
+	r.lit("; import %s %q", rtAlias, b.plan.RuntimeImport)
+
+	if r.dropped {
+		r.lit("; ")
+		r.raw(clauseEnd, r.drop[0])
+		r.raw(r.drop[0]+1, r.drop[1])
+		r.text(r.drop[1]+1, len(fi.src), nest(live))
+	} else {
+		r.text(clauseEnd, len(fi.src), nest(live))
+	}
+
+	fi.out = r.buf.Bytes()
+
+	if len(r.culprits) > 0 {
+		demote(r.culprits, lineDirectiveReason)
+
+		return false
+	}
+
+	return true
+}
+
+// demote leaves each of sites to the overlay engine, for reason.
+func demote(sites []*site, reason string) {
+	for _, s := range sites {
+		s.demoted = reason
+	}
+}
+
+// nest links each site to the sites directly inside it and returns the sites
+// that are inside no other. sites must be ordered by start, outer first.
+func nest(sites []*site) []*site {
+	var top []*site
+
+	stack := make([]*site, 0, len(sites))
+
+	for _, s := range sites {
+		for len(stack) > 0 && stack[len(stack)-1].end <= s.start {
+			stack = stack[:len(stack)-1]
+		}
+
+		if len(stack) == 0 {
+			top = append(top, s)
+		} else {
+			parent := stack[len(stack)-1]
+			parent.kids = append(parent.kids, s)
+		}
+
+		stack = append(stack, s)
+	}
+
+	return top
+}
+
+// lit writes text that is not in the original.
+func (r *renderer) lit(format string, args ...any) {
+	fmt.Fprintf(&r.buf, format, args...)
+}
+
+// text writes the original bytes [a, b), with the sites in kids that lie in
+// that range written in place of the code they stand for.
+func (r *renderer) text(a, b int, kids []*site) {
+	cur := a
+
+	for _, k := range kids {
+		if k.start < cur || k.end > b {
+			continue
+		}
+
+		r.raw(cur, k.start)
+		r.site(k)
+
+		cur = k.end
+	}
+
+	r.raw(cur, b)
+}
+
+// raw writes the original bytes [a, b), with the terminator in front of a
+// closing brace that needs one, and the mark of entering a function behind its
+// opening brace.
+//
+// A mark belongs to the end of the bytes that end with the brace, so it is
+// written there even when the code that follows is a site that writes itself.
+func (r *renderer) raw(a, b int) {
+	if r.guard && len(r.directives) > 0 && r.culprits == nil && r.fi.hasLoop(a, b) {
+		r.culprits = slices.Clone(r.directives)
+	}
+
+	type insertion struct {
+		at   int
+		text string
+	}
+
+	ins := make([]insertion, 0, len(r.tails)+1)
+
+	for _, t := range r.markAt[searchInts(r.markAt, a+1):] {
+		if t > b {
+			break
+		}
+
+		ins = append(ins, insertion{t, r.marks[t]})
+	}
+
+	for t := range r.tails {
+		if t >= a && t < b {
+			ins = append(ins, insertion{t, terminator})
+		}
+	}
+
+	// At one offset the mark, which follows the brace before it, comes first.
+	slices.SortStableFunc(ins, func(x, y insertion) int { return x.at - y.at })
+
+	for _, in := range ins {
+		r.buf.Write(r.fi.src[a:in.at])
+		r.buf.WriteString(in.text)
+
+		a = in.at
+	}
+
+	r.buf.Write(r.fi.src[a:b])
+}
+
+// searchInts returns the index of the first element of the sorted xs that is not
+// less than x.
+func searchInts(xs []int, x int) int {
+	i, _ := slices.BinarySearch(xs, x)
+
+	return i
+}
+
+// node writes the original code of n, with the sites inside it rewritten.
+func (r *renderer) node(n ast.Node, kids []*site) {
+	start, end, _ := offsets(r.fi.tok, n)
+	r.text(start, end, kids)
+}
+
+// site writes s in place of the code it stands for. Where the new text has a
+// different number of lines than the original, a line directive tells the
+// compiler where the original continues, so that the positions of everything
+// after the site, and so of every panic and test failure, are those of the
+// original file.
+func (r *renderer) site(s *site) {
+	begin := r.buf.Len()
+
+	s.write(r)
+
+	s.spans = append(s.spans, span{begin, r.buf.Len()})
+
+	if bytes.Count(r.buf.Bytes()[begin:], []byte{'\n'}) != bytes.Count(r.fi.src[s.start:s.end], []byte{'\n'}) {
+		r.lineDirective(s, s.end)
+	}
+}
+
+// lineDirective writes the line directive of s that says the original continues
+// at the offset off.
+func (r *renderer) lineDirective(s *site, off int) {
+	pos := r.fi.tok.PositionFor(r.fi.tok.Pos(off), false)
+	r.lit("/*line :%d:%d*/", pos.Line, pos.Column)
+
+	r.directives = append(r.directives, s)
+}
+
+// write emits the rewritten form of s.
+//
+// The post statement of a for loop is a simple statement, so the statements of
+// the site go into a function literal that is called at once. It sees the
+// variables of the loop as the statement itself does, including the copy that
+// each iteration has since Go 1.22.
+func (s *site) write(r *renderer) {
+	if !s.post {
+		s.writeStmts(r)
+
+		return
+	}
+
+	r.lit("func() { ")
+	s.writeStmts(r)
+	r.lit(" }()")
+}
+
+// writeStmts emits s as the statements that take the place of the original one.
+func (s *site) writeStmts(r *renderer) {
+	switch s.form {
+	case formAssign, formIncDec, formBranch, formPlain, formSwitchEmpty:
+		s.writeHit(r, "", " ")
+	}
+
+	if s.rm != nil {
+		r.lit("if gomuRT.Active != %d { ", s.rm.id)
+		s.writeForm(r)
+		r.lit(" }")
+
+		return
+	}
+
+	s.writeForm(r)
+}
+
+// writeForm emits s without the check that removes it.
+func (s *site) writeForm(r *renderer) {
+	switch s.form {
+	case formArith, formBit, formShift, formCmp:
+		n, _ := s.node.(*ast.BinaryExpr)
+		name, _ := opName(s.orig)
+
+		r.lit("%s(gomuRT.Op(%d, %d, %s), ", s.fn, s.lo(), s.hi(), name)
+		r.node(n.X, s.kids)
+		r.lit(", ")
+		r.node(n.Y, s.kids)
+		r.lit(")")
+	case formCmpXor:
+		r.lit("((")
+		r.text(s.start, s.end, s.kids)
+		r.lit(") != %s.Is(%d))", rtAlias, s.lo())
+	case formAnd, formOr:
+		n, _ := s.node.(*ast.BinaryExpr)
+		cmp := "!="
+
+		if s.form == formOr {
+			cmp = "=="
+		}
+
+		f := fmt.Sprintf("(gomuRT.Active == %d)", s.lo())
+
+		r.lit("(%s.Is(%d) %s ((", rtAlias, s.lo(), cmp)
+		r.node(n.X, s.kids)
+		r.lit(") %s %s && (", cmp, f)
+		r.node(n.Y, s.kids)
+		r.lit(") %s %s))", cmp, f)
+	case formNot:
+		n, _ := s.node.(*ast.UnaryExpr)
+
+		r.lit("((")
+		r.node(n.X, s.kids)
+		r.lit(") == %s.Is(%d))", rtAlias, s.lo())
+	case formNeg:
+		n, _ := s.node.(*ast.UnaryExpr)
+
+		r.lit("gomuRT.Neg(%d, ", s.lo())
+		r.node(n.X, s.kids)
+		r.lit(")")
+	case formAssign:
+		s.writeAssign(r)
+	case formIncDec:
+		n, _ := s.node.(*ast.IncDecStmt)
+
+		r.lit("if gomuRT.Active == %d { ", s.lo())
+		r.node(n.X, s.kids)
+		r.lit("%s } else { ", s.vars[0].text)
+		r.node(n.X, s.kids)
+		r.lit("%s }", s.orig)
+	case formIf:
+		n, _ := s.node.(*ast.IfStmt)
+		s.writeCond(r, n.Cond)
+	case formFor:
+		n, _ := s.node.(*ast.ForStmt)
+		s.writeCond(r, n.Cond)
+	case formBranch:
+		r.lit("if gomuRT.Active == %d { %s } else { %s }", s.lo(), s.vars[0].text, s.orig)
+	case formReturn:
+		s.writeReturn(r)
+	case formPlain:
+		r.text(s.start, s.end, s.kids)
+	case formBlockWrap:
+		s.writeBlock(r, " if gomuRT.Active != %d {", " }")
+	case formBlockReturn:
+		s.writeBlock(r, " if gomuRT.Active == %d { return };", "")
+	case formBlockContinue:
+		s.writeBlock(r, " if gomuRT.Active == %d { continue };", "")
+	case formCaseBreak:
+		n, _ := s.node.(*ast.CaseClause)
+
+		colon := r.fi.tok.Offset(n.Colon) + 1
+
+		r.text(s.start, colon, s.kids)
+		s.writeHit(r, " ", "")
+		r.lit(" if gomuRT.Active == %d { break };", s.lo())
+		r.text(colon, s.end, s.kids)
+	case formSwitchEmpty:
+		s.writeSwitchEmpty(r)
+	case formSel:
+		for _, v := range s.vars {
+			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
+		}
+
+		r.text(s.start, s.end, s.kids)
+
+		for i := len(s.vars) - 1; i >= 0; i-- {
+			r.lit(", %s)", s.vars[i].text)
+		}
+	}
+}
+
+// writeSwitchEmpty writes the statement of s twice: emptied while the mutant is
+// on, and as it is otherwise.
+func (s *site) writeSwitchEmpty(r *renderer) {
+	var body *ast.BlockStmt
+
+	switch n := s.node.(type) {
+	case *ast.SwitchStmt:
+		body = n.Body
+	case *ast.TypeSwitchStmt:
+		body = n.Body
+	case *ast.SelectStmt:
+		body = n.Body
+	}
+
+	open := r.fi.tok.Offset(body.Lbrace)
+
+	r.lit("if gomuRT.Active == %d { ", s.lo())
+	r.text(s.start, open, s.kids)
+	r.lit("{} } else { ")
+
+	// What follows is the original again, wherever the text before it ended.
+	if bytes.IndexByte(r.fi.src[s.start:open], '\n') >= 0 {
+		r.lineDirective(s, s.start)
+	}
+
+	r.text(s.start, s.end, s.kids)
+	r.lit(" }")
+}
+
+// writeHit writes the statement that marks a pass over s, with lead in front
+// of it and trail behind.
+func (s *site) writeHit(r *renderer, lead, trail string) {
+	r.lit("%s%s.Hit(%d, %d);%s", lead, rtAlias, s.first(), s.last(), trail)
+}
+
+// writeBlock writes a block with head after its opening brace and tail before
+// its closing one, both with the ID of the site in them.
+func (s *site) writeBlock(r *renderer, head, tail string) {
+	n, _ := s.node.(*ast.BlockStmt)
+
+	open, closing := r.fi.tok.Offset(n.Lbrace), r.fi.tok.Offset(n.Rbrace)
+
+	r.text(s.start, open+1, nil)
+	s.writeHit(r, " ", "")
+	r.lit(head, s.lo())
+	r.text(open+1, closing, s.kids)
+	r.lit("%s", tail)
+	r.text(closing, s.end, nil)
+}
+
+// writeAssign writes "if gomuRT.Active == 1 { x -= y } else if ... else { x += y }".
+func (s *site) writeAssign(r *renderer) {
+	n, _ := s.node.(*ast.AssignStmt)
+
+	for i, v := range s.vars {
+		if i > 0 {
+			r.lit(" else ")
+		}
+
+		r.lit("if gomuRT.Active == %d { ", v.id)
+		r.node(n.Lhs[0], s.kids)
+		r.lit(" %s ", v.text)
+		r.node(n.Rhs[0], s.kids)
+		r.lit(" }")
+	}
+
+	r.lit(" else { ")
+	r.node(n.Lhs[0], s.kids)
+	r.lit(" %s ", s.orig)
+	r.node(n.Rhs[0], s.kids)
+	r.lit(" }")
+}
+
+// writeCond writes the node of s with cond replaced by an expression that is
+// true or false while the matching variant is active, and cond otherwise. cond
+// is evaluated at most once, and not at all while a variant is active.
+func (s *site) writeCond(r *renderer, cond ast.Expr) {
+	condStart, condEnd, _ := offsets(r.fi.tok, cond)
+
+	var forceTrue, forceFalse int
+
+	for _, v := range s.vars {
+		if v.in.Mutant.Mutated == litTrue {
+			forceTrue = v.id
+		} else {
+			forceFalse = v.id
+		}
+	}
+
+	r.text(s.start, condStart, s.kids)
+	r.lit("%s.HitB(%d, %d) && (", rtAlias, s.first(), s.last())
+
+	switch {
+	case forceTrue != 0 && forceFalse != 0:
+		r.lit("(gomuRT.Active == %d) || (gomuRT.Active != %d && (", forceTrue, forceFalse)
+		r.text(condStart, condEnd, s.kids)
+		r.lit("))")
+	case forceTrue != 0:
+		r.lit("(gomuRT.Active == %d) || (", forceTrue)
+		r.text(condStart, condEnd, s.kids)
+		r.lit(")")
+	default:
+		r.lit("(gomuRT.Active != %d) && (", forceFalse)
+		r.text(condStart, condEnd, s.kids)
+		r.lit(")")
+	}
+
+	r.lit(")")
+	r.text(condEnd, s.end, s.kids)
+}
+
+// writeReturn writes the return statement with each result that has a variant
+// replaced by the code that selects between the variant and the original.
+func (s *site) writeReturn(r *renderer) {
+	n, _ := s.node.(*ast.ReturnStmt)
+
+	vars := slices.Clone(s.vars)
+	slices.SortFunc(vars, func(x, y variant) int { return x.in.Mutant.Operand - y.in.Mutant.Operand })
+
+	cur := s.start
+
+	for _, v := range vars {
+		start, end, _ := offsets(r.fi.tok, n.Results[v.in.Mutant.Operand])
+
+		r.text(cur, start, s.kids)
+
+		switch v.in.Mutant.Type {
+		case typeErrorNilify:
+			r.lit("gomuRT.Err(%d, ", v.id)
+			r.text(start, end, s.kids)
+			r.lit(")")
+		case typeReturnZero:
+			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
+			r.text(start, end, s.kids)
+			r.lit(", %s)", v.text)
+		case typeReturnBool:
+			// true while the variant is off, false while it is on, and the
+			// other way round for false: no helper, no type.
+			not := ""
+			if v.in.Mutant.Original == litTrue {
+				not = "!"
+			}
+
+			r.lit("%s%s.Is(%d)", not, rtAlias, v.id)
+		}
+
+		cur = end
+	}
+
+	r.text(cur, s.end, s.kids)
+}
+
+// String describes the site for diagnostics.
+func (s *site) String() string {
+	members := s.members()
+
+	ids := make([]string, len(members))
+	for i, v := range members {
+		ids[i] = fmt.Sprint(v.id)
+	}
+
+	return fmt.Sprintf("%s@%d-%d[%s]", kindOf(s.node), s.start, s.end, strings.Join(ids, ","))
+}

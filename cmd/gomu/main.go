@@ -2,10 +2,14 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"text/tabwriter"
 
 	"github.com/sivchari/gomu/pkg/gomu"
@@ -28,7 +32,7 @@ var rootCmd = &cobra.Command{
 It introduces controlled changes (mutations) to your code and checks if your tests catch them.
 
 Features:
-- Incremental analysis for fast reruns
+- Results of unchanged packages are reused between runs
 - Git integration for change detection  
 - Parallel execution with goroutines
 - Go-specific mutations (generics, error handling, etc.)`,
@@ -57,7 +61,22 @@ check that precedes it):
 
   gomu run ./pkg -- -short
   gomu run ./pkg -- -run '^TestUnit'
-  gomu run ./pkg -- -tags=integration`,
+  gomu run ./pkg -- -tags=integration
+
+To check single mutants, for example the ones "gomu survivors" lists, name them:
+
+  gomu run --only a1b2c3d4e5f6,9f8e7d6c5b4a
+
+This runs only those mutants, whatever is stored for them, prints one line each
+("a1b2c3d4e5f6 KILLED by TestCount" or "a1b2c3d4e5f6 SURVIVED") and updates only
+their results in .gomu/. The exit code is 0 if all of them were killed, 1 if at
+least one was not, and 2 if they could not be run (unknown ID, no stored
+results, code that changed since).
+
+By default each package is built once, with every mutant it can switch at run
+time compiled in (--engine=schemata). Mutants that cannot be switched, such as
+those in constant expressions, are built one by one. --engine=overlay builds
+one program per mutant, as before; --verify N cross-checks N mutants.`,
 		Args: validateRunArgs,
 		RunE: runMutationTesting,
 		// See rootCmd: cobra's usage dump after a RunE error is noise.
@@ -71,12 +90,57 @@ check that precedes it):
 	cmd.Flags().String("output", "console", "output format (console, json, html, text)")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", 4, "number of parallel workers")
-	cmd.Flags().Int("timeout", 30, "test timeout in seconds")
-	cmd.Flags().Bool("incremental", true, "skip files unchanged since the last run; false runs all files, ignoring history")
+	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
+	cmd.Flags().Bool("incremental", true, "only run files changed against the base branch; false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().Bool("changed-lines", false, "restrict mutations to committed changed lines (requires incremental analysis)")
 	cmd.Flags().String("base-branch", "main", "base branch for incremental analysis")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, changed files are computed with a tree diff against it, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
+	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
+	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
+	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant; the new results are still stored")
+	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
+	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
+
+	return cmd
+}
+
+// newSurvivorsCommand builds the "survivors" subcommand.
+func newSurvivorsCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "survivors [path]",
+		Short: "List the mutants the tests did not catch, from the last run",
+		Long: `List the mutants that survived the last run, or that no test runs, with the
+change each one makes, so that a test can be written for it. No tests run:
+the results come from .gomu/results.json in the module root, which "gomu run"
+writes.
+
+  gomu survivors
+  gomu survivors ./pkg/parser
+  gomu survivors --format json
+
+path limits the list to a directory or file of the module. Each mutant is
+shown with its ID: check one with "gomu run --only ID". A mutant whose code
+changed since it was recorded is marked stale; "gomu run" refreshes it.
+
+The json format is an array of objects with the fields id, status, file,
+line, column, function, mutator, original, mutated, before, after, coveredBy,
+stale and command.`,
+		Args:         cobra.MaximumNArgs(1),
+		SilenceUsage: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			path := "."
+			if len(args) > 0 {
+				path = args[0]
+			}
+
+			format, _ := cmd.Flags().GetString("format")
+
+			return gomu.Survivors(cmd.OutOrStdout(), path, &gomu.SurvivorsOptions{Format: format})
+		},
+	}
+
+	cmd.Flags().String("format", gomu.FormatText, "output format (text, json)")
 
 	return cmd
 }
@@ -95,6 +159,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 
 	rootCmd.AddCommand(runCmd)
+	rootCmd.AddCommand(newSurvivorsCommand())
 	rootCmd.AddCommand(versionCmd)
 }
 
@@ -159,6 +224,11 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
 	failOnGate, _ := cmd.Flags().GetBool("fail-on-gate")
 	includeGenerated, _ := cmd.Flags().GetBool("include-generated")
+	engineName, _ := cmd.Flags().GetString("engine")
+	verify, _ := cmd.Flags().GetInt("verify")
+	selectTests, _ := cmd.Flags().GetBool("select-tests")
+	fresh, _ := cmd.Flags().GetBool("fresh")
+	only, _ := cmd.Flags().GetStringSlice("only")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -169,6 +239,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Output: %s\n", output)
 		fmt.Printf("  Incremental: %t\n", incremental)
 		fmt.Printf("  Base Branch: %s\n", baseBranch)
+		fmt.Printf("  Engine: %s\n", engineName)
 
 		if baseSHA != "" {
 			fmt.Printf("  Base SHA: %s\n", baseSHA)
@@ -186,6 +257,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	opts := &gomu.RunOptions{
 		Workers:          workers,
 		Timeout:          timeout,
+		TimeoutSet:       cmd.Flags().Changed("timeout"),
 		Output:           output,
 		Incremental:      incremental,
 		ChangedLines:     changedLines,
@@ -198,8 +270,28 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		DryRun:           dryRun,
 		IncludeGenerated: includeGenerated,
 		TestArgs:         testArgs,
+		Engine:           engineName,
+		Verify:           verify,
+		NoTestSelection:  !selectTests,
+		Fresh:            fresh,
+		Only:             only,
 	}
 
+	if err := runWith(cmd, path, opts); err != nil {
+		// A run of selected mutants is driven by scripts and agents: tell
+		// apart the mutants that survived from a run that did not happen.
+		if len(only) > 0 && !errors.Is(err, gomu.ErrMutantsRemain) {
+			return &runOnlyError{err: err}
+		}
+
+		return err
+	}
+
+	return nil
+}
+
+// runWith runs mutation testing with opts.
+func runWith(cmd *cobra.Command, path string, opts *gomu.RunOptions) error {
 	engine, err := gomu.NewEngine(opts)
 	if err != nil {
 		return fmt.Errorf("failed to create engine: %w", err)
@@ -212,10 +304,41 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// Exit codes. gomu run --only uses all three; other commands use only 0 and
+// exitMutantsRemain.
+const (
+	// exitMutantsRemain: a mutant was not killed, or the run failed.
+	exitMutantsRemain = 1
+	// exitFailure: the mutants of gomu run --only could not be run.
+	exitFailure = 2
+)
+
+// runOnlyError marks a failure of gomu run --only that is not a mutant that
+// survived, such as an unknown ID.
+type runOnlyError struct{ err error }
+
+func (e *runOnlyError) Error() string { return e.err.Error() }
+
+func (e *runOnlyError) Unwrap() error { return e.err }
+
+// exitCode returns the exit code for the error of a command.
+func exitCode(err error) int {
+	var failure *runOnlyError
+
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &failure):
+		return exitFailure
+	default:
+		return exitMutantsRemain
+	}
+}
+
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only"}
 
 	var ignored []string
 
@@ -250,8 +373,23 @@ func listMutators(w io.Writer) error {
 }
 
 func main() {
-	if err := rootCmd.Execute(); err != nil {
+	os.Exit(run())
+}
+
+// run executes the command line and returns the exit code, so that the
+// deferred stop runs before the process exits.
+func run() int {
+	// An interrupt cancels the run, which kills the test processes it started;
+	// they run in process groups of their own, so the terminal's Ctrl-C does
+	// not reach them.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := rootCmd.ExecuteContext(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+
+		return exitCode(err)
 	}
+
+	return 0
 }

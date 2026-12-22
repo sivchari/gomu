@@ -1,0 +1,306 @@
+// Package results keeps the verdict of each mutant between runs, so that a
+// mutant whose package has not changed is not run again.
+package results
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/sivchari/gomu/internal/mutation"
+)
+
+// Scopes say what an entry's InputHash covers.
+const (
+	// ScopePackage is the scope of an entry whose verdict is kept only while
+	// nothing in the package and what it is built with has changed: its
+	// InputHash is the hash of all of that.
+	ScopePackage = ""
+	// ScopeFunction is the scope of an entry whose verdict is kept while the
+	// package's global inputs are as they were and so are the functions listed
+	// in Functions.
+	ScopeFunction = "function"
+)
+
+const (
+	// Version is the version of the file format. A file of another version is
+	// ignored and overwritten.
+	//
+	// Version 2 added the function an entry belongs to and, for an entry that
+	// follows functions rather than the whole package, the functions it
+	// depends on.
+	Version = 2
+	// Dir is the directory of a module that holds the results.
+	Dir = ".gomu"
+	// FileName is the name of the results file inside Dir.
+	FileName = "results.json"
+)
+
+// Entry is what is known about one mutant from the run that decided it.
+type Entry struct {
+	ID   string `json:"id"`
+	File string `json:"file"` // relative to the module root, with slashes
+	Line int    `json:"line"`
+	// Function is the function that holds the mutant, "Name" or "Recv.Name";
+	// it is empty outside any function.
+	Function string          `json:"function,omitempty"`
+	Mutator  string          `json:"mutator"`
+	Original string          `json:"original"`
+	Mutated  string          `json:"mutated"`
+	Status   mutation.Status `json:"status"`
+	// KilledBy is the test that killed the mutant. A later run that has to run
+	// the mutant again runs this test first.
+	KilledBy  string   `json:"killedBy,omitempty"`
+	CoveredBy []string `json:"coveredBy,omitempty"`
+	// Scope is ScopePackage or ScopeFunction.
+	Scope string `json:"scope,omitempty"`
+	// InputHash is the hash of what decided the verdict when it was decided
+	// (see analysis.PackageInputs): all of the package's inputs for
+	// ScopePackage, its global inputs for ScopeFunction.
+	InputHash string `json:"inputHash"`
+	// Functions maps each function the verdict depends on to its hash then:
+	// every function the tests that run the mutant entered, and the function
+	// that holds it. Only a ScopeFunction entry has any.
+	Functions map[string]string `json:"functions,omitempty"`
+	// Tests is the hash of the package's test functions then. A mutant that
+	// survived or was not covered stays so only while it is unchanged, since a
+	// test that is added or edited might kill it. Only a ScopeFunction entry has
+	// it.
+	Tests      string `json:"tests,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
+}
+
+// Reusable reports whether a verdict of this status may be taken over by a
+// later run. An ERROR says that nothing was decided, so it is never reused.
+func Reusable(status mutation.Status) bool {
+	switch status {
+	case mutation.StatusKilled, mutation.StatusSurvived, mutation.StatusNotCovered,
+		mutation.StatusTimedOut, mutation.StatusNotViable:
+		return true
+	case mutation.StatusError:
+		return false
+	}
+
+	return false
+}
+
+// Relative returns path relative to root, with slashes. A path outside root is
+// returned as it is.
+func Relative(root, path string) string {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(path)
+	}
+
+	return filepath.ToSlash(rel)
+}
+
+// NewEntry returns the entry of result, the verdict of a mutant. root is the
+// module root. The caller sets what the verdict depends on: Scope, InputHash,
+// Functions and Tests.
+func NewEntry(root string, result mutation.Result) Entry {
+	m := result.Mutant
+
+	return Entry{
+		ID:         m.ID,
+		File:       Relative(root, m.FilePath),
+		Line:       m.Line,
+		Function:   m.Function,
+		Mutator:    m.MutatorLabel(),
+		Original:   m.Original,
+		Mutated:    m.Mutated,
+		Status:     result.Status,
+		KilledBy:   result.KilledBy,
+		CoveredBy:  result.CoveredBy,
+		DurationMs: result.ExecutionTime,
+	}
+}
+
+// Refreshed returns e as it is for the mutant m, which is the mutant e was
+// stored for as it is now: it may have moved within its file. What the verdict
+// depends on is kept.
+func (e Entry) Refreshed(root string, m mutation.Mutant) Entry {
+	e.File = Relative(root, m.FilePath)
+	e.Line = m.Line
+	e.Function = m.Function
+	e.Mutator = m.MutatorLabel()
+	e.Original = m.Original
+	e.Mutated = m.Mutated
+
+	return e
+}
+
+// Result returns the result of mutant m as the entry stored it, marked as
+// reused.
+func (e Entry) Result(m mutation.Mutant) mutation.Result {
+	return mutation.Result{
+		Mutant:        m,
+		Status:        e.Status,
+		ExecutionTime: e.DurationMs,
+		KilledBy:      e.KilledBy,
+		CoveredBy:     e.CoveredBy,
+		Reused:        true,
+	}
+}
+
+// Store is the results file of a module, held in memory.
+type Store struct {
+	path string
+
+	mu   sync.Mutex
+	byID map[string]Entry
+}
+
+// storedFile is the content of the results file.
+type storedFile struct {
+	Version int     `json:"version"`
+	Entries []Entry `json:"entries"`
+}
+
+// Open reads the results file at path. A file that is missing, is not JSON, or
+// has another version holds nothing that can be used, and the store starts
+// empty; the next Save overwrites it.
+func Open(path string) (*Store, error) {
+	s := &Store{path: path, byID: make(map[string]Entry)}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+
+		return nil, fmt.Errorf("failed to read the results: %w", err)
+	}
+
+	for _, e := range decode(data) {
+		s.byID[e.ID] = e
+	}
+
+	return s, nil
+}
+
+// decode returns the entries of a results file, or none when the data is not
+// a results file of this version.
+func decode(data []byte) []Entry {
+	var file storedFile
+
+	if json.Unmarshal(data, &file) != nil || file.Version != Version {
+		return nil
+	}
+
+	return file.Entries
+}
+
+// Lookup returns the entry of the mutant with the given ID.
+func (s *Store) Lookup(id string) (Entry, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e, ok := s.byID[id]
+
+	return e, ok
+}
+
+// Replace removes the entries of the given files and adds entries in their
+// place, so that a mutant that no longer exists does not stay behind. Entries
+// of other files are kept.
+func (s *Store) Replace(files []string, entries []Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for id, e := range s.byID {
+		if slices.Contains(files, e.File) {
+			delete(s.byID, id)
+		}
+	}
+
+	for _, e := range entries {
+		s.byID[e.ID] = e
+	}
+}
+
+// Put adds the given entries, replacing those with the same ID, and leaves all
+// other entries alone. Replace is for a run that decided every mutant of a
+// file; Put is for one that decided only some of them.
+func (s *Store) Put(entries []Entry) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for _, e := range entries {
+		s.byID[e.ID] = e
+	}
+}
+
+// Entries returns all entries, ordered by file, line and ID.
+func (s *Store) Entries() []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.sortedLocked()
+}
+
+func (s *Store) sortedLocked() []Entry {
+	entries := make([]Entry, 0, len(s.byID))
+	for _, e := range s.byID {
+		entries = append(entries, e)
+	}
+
+	slices.SortFunc(entries, func(a, b Entry) int {
+		if c := strings.Compare(a.File, b.File); c != 0 {
+			return c
+		}
+
+		if a.Line != b.Line {
+			return a.Line - b.Line
+		}
+
+		return strings.Compare(a.ID, b.ID)
+	})
+
+	return entries
+}
+
+// Save writes the store to its file. The file is written to a temporary file
+// first and renamed over the old one, so an interrupted write never leaves a
+// file that is half of one.
+func (s *Store) Save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	entries := s.sortedLocked()
+
+	data, err := json.MarshalIndent(storedFile{Version: Version, Entries: entries}, "", " ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal the results: %w", err)
+	}
+
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("failed to create %s: %w", dir, err)
+	}
+
+	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed to create a temporary results file: %w", err)
+	}
+
+	_, writeErr := tmp.Write(data)
+	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+		_ = os.Remove(tmp.Name())
+
+		return fmt.Errorf("failed to write the results: %w", err)
+	}
+
+	if err := os.Rename(tmp.Name(), s.path); err != nil {
+		_ = os.Remove(tmp.Name())
+
+		return fmt.Errorf("failed to replace the results: %w", err)
+	}
+
+	return nil
+}

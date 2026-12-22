@@ -1,0 +1,280 @@
+package results
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sivchari/gomu/internal/mutation"
+)
+
+func entry(id, file string, status mutation.Status) Entry {
+	return Entry{ID: id, File: file, Line: 3, Mutator: "arithmetic", Original: "+", Mutated: "-", Status: status, InputHash: "h1"}
+}
+
+func TestStore_SavesAndLoadsEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".gomu", "results.json")
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	killed := entry("aaaaaaaaaaaa", "pkg/a.go", mutation.StatusKilled)
+	killed.KilledBy = "TestA"
+	killed.CoveredBy = []string{"TestA", "TestB"}
+	killed.DurationMs = 12
+
+	s.Replace([]string{"pkg/a.go"}, []Entry{killed})
+
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, ok := again.Lookup("aaaaaaaaaaaa")
+	if !ok {
+		t.Fatal("the saved entry is gone")
+	}
+
+	if got.Status != mutation.StatusKilled || got.KilledBy != "TestA" || !slices.Equal(got.CoveredBy, killed.CoveredBy) || got.InputHash != "h1" || got.DurationMs != 12 {
+		t.Errorf("entry did not survive the round trip: %+v", got)
+	}
+}
+
+func TestStore_ReplaceDropsTheEntriesOfTheFilesItCovers(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Replace([]string{"a.go", "b.go"}, []Entry{
+		entry("aaaaaaaaaaaa", "a.go", mutation.StatusKilled),
+		entry("bbbbbbbbbbbb", "b.go", mutation.StatusSurvived),
+	})
+
+	s.Replace([]string{"a.go"}, []Entry{entry("cccccccccccc", "a.go", mutation.StatusSurvived)})
+
+	if _, ok := s.Lookup("aaaaaaaaaaaa"); ok {
+		t.Error("an entry of a replaced file is still there")
+	}
+
+	if _, ok := s.Lookup("bbbbbbbbbbbb"); !ok {
+		t.Error("an entry of another file was dropped")
+	}
+
+	if _, ok := s.Lookup("cccccccccccc"); !ok {
+		t.Error("the new entry is missing")
+	}
+}
+
+func TestStore_IgnoresAnUnknownVersionAndOverwritesIt(t *testing.T) {
+	for name, content := range map[string]string{
+		"old version":     `{"version": 0, "entries": [{"id": "aaaaaaaaaaaa", "status": "KILLED"}]}`,
+		"version 1":       `{"version": 1, "entries": [{"id": "aaaaaaaaaaaa", "status": "KILLED", "inputHash": "h"}]}`,
+		"future version":  `{"version": 99, "entries": [{"id": "aaaaaaaaaaaa", "status": "KILLED"}]}`,
+		"not json":        `<<<`,
+		"history of gomu": `{"entries": {"a.go": {}}, "version": "v0.0.0"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "results.json")
+
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			s, err := Open(path)
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+
+			if _, ok := s.Lookup("aaaaaaaaaaaa"); ok {
+				t.Error("an entry of an unknown version was used")
+			}
+
+			s.Replace([]string{"a.go"}, []Entry{entry("bbbbbbbbbbbb", "a.go", mutation.StatusKilled)})
+
+			if err := s.Save(); err != nil {
+				t.Fatal(err)
+			}
+
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if !strings.Contains(string(data), "bbbbbbbbbbbb") || strings.Contains(string(data), "aaaaaaaaaaaa") {
+				t.Errorf("the file was not overwritten: %s", data)
+			}
+		})
+	}
+}
+
+func TestStore_SaveLeavesNoTemporaryFile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), ".gomu")
+
+	s, err := Open(filepath.Join(dir, "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Replace([]string{"a.go"}, []Entry{entry("aaaaaaaaaaaa", "a.go", mutation.StatusKilled)})
+
+	for range 3 {
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(files) != 1 || files[0].Name() != "results.json" {
+		t.Errorf("the directory holds %v, want only results.json", files)
+	}
+}
+
+func TestReusable(t *testing.T) {
+	for status, want := range map[mutation.Status]bool{
+		mutation.StatusKilled:     true,
+		mutation.StatusSurvived:   true,
+		mutation.StatusNotCovered: true,
+		mutation.StatusTimedOut:   true,
+		mutation.StatusNotViable:  true,
+		mutation.StatusError:      false,
+		"":                        false,
+	} {
+		if got := Reusable(status); got != want {
+			t.Errorf("Reusable(%q) = %v, want %v", status, got, want)
+		}
+	}
+}
+
+func TestStore_KeepsWhatAVerdictDependsOn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "results.json")
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e := entry("aaaaaaaaaaaa", "a.go", mutation.StatusSurvived)
+	e.Function = "T.Add"
+	e.Scope = ScopeFunction
+	e.Functions = map[string]string{"T.Add": "h1", "Abs": "h2"}
+	e.Tests = "t1"
+
+	s.Replace([]string{"a.go"}, []Entry{e, entry("bbbbbbbbbbbb", "a.go", mutation.StatusKilled)})
+
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	again, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ := again.Lookup("aaaaaaaaaaaa")
+	if got.Scope != ScopeFunction || got.Function != "T.Add" || got.Tests != "t1" || len(got.Functions) != 2 || got.Functions["Abs"] != "h2" {
+		t.Errorf("entry did not survive the round trip: %+v", got)
+	}
+
+	other, _ := again.Lookup("bbbbbbbbbbbb")
+	if other.Scope != ScopePackage || other.Functions != nil {
+		t.Errorf("an entry of the whole package gained a scope: %+v", other)
+	}
+}
+
+func TestEntry_RefreshedFollowsTheMutantAndKeepsTheDependencies(t *testing.T) {
+	e := entry("aaaaaaaaaaaa", "pkg/a.go", mutation.StatusKilled)
+	e.Scope = ScopeFunction
+	e.InputHash = "global"
+	e.Functions = map[string]string{"F": "h"}
+	e.Tests = "t"
+
+	m := mutation.Mutant{ID: "aaaaaaaaaaaa", FilePath: filepath.Join("/mod", "pkg", "a.go"), Line: 40, Function: "F", Type: "arithmetic", Original: "+", Mutated: "-"}
+
+	got := e.Refreshed("/mod", m)
+
+	if got.Line != 40 || got.Function != "F" || got.File != "pkg/a.go" {
+		t.Errorf("Refreshed did not follow the mutant: %+v", got)
+	}
+
+	if got.Scope != ScopeFunction || got.InputHash != "global" || got.Functions["F"] != "h" || got.Tests != "t" || got.Status != mutation.StatusKilled {
+		t.Errorf("Refreshed lost what the verdict depends on: %+v", got)
+	}
+
+	if e.Line != 3 {
+		t.Error("Refreshed changed the entry it was called on")
+	}
+}
+
+func TestStore_PutUpdatesOnlyTheGivenEntries(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s.Replace([]string{"a.go"}, []Entry{
+		entry("aaaaaaaaaaaa", "a.go", mutation.StatusSurvived),
+		entry("bbbbbbbbbbbb", "a.go", mutation.StatusSurvived),
+	})
+
+	killed := entry("aaaaaaaaaaaa", "a.go", mutation.StatusKilled)
+	killed.KilledBy = "TestKiller"
+
+	s.Put([]Entry{killed})
+
+	got, ok := s.Lookup("aaaaaaaaaaaa")
+	if !ok || got.Status != mutation.StatusKilled || got.KilledBy != "TestKiller" {
+		t.Errorf("the given entry was not updated: %+v (found %v)", got, ok)
+	}
+
+	if other, ok := s.Lookup("bbbbbbbbbbbb"); !ok || other.Status != mutation.StatusSurvived {
+		t.Errorf("an entry that was not given changed: %+v (found %v)", other, ok)
+	}
+}
+
+func TestStore_EntriesAreOrderedByFileThenLine(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "results.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b9 := entry("999999999999", "b.go", mutation.StatusSurvived)
+	b9.Line = 9
+	a20 := entry("222222222222", "a.go", mutation.StatusSurvived)
+	a20.Line = 20
+	a4 := entry("444444444444", "a.go", mutation.StatusSurvived)
+	a4.Line = 4
+
+	s.Replace([]string{"a.go", "b.go"}, []Entry{b9, a20, a4})
+
+	got := make([]string, 0, 3)
+	for _, e := range s.Entries() {
+		got = append(got, e.ID)
+	}
+
+	if want := []string{"444444444444", "222222222222", "999999999999"}; !slices.Equal(got, want) {
+		t.Errorf("Entries() = %v, want %v", got, want)
+	}
+}
+
+func TestNewEntry_RecordsTheEnclosingFunction(t *testing.T) {
+	m := mutation.Mutant{ID: "aaaaaaaaaaaa", FilePath: "/mod/pkg/a.go", Line: 7, Mutator: "arithmetic", Function: "T.Run", Original: "+", Mutated: "-"}
+
+	got := NewEntry("/mod", mutation.Result{Mutant: m, Status: mutation.StatusSurvived})
+
+	if got.Function != "T.Run" || got.File != "pkg/a.go" {
+		t.Errorf("NewEntry() = %+v, want function T.Run in pkg/a.go", got)
+	}
+}

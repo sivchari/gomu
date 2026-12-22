@@ -1,0 +1,846 @@
+package execution
+
+import (
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/sivchari/gomu/internal/buildflags"
+	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/schemata"
+)
+
+// Test selection: a mutant is run only against the tests that run its code.
+//
+// The test binary of a package is run once, with all its tests, with the
+// runtime of the rewritten package recording the sites that run passes and the
+// test each pass is part of, which it reads from the stack (see
+// schemata.Record). When a pass cannot be given to a test, because a helper
+// function writes the subtest it runs in, the tests are run one by one
+// instead, and what each passes is what that process passes.
+//
+// A mutant is then run, in one process, against the tests that passed its site
+// ("-test.run ^(A|B)$"), which run in the order of the test binary and stop at
+// the first failure; that test killed it. A mutant whose site no test passes is
+// not run at all. A site passed outside any test (init, TestMain, a goroutine,
+// a process a test started) or very often is passed by every test.
+//
+// A test is a unit of the test binary that "go test" runs by itself: a Test
+// function, an Example with an output comment, or a Fuzz target, whose seed
+// corpus is what runs. Benchmarks do not run.
+//
+// Recording the tests together does not show that each passes alone, which the
+// selected tests will have to: when a test is found to have killed a mutant,
+// it is run alone with no mutant on, once, and if it fails then the mutant is
+// run against every test. What remains is a state that a test that does not
+// reach the mutant leaves for one that does: a mutant that only such a test
+// would have told from the original survives.
+const (
+	// loopFactor and loopFloor decide when a run that has a mutant on stops by
+	// itself: once the mutant's site has been passed more often than
+	// loopFactor times what the test did without the mutant, and at least
+	// loopFloor times. A mutant that changes how often a site runs by a factor
+	// of a hundred is not one a test is expected to judge, and a site passed a
+	// million times takes some milliseconds, far less than the timeout.
+	loopFactor = 100
+	loopFloor  = 1_000_000
+)
+
+// unit is one test of a package's test binary.
+type unit struct {
+	name string
+	// took is how long it ran alone, with recording on.
+	took time.Duration
+}
+
+// pass is how often a unit passed a site.
+type pass struct {
+	unit  int // index into selection.units
+	count int64
+}
+
+// selection is what the units of a package pass.
+type selection struct {
+	units []unit
+	// passes maps a key of schemata.Plan.Key to the units that pass it,
+	// shortest first. A key passed outside any test (init, TestMain) lists
+	// every unit, since every unit runs that code.
+	passes map[int][]pass
+	// total is how often a key was passed by all units together.
+	total map[int]int64
+	// recordedTogether is set when the units ran in one process, so that it is
+	// not known that each of them passes alone.
+	recordedTogether bool
+	// funcs says which functions of the package each unit entered, when the
+	// package was rewritten to record that.
+	funcs *unitFuncs
+
+	mu    sync.Mutex
+	alone map[string]*aloneCheck
+}
+
+// aloneCheck is whether a unit passes when it runs alone, found out once.
+type aloneCheck struct {
+	once sync.Once
+	ok   bool
+}
+
+// newSelection combines the records of the units. records[i] is the record of
+// units[i].
+func newSelection(units []unit, records []*schemata.Record) *selection {
+	order := make([]int, len(units))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int {
+		if c := int(units[a].took - units[b].took); c != 0 {
+			return c
+		}
+
+		return strings.Compare(units[a].name, units[b].name)
+	})
+
+	sorted := make([]unit, len(units))
+	recs := make([]*schemata.Record, len(units))
+
+	for n, i := range order {
+		sorted[n], recs[n] = units[i], records[i]
+	}
+
+	sel := &selection{units: sorted, passes: make(map[int][]pass), total: make(map[int]int64), alone: make(map[string]*aloneCheck)}
+
+	global := make(map[int]bool)
+
+	for _, rec := range recs {
+		for key := range rec.Global {
+			global[key] = true
+		}
+	}
+
+	for n, rec := range recs {
+		for key, count := range rec.Count {
+			sel.total[key] += count
+
+			if count > 0 && !global[key] {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n, count: count})
+			}
+		}
+
+		// What a process a test started passed, the test passed.
+		for key := range rec.Descendant {
+			if rec.Count[key] == 0 && !global[key] {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
+		}
+	}
+
+	for key := range global {
+		for n, rec := range recs {
+			sel.passes[key] = append(sel.passes[key], pass{unit: n, count: rec.Count[key]})
+		}
+	}
+
+	return sel
+}
+
+// newSingleSelection combines the record of one run of all units together,
+// which says from which unit each site was passed.
+func newSingleSelection(units []unit, rec *schemata.Record) *selection {
+	order := make([]int, len(units))
+	for i := range order {
+		order[i] = i
+	}
+
+	slices.SortStableFunc(order, func(a, b int) int {
+		if c := int(units[a].took - units[b].took); c != 0 {
+			return c
+		}
+
+		return strings.Compare(units[a].name, units[b].name)
+	})
+
+	sorted := make([]unit, len(units))
+	index := make(map[string]int, len(units))
+
+	for n, i := range order {
+		sorted[n] = units[i]
+		index[units[i].name] = n
+	}
+
+	sel := &selection{
+		units: sorted, passes: make(map[int][]pass), total: rec.Count,
+		recordedTogether: true, alone: make(map[string]*aloneCheck),
+	}
+
+	// An entry into a function that is passed from a subtest no one names is
+	// every unit's too; it does not stop the units from being told apart, as a
+	// site does.
+	everyone := func(key int) bool {
+		return rec.Global[key] || rec.Hot[key] || rec.Descendant[key] || rec.Ambiguous[key]
+	}
+
+	for key := range rec.Count {
+		if everyone(key) {
+			for n := range sorted {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
+
+			continue
+		}
+
+		for n := range sorted {
+			if rec.Units[key][sorted[n].name] {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
+		}
+	}
+
+	for key := range rec.Descendant {
+		if rec.Count[key] == 0 {
+			for n := range sorted {
+				sel.passes[key] = append(sel.passes[key], pass{unit: n})
+			}
+		}
+	}
+
+	return sel
+}
+
+// unitFuncs is which functions of a package each of its units entered.
+type unitFuncs struct {
+	// byUnit[n] are the names of the functions unit n entered, sorted.
+	byUnit [][]string
+	// all are the functions any unit entered, sorted.
+	all []string
+	// known are the functions the package was rewritten to record.
+	known map[string]bool
+}
+
+// trackFunctions works out from the passes which functions each unit enters.
+// The function names[i] is entered when key first+i is passed.
+func (s *selection) trackFunctions(first int, names []string) {
+	if len(names) == 0 {
+		return
+	}
+
+	f := &unitFuncs{byUnit: make([][]string, len(s.units)), known: make(map[string]bool, len(names))}
+
+	for key, ps := range s.passes {
+		if key < first || key-first >= len(names) {
+			continue
+		}
+
+		name := names[key-first]
+
+		for _, p := range ps {
+			f.byUnit[p.unit] = append(f.byUnit[p.unit], name)
+		}
+	}
+
+	for _, name := range names {
+		f.known[name] = true
+	}
+
+	entered := make(map[string]bool)
+
+	for _, fns := range f.byUnit {
+		slices.Sort(fns)
+
+		for _, name := range fns {
+			entered[name] = true
+		}
+	}
+
+	f.all = slices.Sorted(maps.Keys(entered))
+	s.funcs = f
+}
+
+// functionsFor returns the keys of the functions the verdict of a mutant in the
+// function own depends on: own itself when it has a key, and every function
+// entered by the units in passes. With no unit the mutant is not run by any,
+// and with everyone it is run by all: both depend on everything any unit
+// enters, since what no test enters now another test might. It returns nil when
+// the functions were not recorded.
+func (s *selection) functionsFor(own string, passes []pass, everyone bool) []string {
+	if s.funcs == nil {
+		return nil
+	}
+
+	set := make(map[string]bool)
+
+	if s.funcs.known[own] {
+		set[own] = true
+	}
+
+	if everyone || len(passes) == 0 {
+		for _, name := range s.funcs.all {
+			set[name] = true
+		}
+	} else {
+		for _, p := range passes {
+			for _, name := range s.funcs.byUnit[p.unit] {
+				set[name] = true
+			}
+		}
+	}
+
+	out := slices.Sorted(maps.Keys(set))
+	if out == nil {
+		out = []string{}
+	}
+
+	return out
+}
+
+// names returns the names of the units in ps.
+func (s *selection) names(ps []pass) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		out[i] = s.units[p.unit].name
+	}
+
+	return out
+}
+
+// unitName matches what -test.list prints for a unit.
+var unitName = regexp.MustCompile(`^(Test|Example|Fuzz)\S*$`)
+
+// parseUnits returns the unit names in the output of -test.list.
+func parseUnits(output string) []string {
+	var names []string
+
+	for line := range strings.SplitSeq(output, "\n") {
+		if line = strings.TrimSpace(line); unitName.MatchString(line) && !slices.Contains(names, line) {
+			names = append(names, line)
+		}
+	}
+
+	return names
+}
+
+// runPattern is the -test.run flag that runs the unit name and no other.
+func runPattern(name string) string {
+	return "-test.run=^" + regexp.QuoteMeta(name) + "$"
+}
+
+// selectionBlocker returns why the flags of the run leave the choice of tests
+// to the user, or "" if gomu may choose.
+func selectionBlocker(testArgs []string) string {
+	for _, name := range []string{"run", "skip", "fuzz", "bench", "list"} {
+		if buildflags.HasTestFlag(testArgs, name) {
+			return "the test flag -" + name + " selects tests itself"
+		}
+	}
+
+	return ""
+}
+
+// recorder is the recording of one package.
+type recorder struct {
+	r    *run
+	g    *pkgRun
+	plan *builtPlan
+
+	units   []unit
+	records []*schemata.Record
+
+	mu     sync.Mutex
+	failed string
+	left   atomic.Int64
+	done   func(*selection)
+}
+
+// recordThen records which sites each test of g passes, and then calls done,
+// from a job of the scheduler, with the selection, or nil if the tests cannot
+// be chosen from. Nothing runs before done.
+func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
+	rc := &recorder{r: r, g: g, plan: plan, done: done}
+
+	r.sched.submit(prioRun, func() {
+		if r.ctx.Err() != nil || g.baselineFailed.Load() {
+			done(nil)
+
+			return
+		}
+
+		names, reason := rc.list()
+		if reason != "" {
+			rc.giveUp(reason)
+			done(nil)
+
+			return
+		}
+
+		if len(names) == 0 {
+			done(nil)
+
+			return
+		}
+
+		if sel, reason := rc.together(names); sel != nil {
+			r.e.stats.selected.Add(1)
+			done(sel)
+
+			return
+		} else if reason != "" {
+			r.e.stats.recordedEach.Add(1)
+			r.e.noteEach(g.dir, reason)
+		}
+
+		rc.units = make([]unit, len(names))
+		rc.records = make([]*schemata.Record, len(names))
+		rc.left.Store(int64(len(names)))
+
+		for i, name := range names {
+			rc.units[i].name = name
+
+			r.sched.submit(prioRun, func() { rc.record(i) })
+		}
+	})
+}
+
+// together runs every test of the package in one process, in recording mode,
+// and returns the selection it gives. It returns the reason instead when the
+// run cannot say which test passed which site, and the tests have to be run one
+// by one.
+func (rc *recorder) together(names []string) (*selection, string) {
+	file := filepath.Join(rc.g.stageDir, "record_all")
+
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		return nil, "cannot create the record: " + err.Error()
+	}
+
+	res := rc.r.runBinary(PhaseRecord, binaryRun{
+		bin:        rc.plan.bin,
+		dir:        rc.g.dir,
+		args:       append(slices.Clone(rc.r.testBinArgs), "-test.v"),
+		record:     rc.plan.rewritten.RecordValue(file),
+		timeout:    time.Duration(rc.r.timeout) * time.Second,
+		ownTimeout: rc.r.ownTimeout,
+	})
+
+	if rc.r.ctx.Err() != nil {
+		return nil, ""
+	}
+
+	if res.Status != mutation.StatusSurvived {
+		return nil, "the tests do not pass with the sites recorded (" + string(res.Status) + ")"
+	}
+
+	rec, err := schemata.ReadRecord(file)
+	if err != nil {
+		return nil, err.Error()
+	}
+
+	for key := range rec.Ambiguous {
+		if first := rc.plan.rewritten.FuncFirst; first == 0 || key < first {
+			return nil, "a test of the package runs code from a subtest that is not written in the test itself"
+		}
+	}
+
+	known := make(map[string]bool, len(names))
+	for _, n := range names {
+		known[n] = true
+	}
+
+	for _, units := range rec.Units {
+		for name := range units {
+			if !known[name] {
+				return nil, name + " is not a test of the binary"
+			}
+		}
+	}
+
+	took := durations(res.Output)
+	units := make([]unit, len(names))
+
+	for i, n := range names {
+		units[i] = unit{name: n, took: took[n]}
+	}
+
+	_ = os.Remove(file)
+
+	sel := newSingleSelection(units, rec)
+	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
+
+	return sel, ""
+}
+
+// testTime matches the line of a test that ran, with how long it took.
+var testTime = regexp.MustCompile(`(?m)^--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+
+// durations returns how long each top-level test of the -test.v output took.
+func durations(output string) map[string]time.Duration {
+	out := make(map[string]time.Duration)
+
+	for _, m := range testTime.FindAllStringSubmatch(output, -1) {
+		if secs, err := strconv.ParseFloat(m[2], 64); err == nil {
+			out[m[1]] = time.Duration(secs * float64(time.Second))
+		}
+	}
+
+	return out
+}
+
+// list returns the names of the tests of the package, or why they cannot be
+// listed.
+func (rc *recorder) list() ([]string, string) {
+	res := rc.r.runBinary(PhaseList, binaryRun{
+		bin:        rc.plan.bin,
+		dir:        rc.g.dir,
+		args:       append(slices.Clone(rc.r.testBinArgs), "-test.list=."),
+		active:     rc.plan.rewritten.ActiveValue(0),
+		timeout:    time.Duration(rc.r.timeout) * time.Second,
+		ownTimeout: rc.r.ownTimeout,
+	})
+
+	if res.Status != mutation.StatusSurvived {
+		return nil, "the tests cannot be listed (" + string(res.Status) + ")"
+	}
+
+	return parseUnits(res.Output), ""
+}
+
+// record runs unit i alone and reads what it passed. The last unit to finish
+// completes the selection.
+func (rc *recorder) record(i int) {
+	defer func() {
+		if rc.left.Add(-1) == 0 {
+			rc.finish()
+		}
+	}()
+
+	if rc.r.ctx.Err() != nil || rc.g.baselineFailed.Load() || rc.failure() != "" {
+		return
+	}
+
+	name := rc.units[i].name
+	file := filepath.Join(rc.g.stageDir, "record_"+strconv.Itoa(i))
+
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		rc.fail("cannot create the record: " + err.Error())
+
+		return
+	}
+
+	res := rc.r.runBinary(PhaseRecord, binaryRun{
+		bin:        rc.plan.bin,
+		dir:        rc.g.dir,
+		args:       append(slices.Clone(rc.r.testBinArgs), runPattern(name)),
+		record:     rc.plan.rewritten.RecordValue(file),
+		timeout:    time.Duration(rc.r.timeout) * time.Second,
+		ownTimeout: rc.r.ownTimeout,
+	})
+
+	if rc.r.ctx.Err() != nil {
+		return
+	}
+
+	if res.Status != mutation.StatusSurvived {
+		rc.fail(fmt.Sprintf("%s does not pass when it runs alone (%s)", name, res.Status))
+
+		return
+	}
+
+	rec, err := schemata.ReadRecord(file)
+	if err != nil {
+		rc.fail(err.Error())
+
+		return
+	}
+
+	rc.units[i].took = time.Duration(res.ExecutionTime) * time.Millisecond
+	rc.records[i] = rec
+
+	_ = os.Remove(file)
+}
+
+func (rc *recorder) fail(reason string) {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+
+	if rc.failed == "" {
+		rc.failed = reason
+	}
+}
+
+func (rc *recorder) failure() string {
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+
+	return rc.failed
+}
+
+// finish hands the selection on, once every unit has run.
+func (rc *recorder) finish() {
+	if rc.r.ctx.Err() != nil || rc.g.baselineFailed.Load() {
+		rc.done(nil)
+
+		return
+	}
+
+	if reason := rc.failure(); reason != "" {
+		rc.giveUp(reason)
+		rc.done(nil)
+
+		return
+	}
+
+	rc.r.e.stats.selected.Add(1)
+
+	sel := newSelection(rc.units, rc.records)
+	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
+
+	rc.done(sel)
+}
+
+// giveUp says why every test of the package runs for every mutant.
+func (rc *recorder) giveUp(reason string) {
+	rc.r.e.stats.selectionFailures.Add(1)
+	rc.r.e.warnf("Warning: every test runs for each mutant of %s: %s\n", rc.g.dir, reason)
+}
+
+// loopLimit returns how often a run may pass the site of its mutant when the
+// test passed it count times without one.
+func loopLimit(count int64) int64 {
+	return max(loopFloor, loopFactor*count)
+}
+
+// runSelected runs the tests that pass key against the mutant id, in one
+// process, which ends at the first that fails. With no test to run the mutant
+// is not covered.
+func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
+	sel := plan.sel
+	m := r.mutants[i]
+	passes := sel.passes[key]
+
+	result := mutation.Result{
+		Mutant:    m,
+		Engine:    string(ModeSchemata),
+		CoveredBy: sel.names(passes),
+		Functions: sel.functionsFor(m.Function, passes, false),
+	}
+
+	if len(passes) == 0 {
+		result.Status = mutation.StatusNotCovered
+
+		r.e.stats.notCovered.Add(1)
+
+		return result
+	}
+
+	var took time.Duration
+
+	names := make([]string, len(passes))
+
+	for n, p := range passes {
+		took += sel.units[p.unit].took
+		names[n] = sel.units[p.unit].name
+	}
+
+	if decided, ok := r.killerFirst(g, plan, id, key, result, names); ok {
+		return decided
+	}
+
+	// The tests that reach the mutant run in one process, in the order the
+	// test binary has them, so a test sees what the ones before it left.
+	args := slices.Clone(r.testBinArgs)
+	if len(passes) < len(sel.units) {
+		args = append(args, runPatternOf(names))
+	}
+
+	run := r.runBinary(PhaseMutants, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       args,
+		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+		timeout:    r.limit(took),
+		ownTimeout: r.ownTimeout,
+	})
+
+	run.Mutant = m
+	run.Engine = result.Engine
+	run.CoveredBy = result.CoveredBy
+	run.Functions = result.Functions
+
+	if run.Status == mutation.StatusKilled {
+		run.KilledBy = killer(names, run.Output)
+
+		if sel.recordedTogether && !r.passAlone(g, plan, run.KilledBy, names) {
+			return r.runEverything(g, plan, run, id)
+		}
+	}
+
+	return run
+}
+
+// killerFirst runs the test that killed the mutant in an earlier run, alone. It
+// returns the mutant's result and true when that test fails again, since one
+// failing test is all it takes to kill. In every other case the selected tests
+// run as usual, all of them: when the killer survives or times out this time
+// they are what decides, in the order the binary has them.
+func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, names []string) (mutation.Result, bool) {
+	prior := r.e.priorKillers[result.Mutant.ID]
+	if prior == "" || len(names) < 2 {
+		return mutation.Result{}, false
+	}
+
+	sel := plan.sel
+
+	at := slices.Index(names, prior)
+	if at < 0 {
+		return mutation.Result{}, false
+	}
+
+	run := r.runBinary(PhaseMutants, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       append(slices.Clone(r.testBinArgs), runPattern(prior)),
+		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+		timeout:    r.limit(sel.units[sel.passes[key][at].unit].took),
+		ownTimeout: r.ownTimeout,
+	})
+
+	if run.Status != mutation.StatusKilled {
+		return mutation.Result{}, false
+	}
+
+	run.Mutant = result.Mutant
+	run.Engine = result.Engine
+	run.CoveredBy = result.CoveredBy
+	run.Functions = result.Functions
+	run.KilledBy = prior
+
+	if sel.recordedTogether && !r.passAlone(g, plan, prior, names) {
+		return r.runEverything(g, plan, run, id), true
+	}
+
+	r.e.stats.killerFirst.Add(1)
+
+	return run, true
+}
+
+// passAlone reports whether the test that killed a mutant, or every test that
+// might have if none is named, passes when it runs alone and with no mutant on.
+// Recording ran the tests together, which does not show that, and a test that
+// needs the state of another has failed whatever the mutant did.
+func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []string) bool {
+	suspects := names
+	if killer != "" {
+		suspects = []string{killer}
+	}
+
+	for _, name := range suspects {
+		plan.sel.mu.Lock()
+
+		c := plan.sel.alone[name]
+		if c == nil {
+			c = &aloneCheck{}
+			plan.sel.alone[name] = c
+		}
+
+		plan.sel.mu.Unlock()
+
+		c.once.Do(func() {
+			res := r.runBinary(PhaseAlone, binaryRun{
+				bin:        plan.bin,
+				dir:        g.dir,
+				args:       append(slices.Clone(r.testBinArgs), runPattern(name)),
+				active:     plan.rewritten.ActiveValue(0),
+				timeout:    time.Duration(r.timeout) * time.Second,
+				ownTimeout: r.ownTimeout,
+			})
+
+			c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
+
+			if !c.ok {
+				r.e.warnf("Warning: %s does not pass when it runs alone; mutants it kills are run against every test of %s\n", name, g.dir)
+			}
+		})
+
+		if !c.ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+// runEverything runs the mutant against every test of the package, because
+// the test that killed it needs another to pass. first is the run that said it
+// was killed, whose time is added.
+func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, id int) mutation.Result {
+	run := r.runBinary(PhaseMutants, binaryRun{
+		bin:        plan.bin,
+		dir:        g.dir,
+		args:       r.testBinArgs,
+		active:     plan.rewritten.ActiveValue(id),
+		timeout:    plan.limit,
+		ownTimeout: r.ownTimeout,
+	})
+
+	run.Mutant = first.Mutant
+	run.Engine = first.Engine
+	run.CoveredBy = first.CoveredBy
+	run.ExecutionTime += first.ExecutionTime
+	run.Functions = plan.sel.functionsFor(first.Mutant.Function, nil, true)
+
+	if run.Status == mutation.StatusKilled {
+		run.KilledBy = killer(allNames(plan.sel), run.Output)
+	}
+
+	return run
+}
+
+// allNames returns the names of all units of sel.
+func allNames(sel *selection) []string {
+	out := make([]string, len(sel.units))
+	for i, u := range sel.units {
+		out[i] = u.name
+	}
+
+	return out
+}
+
+// failedTest matches the line a test binary prints for a top-level test that
+// failed, with or without -test.v.
+var failedTest = regexp.MustCompile(`(?m)^--- FAIL: (\S+)`)
+
+// killer returns the name of the test that failed in output, which is the
+// only one in names if there is only one, and "" if none is named.
+func killer(names []string, output string) string {
+	if len(names) == 1 {
+		return names[0]
+	}
+
+	for _, m := range failedTest.FindAllStringSubmatch(output, -1) {
+		if slices.Contains(names, m[1]) {
+			return m[1]
+		}
+	}
+
+	return ""
+}
+
+// runPatternOf is the -test.run flag that runs the units in names and no other.
+func runPatternOf(names []string) string {
+	if len(names) == 1 {
+		return runPattern(names[0])
+	}
+
+	quoted := make([]string, len(names))
+	for i, n := range names {
+		quoted[i] = regexp.QuoteMeta(n)
+	}
+
+	return "-test.run=^(" + strings.Join(quoted, "|") + ")$"
+}

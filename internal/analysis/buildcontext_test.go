@@ -33,7 +33,7 @@ func discoverTargets(t *testing.T, dir string, buildFlags, env []string, opts ..
 		t.Fatalf("LoadBuildContext: %v", err)
 	}
 
-	inc, err := NewIncrementalAnalyzer(dir, noHistory{}, false, "main")
+	inc, err := NewIncrementalAnalyzer(dir, false, "main")
 	if err != nil {
 		t.Fatalf("NewIncrementalAnalyzer: %v", err)
 	}
@@ -58,11 +58,6 @@ func discoverTargets(t *testing.T, dir string, buildFlags, env []string, opts ..
 
 	return names
 }
-
-type noHistory struct{}
-
-func (noHistory) GetEntry(string) (HistoryEntry, bool) { return HistoryEntry{}, false }
-func (noHistory) HasChanged(string, string) bool       { return true }
 
 func TestDiscovery_BuildTags(t *testing.T) {
 	tests := []struct {

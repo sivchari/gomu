@@ -8,12 +8,12 @@ func branch(n int, x bool) {
 	if n == 0 {
 	}
 
-	if true {
+	if x {
 	}
 
 	if true {
 	}
 
-	if a := f(); a > 0 {
+	if a := f(); true {
 	}
 }

@@ -10,11 +10,11 @@ func loopCondition(n int, xs []int) {
 	}
 
 	for {
-		continue
+		break
 	}
 
 	for true {
-		break
+
 	}
 
 	for range xs {

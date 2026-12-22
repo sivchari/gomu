@@ -160,6 +160,17 @@ runs:
         # Verify installation
         gomu version || echo "Version command not available yet"
     
+    # gomu reuses a mutant's result when its package is unchanged, so the results
+    # of the last run are restored before this one and saved after it. A key
+    # that is new for every run makes the cache always save the latest results.
+    - name: Cache mutation results
+      uses: actions/cache@v3
+      with:
+        path: ${{ inputs.working-directory }}/.gomu
+        key: ${{ runner.os }}-gomu-results-${{ github.run_id }}
+        restore-keys: |
+          ${{ runner.os }}-gomu-results-
+
     - name: Run mutation testing
       id: mutation-test
       shell: bash
@@ -219,5 +230,5 @@ runs:
         path: |
           ${{ inputs.working-directory }}/mutation-report.html
           ${{ inputs.working-directory }}/mutation-report.json
-          ${{ inputs.working-directory }}/.gomu_history.json
+          ${{ inputs.working-directory }}/.gomu/results.json
     

@@ -4,8 +4,8 @@ func classify(x int) string {
 	switch x {
 	case 1, 2:
 		fallthrough
-	case 3:
-
+	case 2:
+		return "small"
 	default:
 		return "large"
 	}

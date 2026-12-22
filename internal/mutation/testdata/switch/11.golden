@@ -5,9 +5,9 @@ func classify(x int) string {
 	case 1, 2:
 		fallthrough
 	case 3:
-		return ""
+		return "small"
 	default:
-		return "large"
+
 	}
 }
 

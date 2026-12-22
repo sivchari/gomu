@@ -3,12 +3,15 @@ package gomu
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"text/tabwriter"
 	"time"
 
@@ -16,10 +19,10 @@ import (
 	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/ci"
 	"github.com/sivchari/gomu/internal/execution"
-	"github.com/sivchari/gomu/internal/history"
 	"github.com/sivchari/gomu/internal/ignore"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
+	"github.com/sivchari/gomu/internal/results"
 )
 
 // Engine is the main mutation testing engine.
@@ -27,12 +30,16 @@ type Engine struct {
 	analyzer            *analysis.Analyzer
 	mutator             *mutation.Engine
 	executor            *execution.Engine
-	history             *history.Store
+	store               *results.Store
 	reporter            *report.Generator
 	incrementalAnalyzer *analysis.IncrementalAnalyzer
 	qualityGate         *ci.QualityGateEvaluator
 	ciReporter          *ci.Reporter
 	github              *ci.GitHubIntegration
+
+	// afterPackage, if set, is called once the results of a package are stored.
+	// Tests use it to interrupt a run between packages.
+	afterPackage func(dir string)
 }
 
 // RunOptions contains options for running mutation testing.
@@ -52,6 +59,33 @@ type RunOptions struct {
 
 	// ChangedLines restricts mutation testing to committed changed-line ranges.
 	ChangedLines bool
+
+	// Engine selects how mutants are built and run: "schemata" (the default)
+	// builds each package once with its mutants switchable at run time, and
+	// "overlay" builds one program per mutant.
+	Engine string
+	// TimeoutSet says that Timeout was chosen by the caller. A timeout that
+	// was not is only an upper bound: the limit of a package's mutants follows
+	// from how long its tests take without a mutant.
+	TimeoutSet bool
+
+	// Verify runs this many of the mutants decided by the schemata engine
+	// through the overlay engine as well, and uses the overlay's result where
+	// the two disagree.
+	Verify int
+
+	// NoTestSelection makes every mutant run against every test of its
+	// package. By default a mutant runs only against the tests that run its
+	// code, which are found by running each test alone once per package, and
+	// a mutant no test runs is reported as NOT_COVERED without being run.
+	NoTestSelection bool
+
+	// Fresh makes a run ignore the results of earlier runs: every mutant runs.
+	// The new results are still stored.
+	Fresh bool
+
+	// Only limits the run to the mutants with these IDs.
+	Only []string
 
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
@@ -86,6 +120,51 @@ func ValidateTestArgs(testArgs []string) error {
 		if reason, rejected := rejectedTestFlags[name]; rejected {
 			return fmt.Errorf("test arg %q is not allowed: %s", arg, reason)
 		}
+	}
+
+	return nil
+}
+
+// ValidateEngineOptions rejects an unknown Engine and a Verify that makes no
+// sense, before any mutation runs.
+func ValidateEngineOptions(opts *RunOptions) error {
+	if opts == nil {
+		return nil
+	}
+
+	mode, err := execution.ParseMode(opts.Engine)
+	if err != nil {
+		return fmt.Errorf("invalid engine: %w", err)
+	}
+
+	if opts.Verify < 0 {
+		return fmt.Errorf("verify must not be negative, got %d", opts.Verify)
+	}
+
+	if opts.Verify > 0 && mode != execution.ModeSchemata {
+		return fmt.Errorf("verify needs the %q engine, got %q", execution.ModeSchemata, mode)
+	}
+
+	return nil
+}
+
+// ErrMutantsRemain is wrapped by the error of a run of selected mutants when
+// at least one of them was not killed.
+var ErrMutantsRemain = errors.New("gomu: not all mutants were killed")
+
+// ValidateOnly rejects options that make no sense for a run of selected
+// mutants, which has neither a dry run nor a quality gate.
+func ValidateOnly(opts *RunOptions) error {
+	if opts == nil || len(opts.Only) == 0 {
+		return nil
+	}
+
+	if opts.DryRun {
+		return errors.New("--only cannot be combined with --dry-run")
+	}
+
+	if opts.CIMode {
+		return errors.New("--only cannot be combined with --ci-mode")
 	}
 
 	return nil
@@ -131,13 +210,20 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 
 	if opts != nil {
 		executor.SetTestArgs(opts.TestArgs)
-	}
 
-	historyFile := ".gomu_history.json"
+		mode, err := execution.ParseMode(opts.Engine)
+		if err != nil {
+			return nil, fmt.Errorf("invalid engine: %w", err)
+		}
 
-	historyStore, err := history.New(historyFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create history store: %w", err)
+		executor.SetMode(mode)
+		executor.SetVerify(opts.Verify)
+		executor.SetFixedTimeout(opts.TimeoutSet)
+		executor.SetTestSelection(!opts.NoTestSelection)
+
+		if opts.Verbose {
+			executor.SetNoteWriter(os.Stdout)
+		}
 	}
 
 	outputFormat := "console"
@@ -154,7 +240,6 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 		analyzer:            analyzer,
 		mutator:             mutator,
 		executor:            executor,
-		history:             historyStore,
 		reporter:            reporter,
 		incrementalAnalyzer: nil,
 	}
@@ -253,12 +338,9 @@ func (e *Engine) getAbsolutePath(path string) (string, error) {
 
 // performIncrementalAnalysis performs incremental analysis and returns results and files to process.
 func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ignoreParser analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, error) {
-	// Initialize incremental analyzer
-	historyWrapper := &historyStoreWrapper{store: e.history}
-
 	var err error
 
-	e.incrementalAnalyzer, err = analysis.NewIncrementalAnalyzer(absPath, historyWrapper, opts.Incremental, opts.BaseBranch)
+	e.incrementalAnalyzer, err = analysis.NewIncrementalAnalyzer(absPath, opts.Incremental, opts.BaseBranch)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create incremental analyzer: %w", err)
 	}
@@ -271,15 +353,12 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	e.incrementalAnalyzer.SetIncludeGenerated(opts.IncludeGenerated)
 	e.incrementalAnalyzer.SetBaseSHA(opts.BaseSHA)
 
-	// The same build flags reach discovery, type analysis, the compile check
-	// and go test, so a file the build excludes is never mutated.
-	buildCtx, err := analysis.LoadBuildContext(absPath, buildflags.Discovery(opts.TestArgs), os.Environ())
+	buildCtx, err := e.loadBuildContext(absPath, opts)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to load build configuration: %w", err)
+		return nil, nil, err
 	}
 
 	e.incrementalAnalyzer.SetBuildContext(buildCtx)
-	e.mutator.SetBuildContext(buildCtx)
 
 	// Perform incremental analysis
 	analysisResults, err := e.incrementalAnalyzer.AnalyzeFiles()
@@ -304,11 +383,33 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	return analysisResults, files, nil
 }
 
+// loadBuildContext resolves the build configuration of the packages under
+// dir. The same build flags reach discovery, type analysis, the compile check
+// and go test, so a file the build excludes is never mutated. The packages are
+// type-checked once and reused for mutant generation and for deciding whether
+// a mutant compiles.
+func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.BuildContext, error) {
+	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), os.Environ())
+	if err != nil {
+		return nil, fmt.Errorf("failed to load build configuration: %w", err)
+	}
+
+	e.mutator.SetBuildContext(buildCtx)
+
+	if e.executor != nil {
+		e.executor.SetBuildContext(buildCtx)
+	}
+
+	return buildCtx, nil
+}
+
 // Run executes mutation testing on the specified path.
 func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	opts = e.setDefaultOptions(opts)
 	if opts.ChangedLines {
-		defer e.cleanupAndSave(opts)
+		if len(opts.Only) > 0 {
+			return fmt.Errorf("--changed-lines cannot be combined with --only")
+		}
 
 		if !opts.Incremental {
 			return fmt.Errorf("--changed-lines cannot be combined with --incremental=false")
@@ -319,6 +420,14 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		return err
 	}
 
+	if err := ValidateEngineOptions(opts); err != nil {
+		return err
+	}
+
+	if err := ValidateOnly(opts); err != nil {
+		return err
+	}
+
 	start := time.Now()
 
 	e.logStartupInfo(path, opts)
@@ -326,6 +435,10 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	absPath, err := e.getAbsolutePath(path)
 	if err != nil {
 		return err
+	}
+
+	if len(opts.Only) > 0 {
+		return e.runOnly(ctx, absPath, opts)
 	}
 
 	// Load .gomuignore file from the target path
@@ -356,6 +469,10 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		ignoreParser = parser
 	}
 
+	root := moduleRoot(absPath)
+
+	e.mutator.SetRoot(root)
+
 	var (
 		analysisResults []analysis.FileAnalysisResult
 		files           []string
@@ -366,7 +483,6 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	} else {
 		analysisResults, files, err = e.performIncrementalAnalysis(absPath, opts, ignoreParser)
 	}
-
 	if err != nil {
 		return err
 	}
@@ -384,29 +500,32 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 			return e.handleCIWorkflow(ctx, &report.Summary{}, opts)
 		}
 
-		if opts.Verbose {
-			log.Println("No files need processing - all files are up to date")
-		}
+		fmt.Println(noFilesMessage(opts))
 
 		return nil
 	}
 
-	allResults, totalMutants, processedFiles, err := e.processFiles(files, opts, ranges)
-	if err != nil {
+	e.store = nil
+	if !opts.ChangedLines {
+		store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
+		if err != nil {
+			log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
+		}
+		e.store = store
+	}
+
+	outcome, runErr := e.processFiles(ctx, files, opts, scopeDir(absPath), root, ranges)
+	if err := e.cleanupAndSave(opts); err != nil {
 		return err
 	}
-
-	if opts.ChangedLines && totalMutants == 0 {
+	if runErr != nil {
+		return runErr
+	}
+	summary := e.buildSummary(analysisResults, outcome, start)
+	if opts.ChangedLines && outcome.mutants == 0 {
 		fmt.Println(noChangedLineMutants)
-
-		return e.handleCIWorkflow(ctx, e.buildSummary(analysisResults, totalMutants, allResults, processedFiles, start), opts)
+		return e.handleCIWorkflow(ctx, summary, opts)
 	}
-
-	if !opts.ChangedLines {
-		e.cleanupAndSave(opts)
-	}
-
-	summary := e.buildSummary(analysisResults, totalMutants, allResults, processedFiles, start)
 
 	if err := e.reporter.Generate(summary); err != nil {
 		return fmt.Errorf("failed to generate report: %w", err)
@@ -423,33 +542,77 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	return nil
 }
 
-// processFiles processes all files for mutation testing.
-func (e *Engine) processFiles(files []string, opts *RunOptions, ranges map[string][]analysis.LineRange) ([]mutation.Result, int, int, error) {
-	var (
-		allResults     []mutation.Result
-		totalMutants   int
-		processedFiles int
-	)
+// fileMutants is the share of a run's mutants that belongs to one file.
+type fileMutants struct {
+	file    string
+	first   int // index of its first mutant in the run
+	count   int
+	pending atomic.Int64
+	killed  atomic.Int64
+}
 
-	hasher := analysis.NewFileHasher()
+// outcome is what a run produced.
+type outcome struct {
+	results []mutation.Result
+	// mutants is the number of mutants of the run, results included that were
+	// taken over from an earlier run.
+	mutants int
+	files   int
+	reused  int
+}
+
+// noFilesMessage says why a run has no file to mutate.
+func noFilesMessage(opts *RunOptions) string {
+	if !opts.Incremental {
+		return "No files to mutate"
+	}
+
+	base := opts.BaseBranch
+	if opts.BaseSHA != "" {
+		base = opts.BaseSHA
+	}
+
+	return fmt.Sprintf("No files to mutate: no Go files changed since %s (use --incremental=false to run all files)", base)
+}
+
+// processFiles generates the mutants of all files, takes over the results of
+// the mutants whose package has not changed since they were decided, runs the
+// others through one shared queue, and stores each package's results as soon
+// as the package is done.
+func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions, scope, root string, ranges map[string][]analysis.LineRange) (*outcome, error) {
 	totalFiles := len(files)
 
-	fmt.Printf("Processing %d file(s)...\n", totalFiles)
+	// A run of selected mutants prints only their verdicts.
+	say := func(format string, args ...any) {
+		if len(opts.Only) == 0 {
+			fmt.Printf(format, args...)
+		}
+	}
+
+	only := newOnlyIDs(opts.Only)
+
+	say("Processing %d file(s)...\n", totalFiles)
+
+	var (
+		mutants []mutation.Mutant
+		owner   []*fileMutants // owner[i] is the share that mutant i belongs to
+	)
+
+	shares := make([]*fileMutants, 0, len(files))
 
 	for i, file := range files {
-		fmt.Printf("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
+		say("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
 
 		if opts.Verbose {
 			log.Printf("Processing file: %s", file)
 		}
 
-		mutants, err := e.generateSelectedMutants(file, ranges)
+		generated, err := e.generateSelectedMutants(file, ranges)
 		if err != nil {
 			if opts.ChangedLines {
-				return nil, 0, 0, fmt.Errorf("generate mutants for %s: %w", file, err)
+				return nil, fmt.Errorf("generate mutants for %s: %w", file, err)
 			}
-
-			fmt.Printf("(error: %v)\n", err)
+			say("(error: %v)\n", err)
 
 			if opts.Verbose {
 				log.Printf("Warning: failed to generate mutants for %s: %v", file, err)
@@ -458,8 +621,10 @@ func (e *Engine) processFiles(files []string, opts *RunOptions, ranges map[strin
 			continue
 		}
 
-		if len(mutants) == 0 {
-			fmt.Println("(no mutants)")
+		generated = only.keep(generated)
+
+		if len(generated) == 0 {
+			say("(no mutants)\n")
 
 			if opts.Verbose {
 				log.Printf("No mutants generated for file: %s", file)
@@ -468,61 +633,257 @@ func (e *Engine) processFiles(files []string, opts *RunOptions, ranges map[strin
 			continue
 		}
 
-		totalMutants += len(mutants)
-
-		fmt.Printf("(%d mutants) ", len(mutants))
+		say("(%d mutants)\n", len(generated))
 
 		if opts.Verbose {
-			log.Printf("Generated %d mutants for %s", len(mutants), file)
+			log.Printf("Generated %d mutants for %s", len(generated), file)
 		}
 
-		results, err := e.executor.RunMutationsWithOptions(mutants, opts.Workers, opts.Timeout)
-		if err != nil {
-			if opts.ChangedLines {
-				return nil, 0, 0, fmt.Errorf("execute mutants for %s: %w", file, err)
-			}
+		share := &fileMutants{file: file, first: len(mutants), count: len(generated)}
+		shares = append(shares, share)
 
-			fmt.Printf("(execution error: %v)\n", err)
-
-			if opts.Verbose {
-				log.Printf("Warning: failed to execute mutations for %s: %v", file, err)
-			}
-
-			continue
+		for range generated {
+			owner = append(owner, share)
 		}
 
-		// Count killed mutants for this file
-		killed := 0
-
-		for _, r := range results {
-			if r.Status == mutation.StatusKilled {
-				killed++
-			}
-		}
-
-		fmt.Printf("-> %d/%d killed\n", killed, len(mutants))
-
-		allResults = append(allResults, results...)
-		processedFiles++
-
-		if opts.ChangedLines {
-			continue
-		}
-
-		fileHash, err := hasher.HashFile(file)
-		if err != nil {
-			if opts.Verbose {
-				log.Printf("Warning: failed to hash file %s: %v", file, err)
-			}
-
-			fileHash = ""
-		}
-
-		testHash := hasher.HashRelatedTests(file)
-		e.history.UpdateFileWithHashes(file, mutants, results, fileHash, testHash)
+		mutants = append(mutants, generated...)
 	}
 
-	return allResults, totalMutants, processedFiles, nil
+	if err := only.missing(); err != nil {
+		return nil, err
+	}
+
+	if len(mutants) == 0 {
+		return &outcome{}, nil
+	}
+
+	plan := e.planReuse(mutants, opts, scope, root)
+
+	e.refreshReused(plan, root, opts.Verbose)
+
+	for i, r := range plan.results {
+		owner[i].pending.Add(1)
+
+		if r.Reused && r.Status == mutation.StatusKilled {
+			owner[i].killed.Add(1)
+		}
+	}
+
+	if plan.reused > 0 && len(opts.Only) == 0 {
+		fmt.Println(reuseSummary(plan.reused, len(mutants)))
+	}
+
+	// A file whose mutants were all taken over from the last run has nothing
+	// left to report once the others run.
+	for i, r := range plan.results {
+		if r.Reused {
+			owner[i].pending.Add(-1)
+		}
+	}
+
+	for _, share := range shares {
+		if share.pending.Load() == 0 && len(opts.Only) == 0 {
+			fmt.Printf("%s -> %d/%d killed (reused)\n", filepath.Base(share.file), share.killed.Load(), share.count)
+		}
+	}
+
+	if len(plan.toRun) > 0 {
+		if err := e.run(ctx, plan, owner, opts, root); err != nil {
+			return &outcome{mutants: len(mutants)}, err
+		}
+	}
+
+	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: plan.reused}, nil
+}
+
+// run runs the mutants of plan that were not taken over, and stores a package's
+// results as soon as the last of its mutants is decided.
+func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants, opts *RunOptions, root string) error {
+	toRun := make([]mutation.Mutant, len(plan.toRun))
+	for j, i := range plan.toRun {
+		toRun[j] = plan.mutants[i]
+	}
+
+	e.executor.SetPriorKillers(plan.killers)
+	e.executor.SetTracked(plan.tracked())
+
+	onResult := func(j int, r mutation.Result) {
+		i := plan.toRun[j]
+		plan.results[i] = r
+
+		// A file reports once its last mutant has been decided.
+		share := owner[i]
+		if r.Status == mutation.StatusKilled {
+			share.killed.Add(1)
+		}
+
+		if share.pending.Add(-1) == 0 && len(opts.Only) == 0 {
+			fmt.Printf("%s -> %d/%d killed\n", filepath.Base(share.file), share.killed.Load(), share.count)
+		}
+
+		p := plan.pkgOf[i]
+		p.pending--
+
+		if p.pending == 0 {
+			e.storePackage(p, plan, root, opts.Verbose)
+
+			if e.afterPackage != nil {
+				e.afterPackage(p.dir)
+			}
+		}
+	}
+
+	ran, err := e.executor.RunAll(ctx, toRun, opts.Workers, opts.Timeout, onResult)
+	if err != nil {
+		return fmt.Errorf("mutation testing was interrupted: %w", err)
+	}
+
+	for j, r := range ran {
+		plan.results[plan.toRun[j]] = r
+	}
+
+	if len(opts.Only) == 0 {
+		e.reportEngine(opts)
+	}
+
+	// --verify may have replaced results once the packages were stored.
+	if opts.Verify > 0 {
+		for _, p := range plan.packages {
+			e.storePackage(p, plan, root, opts.Verbose)
+		}
+	}
+
+	return nil
+}
+
+// moduleRoot returns the module that holds path, or path itself, or its
+// directory, when there is none.
+func moduleRoot(path string) string {
+	if root := analysis.FindModuleRoot(scopeDir(path)); root != "" {
+		return root
+	}
+
+	return scopeDir(path)
+}
+
+// scopeDir returns path, or the directory of path when it is a file.
+func scopeDir(path string) string {
+	if info, err := os.Stat(path); err == nil && !info.IsDir() {
+		return filepath.Dir(path)
+	}
+
+	return path
+}
+
+// reportEngine prints how the run was executed.
+func (e *Engine) reportEngine(opts *RunOptions) {
+	stats := e.executor.Stats()
+
+	mode := opts.Engine
+	if mode == "" {
+		mode = string(execution.ModeSchemata)
+	}
+
+	fmt.Printf("Engine: %s (%d package build(s) for %d mutant(s), %d mutant(s) built on their own)\n",
+		mode, stats.Builds, stats.Switched, stats.Overlaid)
+
+	reportFallbacks(os.Stdout, stats.Fallbacks, opts.Verbose)
+
+	if stats.BuildFailures > 0 {
+		fmt.Printf("Warning: %d package(s) did not build with their mutants switched in; their mutants ran one by one\n", stats.BuildFailures)
+	}
+
+	if stats.BaselineFailures > 0 {
+		fmt.Printf("Warning: the tests of %d package(s) fail without any mutation; their mutants are reported as errors\n", stats.BaselineFailures)
+	}
+
+	if stats.Selected > 0 || stats.SelectionFailures > 0 {
+		fmt.Printf("Test selection: %d package(s) run only the tests that cover a mutant, %d mutant(s) are not covered by any test",
+			stats.Selected, stats.NotCovered)
+
+		if stats.RecordedEach > 0 {
+			fmt.Printf(", %d package(s) recorded test by test", stats.RecordedEach)
+		}
+
+		if stats.SelectionFailures > 0 {
+			fmt.Printf(", %d package(s) run every test for each mutant", stats.SelectionFailures)
+		}
+
+		fmt.Println()
+	}
+
+	if opts.Verbose {
+		for p, s := range stats.Phases {
+			if s.Processes > 0 {
+				fmt.Printf("  %-8s %5d test process(es), %v in all\n", execution.Phase(p), s.Processes, s.Time.Round(time.Millisecond))
+			}
+		}
+	}
+
+	if stats.Verified > 0 {
+		fmt.Printf("Verified %d mutant(s) against the overlay engine: %d disagreed\n", stats.Verified, stats.Mismatches)
+	}
+}
+
+// maxReasons is how many reasons the one-line summary of the mutants built on
+// their own names.
+const maxReasons = 3
+
+// reportFallbacks says how many mutants were built on their own instead of
+// being switched at run time, and why. The mutants are listed one by one when
+// verbose.
+func reportFallbacks(w io.Writer, fallbacks []execution.Fallback, verbose bool) {
+	if len(fallbacks) == 0 {
+		return
+	}
+
+	counts := make(map[string]int)
+
+	var reasons []string
+
+	for _, f := range fallbacks {
+		if counts[f.Reason] == 0 {
+			reasons = append(reasons, f.Reason)
+		}
+
+		counts[f.Reason]++
+	}
+
+	sort.SliceStable(reasons, func(i, j int) bool { return counts[reasons[i]] > counts[reasons[j]] })
+
+	parts := make([]string, 0, maxReasons+1)
+
+	for i, reason := range reasons {
+		if i == maxReasons {
+			rest := 0
+			for _, r := range reasons[i:] {
+				rest += counts[r]
+			}
+
+			parts = append(parts, fmt.Sprintf("%d for %d other reason(s)", rest, len(reasons)-i))
+
+			break
+		}
+
+		parts = append(parts, fmt.Sprintf("%d: %s", counts[reason], reason))
+	}
+
+	fmt.Fprintf(w, "Built on their own: %d mutant(s) (%s)\n", len(fallbacks), strings.Join(parts, "; "))
+
+	if !verbose {
+		return
+	}
+
+	wd, _ := os.Getwd()
+
+	for _, f := range fallbacks {
+		name := f.Mutant.FilePath
+		if rel, err := filepath.Rel(wd, name); wd != "" && err == nil && !strings.HasPrefix(rel, "..") {
+			name = rel
+		}
+
+		fmt.Fprintf(w, "  %s:%d:%d %s: %s\n", name, f.Mutant.Line, f.Mutant.Column, f.Mutant.Description, f.Reason)
+	}
 }
 
 // dryRun reports the mutants that would be generated for each file without
@@ -614,7 +975,7 @@ func writeDryRunFile(w io.Writer, file string, mutants []mutation.Mutant, ranges
 			fmt.Fprintf(tw, "L%d-%d\t", m.SelectionStartLine, m.SelectionEndLine)
 		}
 
-		fmt.Fprintf(tw, "%s\t%s\n", m.Mutator, m.Description)
+		fmt.Fprintf(tw, "%s\t%s\n", m.MutatorLabel(), m.Description)
 	}
 
 	if err := tw.Flush(); err != nil {
@@ -625,32 +986,25 @@ func writeDryRunFile(w io.Writer, file string, mutants []mutation.Mutant, ranges
 }
 
 // cleanupAndSave handles cleanup and saving operations.
-func (e *Engine) cleanupAndSave(opts *RunOptions) {
+func (e *Engine) cleanupAndSave(opts *RunOptions) error {
 	if err := e.executor.Close(); err != nil {
 		if opts.Verbose {
 			log.Printf("Warning: failed to cleanup execution engine: %v", err)
 		}
 	}
 
-	if opts.ChangedLines {
-		return
-	}
-
-	if err := e.history.Save(); err != nil {
-		if opts.Verbose {
-			log.Printf("Warning: failed to save history: %v", err)
-		}
-	}
+	return nil
 }
 
 // buildSummary builds the mutation testing summary.
-func (e *Engine) buildSummary(analysisResults []analysis.FileAnalysisResult, totalMutants int, allResults []mutation.Result, processedFiles int, start time.Time) *report.Summary {
+func (e *Engine) buildSummary(analysisResults []analysis.FileAnalysisResult, out *outcome, start time.Time) *report.Summary {
 	return &report.Summary{
 		TotalFiles:     len(analysisResults),
-		TotalMutants:   totalMutants,
-		Results:        allResults,
+		TotalMutants:   out.mutants,
+		ReusedMutants:  out.reused,
+		Results:        out.results,
 		Duration:       time.Since(start),
-		ProcessedFiles: processedFiles,
+		ProcessedFiles: out.files,
 	}
 }
 
@@ -749,6 +1103,8 @@ func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
 			case mutation.StatusKilled:
 				fileReport.KilledMutants++
 				killedMutants++
+			case mutation.StatusNotCovered:
+				fileReport.NotCovered++
 			case mutation.StatusTimedOut:
 				fileReport.TimedOut++
 			case mutation.StatusError:
@@ -780,26 +1136,4 @@ func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
 		Duration:      summary.Duration,
 		Statistics:    summary.Statistics,
 	}
-}
-
-// historyStoreWrapper wraps history.Store to implement analysis.HistoryStore interface.
-type historyStoreWrapper struct {
-	store *history.Store
-}
-
-func (w *historyStoreWrapper) GetEntry(filePath string) (analysis.HistoryEntry, bool) {
-	entry, exists := w.store.GetEntry(filePath)
-	if !exists {
-		return analysis.HistoryEntry{}, false
-	}
-
-	return analysis.HistoryEntry{
-		FileHash:      entry.FileHash,
-		TestHash:      entry.TestHash,
-		MutationScore: entry.MutationScore,
-	}, true
-}
-
-func (w *historyStoreWrapper) HasChanged(filePath, currentHash string) bool {
-	return w.store.HasChanged(filePath, currentHash)
 }

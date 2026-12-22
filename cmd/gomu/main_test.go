@@ -2,10 +2,15 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/sivchari/gomu/internal/results"
 	"github.com/sivchari/gomu/pkg/gomu"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -196,6 +201,7 @@ func TestRunChangedLinesFlags(t *testing.T) {
 		want string
 	}{
 		{name: "conflict", args: []string{"--changed-lines", "--incremental=false"}, want: "--incremental=false"},
+		{name: "only conflict", args: []string{"--changed-lines", "--only", "mutant"}, want: "--only"},
 		{name: "requires Git", args: []string{"--changed-lines", "--dry-run"}, want: "Git repository"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -350,5 +356,147 @@ func TestRunSilencesUsageOnRunEError(t *testing.T) {
 				t.Errorf("cobra printed the error that main prints: %q", out)
 			}
 		})
+	}
+}
+
+func TestRunOnlyFlagIsRepeatableAndCommaSeparated(t *testing.T) {
+	cmd := newRunCommand()
+	cmd.SetArgs([]string{"--list", "--only", "aaaaaaaaaaaa,bbbbbbbbbbbb", "--only", "cccccccccccc"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	got, err := cmd.Flags().GetStringSlice("only")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := []string{"aaaaaaaaaaaa", "bbbbbbbbbbbb", "cccccccccccc"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("only = %v, want %v", got, want)
+	}
+}
+
+func TestExitCode(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"success", nil, 0},
+		{"mutants remain", fmt.Errorf("mutation testing failed: %w", gomu.ErrMutantsRemain), exitMutantsRemain},
+		{"selected mutants could not be run", &runOnlyError{err: errors.New("unknown mutant ID")}, exitFailure},
+		{"any other error", errors.New("quality gate failed"), exitMutantsRemain},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := exitCode(tt.err); got != tt.want {
+				t.Errorf("exitCode(%v) = %d, want %d", tt.err, got, tt.want)
+			}
+		})
+	}
+
+	if exitMutantsRemain == exitFailure {
+		t.Error("a script cannot tell survivors from a failure when both have one exit code")
+	}
+}
+
+func TestRunOnlyWrapsFailuresToRunThem(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	cmd := newRunCommand()
+	cmd.SetArgs([]string{"--only", "aaaaaaaaaaaa"})
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("want an error: there are no results to take the ID from")
+	}
+
+	if got := exitCode(err); got != exitFailure {
+		t.Errorf("exitCode = %d for %v, want %d", got, err, exitFailure)
+	}
+}
+
+func TestSurvivorsCommand_PrintsToItsOutput(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/m\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(root, ".gomu"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	store := fmt.Sprintf(`{"version": %d, "entries": [{"id": "aaaaaaaaaaaa", "file": "gone.go", "line": 4, "function": "F", "mutator": "arithmetic", "original": "+", "mutated": "-", "status": "SURVIVED", "inputHash": "h"}]}`, results.Version)
+	if err := os.WriteFile(filepath.Join(root, ".gomu", "results.json"), []byte(store), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(root)
+
+	var stdout bytes.Buffer
+
+	cmd := newSurvivorsCommand()
+	cmd.SetArgs([]string{"--format", "json"})
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	for _, want := range []string{`"id": "aaaaaaaaaaaa"`, `"stale": true`, `"command": "gomu run"`} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("output lacks %s:\n%s", want, stdout.String())
+		}
+	}
+}
+
+func TestSurvivorsCommand_Errors(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"no results", nil, "gomu run"},
+		{"unknown format", []string{"--format", "yaml"}, "yaml"},
+		{"two paths", []string{"a", "b"}, "accepts at most 1 arg"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/m\n\ngo 1.22\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Chdir(dir)
+
+			cmd := newSurvivorsCommand()
+			cmd.SetArgs(tt.args)
+			cmd.SetOut(&bytes.Buffer{})
+			cmd.SetErr(&bytes.Buffer{})
+
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("err = %v, want one that contains %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestSurvivorsIsARegisteredCommand(t *testing.T) {
+	found, _, err := rootCmd.Find([]string{"survivors"})
+	if err != nil || found.Name() != "survivors" {
+		t.Errorf("rootCmd.Find(survivors) = %v, %v", found, err)
 	}
 }

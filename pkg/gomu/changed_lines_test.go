@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 )
 
@@ -94,10 +96,19 @@ func TestChangedLinesRunSelectionAndHistory(t *testing.T) {
 		t.Skip("spawns the Go toolchain")
 	}
 
+	for _, engine := range []string{"schemata", "overlay"} {
+		t.Run(engine, func(t *testing.T) {
+			checkChangedLinesRunSelectionAndHistory(t, engine)
+		})
+	}
+}
+
+func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
+	t.Helper()
 	dir := setupChangedLinesRun(t, "return x + 2")
-	historyPath := filepath.Join(dir, ".gomu_history.json")
+	historyPath := filepath.Join(dir, ".gomu", "results.json")
 	opts := &RunOptions{
-		ChangedLines: true, Incremental: true, DryRun: true, Output: "json",
+		Engine: engine, ChangedLines: true, Incremental: true, DryRun: true, Output: "json",
 		Workers: 1, Timeout: 10, Threshold: 100, FailOnGate: true,
 	}
 
@@ -106,7 +117,7 @@ func TestChangedLinesRunSelectionAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !strings.Contains(dry, "Changed lines: 8-8") || !strings.Contains(dry, "L7-9") {
+	if !strings.Contains(dry, "Changed lines: 8-8") || !strings.Contains(dry, "L8-8") {
 		t.Errorf("missing selection ranges: %s", dry)
 	}
 
@@ -141,7 +152,7 @@ func TestChangedLinesRunSelectionAndHistory(t *testing.T) {
 	}
 
 	// The ordinary run must still mutate Legacy. Reuse its history for the CI run.
-	_, err = runChangedLinesEngine(t, &RunOptions{Output: "json", Workers: 1, Timeout: 10})
+	_, err = runChangedLinesEngine(t, &RunOptions{Engine: engine, Output: "json", Workers: 1, Timeout: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +253,7 @@ func TestChangedLinesErrorsAndEmpty(t *testing.T) {
 				t.Errorf("empty run: %v\n%s", err, out)
 			}
 
-			if _, err := os.Stat(filepath.Join(dir, ".gomu_history.json")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dir, ".gomu", "results.json")); !os.IsNotExist(err) {
 				t.Errorf("empty run created history: %v", err)
 			}
 		})
@@ -257,7 +268,7 @@ func TestChangedLinesErrorsAndEmpty(t *testing.T) {
 				t.Errorf("invalid source treated as empty: %v\n%s", err, out)
 			}
 
-			if _, err := os.Stat(filepath.Join(dir, ".gomu_history.json")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(dir, ".gomu", "results.json")); !os.IsNotExist(err) {
 				t.Errorf("failed run created history: %v", err)
 			}
 		})
@@ -421,5 +432,19 @@ func TestChangedLinesIgnoreFileTarget(t *testing.T) {
 		if err := engine.Run(t.Context(), target, opts); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestChangedLinesMergedSpan(t *testing.T) {
+	m := mutation.Mutant{
+		ID: "stable", SelectionStartLine: 3, SelectionEndLine: 4,
+		SelectionAlternatives: []analysis.LineRange{{Start: 7, End: 8}},
+	}
+	if selectChangedSpan(&m, analysis.LineRange{Start: 5, End: 6}) {
+		t.Fatal("selected a line between disjoint generating nodes")
+	}
+	if !selectChangedSpan(&m, analysis.LineRange{Start: 8, End: 8}) ||
+		m.ID != "stable" || m.SelectionStartLine != 7 || m.SelectionEndLine != 8 {
+		t.Fatalf("lost alternate generating span or identity: %+v", m)
 	}
 }
