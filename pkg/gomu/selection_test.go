@@ -103,7 +103,7 @@ func TestRun_NothingChanged(t *testing.T) {
 		for range 2 {
 			out := assertMutates(t, RunOptions{}, all...)
 
-			if !strings.Contains(out, "Mutating everything: no Go files changed since main\n") {
+			if !strings.Contains(out, "Mutating everything: nothing to mutate has changed since main\n") {
 				t.Errorf("output does not say why everything runs:\n%s", out)
 			}
 		}

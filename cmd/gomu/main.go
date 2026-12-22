@@ -61,6 +61,11 @@ Several may be named, and so may single .go files. As with "go test ./...",
 directories starting with "_" or ".", testdata, vendor and other modules are
 left out unless named themselves.
 
+Of those, the files changed since the default branch are mutated, uncommitted
+ones included; a changed _test.go file selects its package. If that selects
+nothing, or there is nothing to compare with, all of them are. --base-branch or
+--base-sha limit the run to the changes, even to none.
+
   gomu run
   gomu run ./pkg/parser ./internal/...
 
@@ -100,7 +105,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", 4, "number of parallel workers")
 	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
-	cmd.Flags().Bool("incremental", true, "only run files changed against the base branch; false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
+	cmd.Flags().Bool("incremental", true, "only run files changed since the base (see above); false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().String("base-branch", "", "base branch for incremental analysis (default: origin/HEAD, else main, else master)")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, the files changed between it and HEAD (commits only, not the working tree) are computed with a tree diff, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
@@ -217,7 +222,11 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		fmt.Printf("  Timeout: %d seconds\n", timeout)
 		fmt.Printf("  Output: %s\n", output)
 		fmt.Printf("  Incremental: %t\n", incremental)
-		fmt.Printf("  Base Branch: %s\n", baseBranch)
+
+		if baseBranch != "" {
+			fmt.Printf("  Base Branch: %s\n", baseBranch)
+		}
+
 		fmt.Printf("  Engine: %s\n", engineName)
 
 		if baseSHA != "" {
