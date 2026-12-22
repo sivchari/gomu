@@ -423,7 +423,7 @@ func (rc *recorder) together(names []string) (*selection, string) {
 		bin:        rc.plan.bin,
 		dir:        rc.g.dir,
 		args:       append(slices.Clone(rc.r.testBinArgs), "-test.v"),
-		record:     rc.plan.rewritten.RecordValue(file),
+		record:     rc.plan.rewritten.RecordStopValue(file),
 		timeout:    time.Duration(rc.r.timeout) * time.Second,
 		ownTimeout: rc.r.ownTimeout,
 	})
@@ -432,7 +432,8 @@ func (rc *recorder) together(names []string) (*selection, string) {
 		return nil, ""
 	}
 
-	if res.Status != mutation.StatusSurvived {
+	// A run that stopped itself says below what it stopped for.
+	if res.Status != mutation.StatusSurvived && res.ExitCode != schemata.RecordStopExitCode {
 		return nil, "the tests do not pass with the sites recorded (" + string(res.Status) + ")"
 	}
 

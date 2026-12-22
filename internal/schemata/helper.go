@@ -277,8 +277,10 @@ func fail(id int, err error) error {
 // of another build, Active is 0 and the original program runs. GOMU_ACTIVE is
 // "<nonce>:<id>[:<limit>]" and switches mutant id on; limit, if given, is how
 // many times the mutant's site may be passed before the process exits with
-// LoopExitCode. GOMU_RECORD is "<nonce>:<file>" and sets Active to -1, which
-// switches no mutant but writes down, in file, which sites the program passes:
+// LoopExitCode. GOMU_RECORD is "<nonce>[!<below>]:<file>" and sets Active to -1,
+// which switches no mutant but writes down, in file, which sites the program
+// passes; with below, the first process ends after it wrote an A line of a key
+// below that:
 //
 //	<pid> S                  the process started recording
 //	<pid> N <key> <count>    key has been passed count times, written at each
@@ -308,6 +310,7 @@ const backend = `import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 )
 
 const nonce = %[1]q
@@ -322,11 +325,21 @@ var (
 )
 
 func start() int {
-	if n, file, ok := strings.Cut(os.Getenv("GOMU_RECORD"), ":"); ok && n == nonce {
+	n, file, ok := strings.Cut(os.Getenv("GOMU_RECORD"), ":")
+
+	n, below, _ := strings.Cut(n, "!")
+	if ok && n == nonce {
 		f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 		if err == nil {
+			// Only the process the run started stops itself: the first to
+			// write.
+			info, statErr := f.Stat()
 			rec = &recorder{f: f, pid: strconv.Itoa(os.Getpid()) + " ", count: make([]int64, %[2]d), hot: make([]uint32, %[2]d), seen: map[seenKey]bool{}}
 			_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + " S\n")
+
+			if statErr == nil && info.Size() == 0 {
+				rec.stopBelow, _ = strconv.Atoi(below)
+			}
 
 			return -1
 		}
@@ -372,6 +385,9 @@ type recorder struct {
 	count []int64
 	hot   []uint32
 	seen  map[seenKey]bool
+	// stopBelow ends the process at the first key below it that is passed
+	// from a test whose unit is not known.
+	stopBelow int
 }
 
 type seenKey struct {
@@ -423,6 +439,10 @@ func (r *recorder) hit(key int) {
 	}
 
 	r.write(line)
+
+	if tag == "A" && key < r.stopBelow {
+		os.Exit(%[5]d)
+	}
 }
 
 func (r *recorder) write(line string) {
@@ -438,7 +458,39 @@ func (r *recorder) write(line string) {
 func who() (string, string) {
 	var pcs [128]uintptr
 
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs[:])])
+	n := runtime.Callers(3, pcs[:])
+
+	// Naming the functions of a stack takes far longer than taking it, and
+	// most passes come from a stack that was seen before.
+	stack := unsafe.Slice((*byte)(unsafe.Pointer(&pcs[0])), n*int(unsafe.Sizeof(pcs[0])))
+
+	stacksMu.RLock()
+	by, ok := stacks[string(stack)]
+	stacksMu.RUnlock()
+
+	if ok {
+		return by.tag, by.unit
+	}
+
+	by.tag, by.unit = name(pcs[:n])
+
+	stacksMu.Lock()
+	stacks[string(stack)] = by
+	stacksMu.Unlock()
+
+	return by.tag, by.unit
+}
+
+type passer struct{ tag, unit string }
+
+var (
+	stacksMu sync.RWMutex
+	stacks   = map[string]passer{}
+)
+
+// name is who for the stack pcs.
+func name(pcs []uintptr) (string, string) {
+	frames := runtime.CallersFrames(pcs)
 	outer := ""
 
 	for {
@@ -511,7 +563,7 @@ func runtimeSource(opTable map[int]token.Token, nonce string, numKeys int, forCh
 	if forCheck {
 		b.WriteString(stub)
 	} else {
-		fmt.Fprintf(&b, backend, nonce, numKeys+1, LoopMessage, LoopExitCode)
+		fmt.Fprintf(&b, backend, nonce, numKeys+1, LoopMessage, LoopExitCode, RecordStopExitCode)
 	}
 
 	b.WriteString("const (\n")
