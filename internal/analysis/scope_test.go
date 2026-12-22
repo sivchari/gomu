@@ -207,3 +207,72 @@ func TestIncrementalAnalyzer_SubdirectoryOfARepository(t *testing.T) {
 		}
 	}
 }
+
+// Directories the go command leaves out of "..." are not mutated unless a
+// pattern names them.
+func TestResolveScope_LeavesOutWhatGoLeavesOut(t *testing.T) {
+	files := patternFixture()
+	files["_examples/e/e.go"] = "package e\n"
+	files["a/_wip/w.go"] = "package w\n"
+	files["nested/go.mod"] = "module example.com/nested\n\ngo 1.22\n"
+	files["nested/n.go"] = "package n\n"
+	files["nested/deep/d.go"] = "package d\n"
+
+	root := writeTree(t, files)
+	git := initUnsignedRepo(t, root)
+	commitFiles(t, root, git, nil)
+	t.Chdir(root)
+
+	all := []string{"a/a.go", "a/sub/s.go", "b/b.go", "other/unrelated.go", "root.go"}
+
+	for _, patterns := range [][]string{nil, {"./..."}} {
+		if got := filesOf(t, root, patterns...); !slices.Equal(got, all) {
+			t.Errorf("patterns %q cover %v, want %v", patterns, got, all)
+		}
+	}
+
+	for pattern, want := range map[string][]string{
+		"./_examples/...":  {"_examples/e/e.go"},
+		"./_examples/e":    {"_examples/e/e.go"},
+		"./a/_wip":         {"a/_wip/w.go"},
+		"./nested/...":     {"nested/deep/d.go", "nested/n.go"},
+		"nested/deep/d.go": {"nested/deep/d.go"},
+	} {
+		if got := filesOf(t, root, pattern); !slices.Equal(got, want) {
+			t.Errorf("%s covers %v, want %v", pattern, got, want)
+		}
+	}
+
+	// The same holds for the files changed against a branch.
+	git("checkout", "-b", "feature")
+
+	changed := map[string]string{}
+	for name, content := range files {
+		if strings.HasSuffix(name, ".go") {
+			changed[name] = content + "// changed\n"
+		}
+	}
+
+	commitFiles(t, root, git, changed)
+
+	scope, err := ResolveScope(nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := NewIncrementalAnalyzer(scope.Dir(), true, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a.SetScope(scope)
+
+	got, err := a.GetFilesNeedingUpdate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rel := relFiles(root, got); !slices.Equal(rel, all) {
+		t.Errorf("changed files = %v, want %v", rel, all)
+	}
+}

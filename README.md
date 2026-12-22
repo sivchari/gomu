@@ -101,9 +101,9 @@ Packages are written as for the go command, and several may be given:
 | `example.com/m/pkg` | an import path of the module |
 | `pkg/file.go` | one file |
 
-As with `go test ./...`, hidden directories, `testdata` and `vendor` inside the tree are left
-out. Naming one of them, or something inside it, includes it:
-`gomu run ./testdata/demo`. All packages of one run must belong to the same module.
+As with `go test ./...`, directories starting with `_` or `.`, `testdata`, `vendor` and other
+modules inside the tree are left out. Naming one of them, or something inside it, includes it:
+`gomu run ./_examples/...`. All packages of one run must belong to the same module.
 
 ### Run Command Options
 
