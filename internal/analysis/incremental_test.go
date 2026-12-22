@@ -27,8 +27,8 @@ func TestIncrementalAnalyzer_NewIncrementalAnalyzer(t *testing.T) {
 		t.Error("Work directory not set correctly")
 	}
 
-	if analyzer.baseBranch != mainBranch {
-		t.Errorf("baseBranch = %q, want main by default", analyzer.baseBranch)
+	if analyzer.baseBranch != "" {
+		t.Errorf("baseBranch = %q, want none named by default", analyzer.baseBranch)
 	}
 }
 

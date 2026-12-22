@@ -247,6 +247,7 @@ func TestResolveScope_LeavesOutWhatGoLeavesOut(t *testing.T) {
 	git("checkout", "-b", "feature")
 
 	changed := map[string]string{}
+
 	for name, content := range files {
 		if strings.HasSuffix(name, ".go") {
 			changed[name] = content + "// changed\n"

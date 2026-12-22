@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 )
@@ -23,6 +25,18 @@ type IncrementalAnalyzer struct {
 	ignoreParser     IgnoreParser
 	incremental      bool
 	includeGenerated bool
+	selection        Selection
+}
+
+// Selection says how the files of a run were chosen.
+type Selection struct {
+	// All is set when the run covers every file of its scope.
+	All bool
+	// Base is what the files were compared with; empty when nothing was.
+	Base string
+	// Note tells the user, in one line, what is mutated and why. It is empty
+	// when incremental analysis is off.
+	Note string
 }
 
 // IgnoreParser defines the interface for ignore file parsing.
@@ -32,7 +46,10 @@ type IgnoreParser interface {
 
 // NewIncrementalAnalyzer creates a new incremental analyzer.
 //
-// When incremental is false every existing Go file is in scope.
+// When incremental is false every existing Go file is in scope. An empty
+// baseBranch means the default branch of the repository, and then, when there
+// is nothing to compare with, every file is in scope. A base that was named,
+// here or with SetBaseSHA, and cannot be used is an error.
 func NewIncrementalAnalyzer(workDir string, incremental bool, baseBranch string) (*IncrementalAnalyzer, error) {
 	// Validate that the workDir exists
 	if _, err := os.Stat(workDir); err != nil {
@@ -41,10 +58,6 @@ func NewIncrementalAnalyzer(workDir string, incremental bool, baseBranch string)
 		}
 
 		return nil, fmt.Errorf("error accessing work directory: %w", err)
-	}
-
-	if baseBranch == "" {
-		baseBranch = "main"
 	}
 
 	return &IncrementalAnalyzer{
@@ -112,18 +125,60 @@ func (a *IncrementalAnalyzer) AnalyzeFiles() ([]FileAnalysisResult, error) {
 	return results, nil
 }
 
+// Selection says how the files of the last analysis were chosen.
+func (a *IncrementalAnalyzer) Selection() Selection {
+	return a.selection
+}
+
 // getFilesToAnalyze returns the list of files that should be analyzed.
 func (a *IncrementalAnalyzer) getFilesToAnalyze() ([]string, error) {
-	if a.incremental && a.git.IsGitRepository() {
-		if a.baseSHA != "" {
-			return a.git.GetChangedFilesSince(a.baseSHA)
-		}
+	a.selection = Selection{All: true}
 
-		return a.git.GetChangedFiles(a.baseBranch)
+	if !a.incremental {
+		return a.git.GetAllGoFiles()
 	}
 
-	// Fallback to all Go files
-	return a.git.GetAllGoFiles()
+	files, base, err := a.changedFiles()
+	if err != nil {
+		var cannot *baseError
+		if a.baseBranch != "" || a.baseSHA != "" || !errors.As(err, &cannot) {
+			return nil, err
+		}
+
+		a.selection.Note = "Mutating everything: " + cannot.reason
+
+		return a.git.GetAllGoFiles()
+	}
+
+	a.selection = Selection{
+		Base: base,
+		Note: fmt.Sprintf("Mutating the Go files changed since %s (--incremental=false for all)", base),
+	}
+
+	return files, nil
+}
+
+// changedFiles returns the files changed since the base commit that was named,
+// else since the default branch, and what they were compared with.
+func (a *IncrementalAnalyzer) changedFiles() (files []string, base string, err error) {
+	if !a.git.IsGitRepository() {
+		return nil, "", &baseError{"not a git repository", "run without --base-branch and --base-sha to mutate everything"}
+	}
+
+	if a.baseSHA != "" {
+		files, err = a.git.GetChangedFilesSince(a.baseSHA)
+
+		return files, a.baseSHA, err
+	}
+
+	base, commit, err := a.git.MergeBase(a.baseBranch)
+	if err != nil {
+		return nil, "", err
+	}
+
+	files, err = a.git.changedGoFiles(context.Background(), commit)
+
+	return files, base, err
 }
 
 // analyzeFile says whether filePath, a file of the scope, still exists.

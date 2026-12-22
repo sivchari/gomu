@@ -117,7 +117,7 @@ modules inside the tree are left out. Naming one of them, or something inside it
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
-| `--base-branch` | `main` | Base branch for incremental analysis |
+| `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results. Exit code: 0 all killed, 1 one was not, 2 they could not be run (see below) |
