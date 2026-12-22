@@ -236,7 +236,6 @@ func TestRun(t *testing.T) {
 				Timeout:     10,
 				Output:      "json",
 				Incremental: true,
-				BaseBranch:  "main",
 				Threshold:   80.0,
 				FailOnGate:  false,
 				Verbose:     true,
