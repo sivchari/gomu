@@ -137,8 +137,10 @@ func TestStore_SaveLeavesNoTemporaryFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if len(files) != 1 || files[0].Name() != "results.json" {
-		t.Errorf("the directory holds %v, want only results.json", files)
+	// The lock file stays: removing it would let two processes lock different
+	// files.
+	if len(files) != 2 || files[0].Name() != "results.json" || files[1].Name() != "results.lock" {
+		t.Errorf("the directory holds %v, want results.json and results.lock", files)
 	}
 }
 

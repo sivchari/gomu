@@ -160,6 +160,28 @@ type Store struct {
 	byID map[string]Entry
 	// allMutants is the mutant set of the last run that decided whole files.
 	allMutants bool
+	// changes is what was done since the last Save, which the next one applies
+	// to what is on disk then; setAll says that allMutants is part of it.
+	changes []change
+	setAll  bool
+}
+
+// change is one call of Replace or, without files, of Put.
+type change struct {
+	files   []string
+	entries []Entry
+}
+
+func (c change) apply(byID map[string]Entry) {
+	for id, e := range byID {
+		if slices.Contains(c.files, e.File) {
+			delete(byID, id)
+		}
+	}
+
+	for _, e := range c.entries {
+		byID[e.ID] = e
+	}
 }
 
 // storedFile is the content of the results file.
@@ -171,26 +193,35 @@ type storedFile struct {
 	Entries    []Entry `json:"entries"`
 }
 
-// Open reads the results file at path. A file that is missing, is not JSON, or
-// has another version holds nothing that can be used, and the store starts
-// empty; the next Save overwrites it.
+// Open reads the results file at path, and the verdicts of a run that did not
+// get to save them. A file that is missing, is not JSON, or has another version
+// holds nothing that can be used, and the next Save overwrites it.
 func Open(path string) (*Store, error) {
-	s := &Store{path: path, byID: make(map[string]Entry)}
+	s := &Store{path: path}
+	dir := filepath.Dir(path)
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return s, nil
-		}
+	load := func() error {
+		file, byID, err := read(path)
+		s.allMutants, s.byID = file.AllMutants, byID
 
-		return nil, fmt.Errorf("failed to read the results: %w", err)
+		return err
 	}
 
-	file := decode(data)
-	s.allMutants = file.AllMutants
+	// Looking at results creates nothing, and a module that cannot be written
+	// can still be read.
+	var err error
+	if _, statErr := os.Stat(dir); statErr != nil {
+		err = load()
+	} else if unlock, lockErr := lockFile(filepath.Join(dir, lockName)); lockErr != nil {
+		err = load()
+	} else {
+		err = load()
 
-	for _, e := range file.Entries {
-		s.byID[e.ID] = e
+		unlock()
+	}
+
+	if err != nil {
+		return nil, err
 	}
 
 	return s, nil
@@ -225,6 +256,7 @@ func (s *Store) SetAllMutants(on bool) {
 	defer s.mu.Unlock()
 
 	s.allMutants = on
+	s.setAll = true
 }
 
 // Lookup returns the entry of the mutant with the given ID.
@@ -241,30 +273,22 @@ func (s *Store) Lookup(id string) (Entry, bool) {
 // place, so that a mutant that no longer exists does not stay behind. Entries
 // of other files are kept.
 func (s *Store) Replace(files []string, entries []Entry) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for id, e := range s.byID {
-		if slices.Contains(files, e.File) {
-			delete(s.byID, id)
-		}
-	}
-
-	for _, e := range entries {
-		s.byID[e.ID] = e
-	}
+	s.record(change{files: slices.Clone(files), entries: entries})
 }
 
 // Put adds the given entries, replacing those with the same ID, and leaves all
 // other entries alone. Replace is for a run that decided every mutant of a
 // file; Put is for one that decided only some of them.
 func (s *Store) Put(entries []Entry) {
+	s.record(change{entries: entries})
+}
+
+func (s *Store) record(c change) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	for _, e := range entries {
-		s.byID[e.ID] = e
-	}
+	c.apply(s.byID)
+	s.changes = append(s.changes, c)
 }
 
 // Entries returns all entries, ordered by file, line and ID.
@@ -296,23 +320,50 @@ func (s *Store) sortedLocked() []Entry {
 	return entries
 }
 
-// Save writes the store to its file. The file is written to a temporary file
-// first and renamed over the old one, so an interrupted write never leaves a
-// file that is half of one.
+// Save writes the store to its file, keeping what other processes have written
+// since it was read. The file is written to a temporary file first and renamed
+// over the old one, so an interrupted write never leaves a file that is half of
+// one.
 func (s *Store) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	entries := s.sortedLocked()
-
-	data, err := json.MarshalIndent(storedFile{Version: Version, AllMutants: s.allMutants, Entries: entries}, "", " ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal the results: %w", err)
-	}
-
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
+	}
+
+	return locked(dir, func() error {
+		file, byID, err := read(s.path)
+		if err != nil {
+			return err
+		}
+
+		for _, c := range s.changes {
+			c.apply(byID)
+		}
+
+		s.byID = byID
+
+		if !s.setAll {
+			s.allMutants = file.AllMutants
+		}
+
+		if err := s.writeLocked(dir); err != nil {
+			return err
+		}
+
+		s.changes, s.setAll = nil, false
+
+		return removeLeftovers(dir)
+	})
+}
+
+// writeLocked replaces the results file with what the store holds.
+func (s *Store) writeLocked(dir string) error {
+	data, err := json.MarshalIndent(storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked()}, "", " ")
+	if err != nil {
+		return fmt.Errorf("failed to marshal the results: %w", err)
 	}
 
 	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
