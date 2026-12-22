@@ -298,6 +298,31 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 	e.saveStore(verbose)
 }
 
+// storeVerdict writes the verdict of one mutant of p to disk, so that it is
+// kept although the run may not get to the end of the package.
+func (e *Engine) storeVerdict(p *packageRun, plan *reusePlan, r mutation.Result, root string, verbose bool) {
+	if e.store == nil || p.inputs == nil || !results.Reusable(r.Status) || e.failedOf(r.Mutant.FilePath) {
+		return
+	}
+
+	entry := newEntry(root, r, p.inputs)
+	entry.MinimalSet = !plan.allMutants
+
+	if err := e.store.Append(entry); err != nil {
+		if verbose {
+			log.Printf("Warning: failed to save the result: %v", err)
+		}
+
+		return
+	}
+
+	e.stored++
+
+	if e.afterVerdict != nil {
+		e.afterVerdict(r)
+	}
+}
+
 // refreshReused records the packages whose mutants were all taken over, which no
 // run will store: their mutants may have moved within their files.
 func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
