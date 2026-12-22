@@ -348,11 +348,12 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 
 // run is the state of one RunAll.
 type run struct {
-	e       *Engine
-	ctx     context.Context
-	timeout int
-	mutants []mutation.Mutant
-	results []mutation.Result
+	outdated sync.Once
+	e        *Engine
+	ctx      context.Context
+	timeout  int
+	mutants  []mutation.Mutant
+	results  []mutation.Result
 
 	onResult func(int, mutation.Result)
 	sched    *scheduler
@@ -647,6 +648,8 @@ func (r *run) build(g *pkgRun) {
 
 	r.e.stats.packages.Add(1)
 
+	r.warnOutdated(g, other)
+
 	plan, planErr := r.plan(g, viable)
 
 	// next runs the mutants once the baseline is known. A package whose
@@ -673,6 +676,24 @@ func (r *run) build(g *pkgRun) {
 	default:
 		next(r.baseline(g, plan))
 	}
+}
+
+// warnOutdated says, once a run, that this build of gomu is too old to
+// type-check the package of the members of other, and what to do about it.
+func (r *run) warnOutdated(g *pkgRun, other []int) {
+	if len(other) == 0 {
+		return
+	}
+
+	pkg, err := r.e.bc.LoadPackage(g.paths[other[0]])
+	if err != nil || pkg.OutdatedGo == "" {
+		return
+	}
+
+	r.outdated.Do(func() {
+		r.e.warnf("Warning: gomu was built with %s, too old for the go command, so it builds every mutant on its own; "+
+			"rebuild it: go install github.com/sivchari/gomu/cmd/gomu@latest\n", pkg.OutdatedGo)
+	})
 }
 
 // originalPasses reports whether the tests of g pass on the original code after
