@@ -303,9 +303,10 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 		}
 
 		m, ok := current[e.ID]
-		if !ok && readErr == nil {
-			// A mutant of the other set was left by an earlier run: its code
-			// has not changed, and the last run does not ask about it.
+		if !ok && readErr == nil && e.MinimalSet == g.allMutants {
+			// An earlier run of the other set left the entry. A mutant of only
+			// that set, of code that has not changed, is not what the last run
+			// asks about.
 			if other == nil {
 				other = g.generate(abs, !g.allMutants)
 			}
