@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/results"
 )
@@ -170,6 +171,10 @@ func onlyLine(id string, r mutation.Result) string {
 	case mutation.StatusNotViable:
 		return id + " NOT_VIABLE (the mutant does not compile, so no test can kill it)"
 	case mutation.StatusTimedOut:
+		if r.Error == execution.ErrorMemoryLimit {
+			return id + " TIMED_OUT (the tests were stopped: they held more memory than allowed; no test failed)"
+		}
+
 		return id + " TIMED_OUT (the tests did not finish; a timeout is not a kill)"
 	case mutation.StatusSurvived:
 		return id + " SURVIVED"

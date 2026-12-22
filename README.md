@@ -163,7 +163,9 @@ of running tests), and `-args` (would break gomu's positional package argument).
 allowed.
 
 gomu's own `--timeout` (a per-mutant execution timeout) still applies on top of any `-timeout`
-forwarded after `--`.
+forwarded after `--`. Unless you forward a `-timeout`, `go test` is given `-timeout=<limit + 10s>`
+in place of its 10 minute default, so a test binary ends by itself even if gomu is killed with
+SIGKILL.
 
 With the default `schemata` engine the forwarded test flags are handed to the compiled test binary
 as `-test.*` flags (`-run X` becomes `-test.run=X`, `-shuffle on` a fixed seed). A flag that a test
@@ -228,7 +230,14 @@ testdata/
   If they fail, every mutant of the package is reported `ERROR`: nothing is counted as killed by a failure that was there
   before. The baseline's duration sets the time limit of the mutants.
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
-  an interrupt the group is killed with `SIGKILL`, children included.
+  SIGINT or SIGTERM the group is killed with `SIGKILL`, children included (on Windows, with `taskkill /T`). A second
+  signal ends gomu at once. A process that leaves the group (`setsid`) is not reached.
+- **The memory of each test process is bounded.** A file that exists only in the build overlay makes a test binary with
+  a mutant on exit once the Go runtime holds more than 1 GiB. The baseline is bounded too, and repeated with a higher
+  bound if the original tests need more: mutants get four times the bound under which the original passed (1, 4, 16 or
+  64 GiB). Such a mutant is `TIMED_OUT`, not `KILLED`: no test failed. The bound is per process, checked every 20ms (a
+  process can overshoot it by one large allocation), applies with `--timeout` set, and does not count memory outside the
+  Go runtime (cgo, `mmap`, the race detector's own) or in child processes that are not the test binary run again.
 
 - **One mutant per distinct program.** Different mutators can produce the same change (for example
   `return "x"` is rewritten to `return ""` by both `return` and `string_literal`, and a block holding one

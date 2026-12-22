@@ -680,6 +680,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
 		timeout:    r.selectedLimit(plan, took),
 		ownTimeout: r.ownTimeout,
+		memory:     plan.memory,
 	})
 
 	run.Mutant = m
@@ -723,6 +724,7 @@ func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutati
 		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
 		timeout:    r.selectedLimit(plan, sel.units[sel.passes[key][at].unit].took),
 		ownTimeout: r.ownTimeout,
+		memory:     plan.memory,
 	})
 
 	if run.Status != mutation.StatusKilled {
@@ -801,6 +803,7 @@ func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, i
 		active:     plan.rewritten.ActiveValue(id),
 		timeout:    plan.limit,
 		ownTimeout: r.ownTimeout,
+		memory:     plan.memory,
 	})
 
 	run.Mutant = first.Mutant

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -33,6 +34,9 @@ type binaryRun struct {
 	timeout time.Duration
 	// ownTimeout is set when the user's flags already carry -timeout.
 	ownTimeout bool
+	// memory bounds what the Go runtime of the process may hold, in bytes;
+	// zero sets no bound.
+	memory int64
 }
 
 // runTestBinary executes the test binary and reports how the mutant fared the
@@ -62,6 +66,11 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	cmd := exec.CommandContext(runCtx, run.bin, args...)
 	cmd.Dir = run.dir
 	cmd.Env = testEnv(run.dir, run.active, run.record)
+
+	if run.memory > 0 {
+		cmd.Env = append(cmd.Env, memoryEnv+"="+strconv.FormatInt(run.memory, 10))
+	}
+
 	isolate(cmd)
 
 	start := time.Now()
@@ -90,6 +99,10 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 		!run.ownTimeout && limit > 0 && strings.Contains(output, "panic: test timed out after"):
 		result.Status = mutation.StatusTimedOut
 		result.Error = errTimedOut
+		result.Output = ""
+	case err != nil && overMemory(output):
+		result.Status = mutation.StatusTimedOut
+		result.Error = ErrorMemoryLimit
 		result.Output = ""
 	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == schemata.LoopExitCode && strings.Contains(output, schemata.LoopMessage):
 		// The runtime of the mutant's site counted its passes and stopped
@@ -122,11 +135,10 @@ const noTestsWarning = "testing: warning: no tests to run"
 
 // testEnv returns the environment go test gives a test binary: the package
 // directory as PWD, the go command's own directory first in PATH, and
-// GOMU_ACTIVE and GOMU_RECORD set to active and record, or removed. Neither
-// variable inherited from an outer gomu run must reach a test.
+// GOMU_ACTIVE and GOMU_RECORD set to active and record, or removed. No variable
+// of gomu's inherited from an outer run must reach a test.
 func testEnv(dir, active, record string) []string {
-	env := withoutEnv(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), schemata.EnvRecord), "PWD")
-	env = append(env, "PWD="+dir)
+	env := cleanEnv(dir)
 
 	if bin := goBinDir(); bin != "" {
 		path := bin
@@ -153,7 +165,10 @@ func testEnv(dir, active, record string) []string {
 // command trusts it to name the working directory, and the paths of an overlay
 // must be spelled the way the caller spelled dir.
 func cleanEnv(dir string) []string {
-	env := withoutEnv(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), schemata.EnvRecord), "PWD")
+	env := os.Environ()
+	for _, name := range []string{schemata.EnvVar, schemata.EnvRecord, memoryEnv, "PWD"} {
+		env = withoutEnv(env, name)
+	}
 
 	return append(env, "PWD="+dir)
 }
