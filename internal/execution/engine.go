@@ -35,10 +35,12 @@ type Engine struct {
 
 	mode   Mode
 	verify int
-	warn   io.Writer
-	note   io.Writer
-	warnMu sync.Mutex
-	stats  statsCounters
+	// protectGitIndex keeps child processes from refreshing the Git index.
+	protectGitIndex bool
+	warn            io.Writer
+	note            io.Writer
+	warnMu          sync.Mutex
+	stats           statsCounters
 	// selectTests makes a mutant run only against the tests that run its code.
 	selectTests bool
 	// priorKillers maps the ID of a mutant to the test that killed it in an
@@ -87,6 +89,11 @@ func New() (*Engine, error) {
 // before RunMutations or RunMutationsWithOptions.
 func (e *Engine) SetTestArgs(args []string) {
 	e.testArgs = args
+}
+
+// SetProtectGitIndex suppresses optional Git index refreshes in child processes.
+func (e *Engine) SetProtectGitIndex(protect bool) {
+	e.protectGitIndex = protect
 }
 
 // SetCompileChecker lets the engine reject a mutant that does not compile
@@ -444,6 +451,9 @@ func (e *Engine) goCommand(ctx context.Context, dir string, args []string) *exec
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	cmd.Env = cleanEnv(dir)
+	if e.protectGitIndex {
+		cmd.Env = append(cmd.Env, buildflags.ProtectGitIndexEnv)
+	}
 
 	// The go command does not create GOTMPDIR, and an engine that was closed
 	// is still usable.

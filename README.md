@@ -145,6 +145,7 @@ changes count, and a base that cannot be used is an error.
 | `--changed-lines` | `false` | Restrict mutations to committed changed lines; requires incremental analysis |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
+| `--working-tree` | `false` | With `--changed-lines`, compare the base to current files on disk, including uncommitted changes |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results (see [Exit codes](#exit-codes)) |
 | `--output` | `console` | Output format (console, json, html, text) |
@@ -203,6 +204,10 @@ gomu run ./pkg --changed-lines --base-branch main --dry-run
 
 # Score and gate only the selected mutants
 gomu run ./pkg --changed-lines --base-branch origin/main --ci-mode --threshold 85
+
+# Check local edits before committing, and forward flags to go test
+gomu run ./internal/token --changed-lines --working-tree --base-branch origin/main \
+  --ci-mode --threshold 85 --select-tests=false -- -short -count=1
 ```
 
 The comparison is from the merge base of `HEAD` and the base branch to committed
@@ -224,13 +229,20 @@ New files are eligible throughout. Deleted files and deletion-only hunks have no
 executable target lines. Renames are treated as deletion plus addition, so the
 destination file is eligible throughout, even for a rename without content edits.
 
-Changed Go candidates passing path and ignore filters must have no staged or
-unstaged edits, including candidates excluded by generated-code or build-tag
-filters. Commit or restore these candidates before running so diff coordinates
-match the source being parsed. Other
-local changes are allowed. Tests run against the current working tree; test and
-dependency changes are not included in the mutation selection. Support for
-selecting staged or unstaged source edits is outside this mode's current scope.
+By default, changed Go candidates passing path and ignore filters must match
+committed `HEAD`, even if build tags or generated-code filters would exclude
+them. Commit or restore any staged or unstaged edits to these candidates.
+
+Add `--working-tree` to compare the same base with the current files on disk.
+This includes committed, staged and unstaged edits and new files that Git does
+not ignore. Restoring a line to its base content removes it from the selection,
+even if the index or `HEAD` still contains the edit. Line numbers refer to the
+current source. Go source links are eligible when they resolve to regular files
+inside the working tree. Git does not traverse linked directories. LF and CRLF
+delimit the same physical lines. Finish editing
+before starting a run so the source stays consistent between discovery and
+testing. In both modes tests run against the working tree, and changes
+confined to test files select no mutants.
 
 Changed-lines runs execute the selected mutants afresh and neither reuse nor
 update the results stored in `.gomu/results.json`. This preserves the results of
