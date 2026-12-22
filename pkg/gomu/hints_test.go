@@ -104,8 +104,8 @@ func hintMutants(t *testing.T) ([]byte, []mutation.Mutant) {
 
 // pick returns the mutant of the given type whose node reads nodeText, whose
 // Original is original and, if mutated is not "", whose Mutated is mutated.
-// A mutated value the mutators of this branch do not produce (the minimal
-// set of feat/minimal-operators) is set on the mutant of the same node.
+// A mutated value the minimal set does not hold (one of --all-mutants) is set
+// on the mutant of the same node.
 func pick(t *testing.T, src []byte, mutants []mutation.Mutant, typ, nodeText, original, mutated string) mutation.Mutant {
 	t.Helper()
 

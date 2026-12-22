@@ -118,6 +118,10 @@ func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) 
 	// processFiles looks at opts.Only, so it gets the cleaned list.
 	only := *opts
 	only.Only = ids
+	// The IDs are of the set the results were recorded with, so that set is
+	// generated whether or not it was asked for again.
+	only.AllMutants = opts.AllMutants || store.AllMutants()
+	e.mutator.SetAllMutants(only.AllMutants)
 
 	outcome, runErr := e.processFiles(ctx, files, &only, root, root)
 	if err := e.cleanupAndSave(opts); err != nil {

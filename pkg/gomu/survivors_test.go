@@ -34,7 +34,7 @@ func storeOfFixture(t *testing.T, root string) (survivor, notCovered, killed res
 		case m.Function == "Double" && m.Original == "*" && m.Mutated == "+":
 			notCovered = results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusNotCovered})
 			entries = append(entries, notCovered)
-		case m.Function == "Below" && m.Mutated == ">":
+		case m.Function == "Below" && m.Mutated == "!=":
 			killed = results.NewEntry(root, mutation.Result{Mutant: m, Status: mutation.StatusKilled, KilledBy: "TestBelow", CoveredBy: []string{"TestBelow"}})
 			entries = append(entries, killed)
 		}
