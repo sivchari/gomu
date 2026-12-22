@@ -32,6 +32,17 @@ type Summary struct {
 	Statistics    Statistics             `json:"statistics"`
 	Timestamp     time.Time              `json:"timestamp"`
 	Version       string                 `json:"version,omitempty"`
+	// PackageFailures lists the packages that were left untested.
+	PackageFailures []PackageFailure `json:"packageFailures,omitempty"`
+}
+
+// PackageFailure is a package whose tests do not pass without any mutation, so
+// that none of its mutants could be tested.
+type PackageFailure struct {
+	Package string `json:"package"`
+	Reason  string `json:"reason"`
+	// Output is the first lines that say what went wrong.
+	Output string `json:"output,omitempty"`
 }
 
 // FileReport represents a report for a single file.
@@ -253,6 +264,14 @@ Mutation Score: %.1f%% (%s)
 		stats.NotViable, percentage(stats.NotViable, summary.TotalMutants),
 		stats.Score, ScoreFormula,
 	)
+
+	if len(summary.PackageFailures) > 0 {
+		report += "Packages Not Tested (their tests do not pass without any mutation):\n"
+
+		for _, f := range summary.PackageFailures {
+			report += fmt.Sprintf("  %s: %s\n", f.Package, f.Reason)
+		}
+	}
 
 	// Add details for survived mutants
 	if stats.Survived > 0 {
@@ -1063,6 +1082,18 @@ const htmlTemplate = `<!DOCTYPE html>
                 </div>
             </div>
             
+            {{if .PackageFailures}}
+            <div class="mutant-list">
+                <h2>Packages not tested: their tests do not pass without any mutation</h2>
+                {{range .PackageFailures}}
+                <div class="mutant-item">
+                    <div class="mutant-description">{{.Package | html}}: {{.Reason | html}}</div>
+                    <pre><code>{{.Output | html}}</code></pre>
+                </div>
+                {{end}}
+            </div>
+            {{end}}
+
             <div class="mutation-score">
                 <h2>🎯 Mutation Score</h2>
                 <div class="score-value">{{printf "%.1f" .Statistics.Score}}%</div>
@@ -1256,6 +1287,10 @@ func (g *Generator) generateConsole(summary *Summary) error {
 	fmt.Printf("Not viable: %d (%.1f%%)\n", stats.NotViable, percentage(stats.NotViable, summary.TotalMutants))
 	fmt.Println()
 	fmt.Printf("Mutation Score: %.1f%% (%s)\n", stats.Score, ScoreFormula)
+
+	if n := len(summary.PackageFailures); n > 0 {
+		fmt.Printf("The score leaves out %d package(s) whose tests do not pass.\n", n)
+	}
 
 	return nil
 }

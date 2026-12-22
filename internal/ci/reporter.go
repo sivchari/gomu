@@ -118,6 +118,10 @@ func (r *Reporter) generateJSONReport(summary *report.Summary, qualityResult *Qu
 		data["qualityGateReason"] = noQualityGateMessage
 	}
 
+	if len(summary.PackageFailures) > 0 {
+		data["packageFailures"] = summary.PackageFailures
+	}
+
 	jsonData, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON: %w", err)

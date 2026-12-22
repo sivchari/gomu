@@ -111,7 +111,7 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 		result.Error = "The mutated code ran in a loop"
 		result.Output = ""
 	case err == nil && strings.Contains(output, noTestsWarning):
-		result.Error = "no test ran"
+		result.Error = errNoTestRan
 	case err == nil:
 		result.Status = mutation.StatusSurvived
 	case cmd.ProcessState == nil:
@@ -129,6 +129,9 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 
 // errTimedOut is the Error of a result whose tests ran out of time.
 const errTimedOut = "Test execution timed out"
+
+// errNoTestRan is the Error of a result whose flags selected no test.
+const errNoTestRan = "no test ran"
 
 // noTestsWarning is what a test binary prints when its flags select no test.
 const noTestsWarning = "testing: warning: no tests to run"

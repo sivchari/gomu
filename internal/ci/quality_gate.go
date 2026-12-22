@@ -29,6 +29,14 @@ func NewQualityGateEvaluator(enabled bool, minMutationScore float64) *QualityGat
 
 // Evaluate evaluates the quality gate against mutation testing results.
 func (e *QualityGateEvaluator) Evaluate(summary *report.Summary) *QualityGateResult {
+	if summary != nil && len(summary.PackageFailures) > 0 {
+		return &QualityGateResult{
+			Pass:          false,
+			MutationScore: summary.Statistics.Score,
+			Reason:        fmt.Sprintf("tests do not pass without any mutation in %d package(s)", len(summary.PackageFailures)),
+		}
+	}
+
 	if summary == nil || summary.TotalMutants == 0 {
 		return &QualityGateResult{
 			Pass:          true,

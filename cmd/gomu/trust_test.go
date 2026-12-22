@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -131,6 +132,15 @@ func TestAdd(t *testing.T) {
 	}
 }
 `
+	badSource = "package bad\n\nfunc Sub(a, b int) int { return a - b }\n"
+	badTest   = `package bad
+
+import "testing"
+
+func TestSub(t *testing.T) {
+	t.Fatal("broken before any mutation")
+}
+`
 	// weakTest runs Add but only checks what some of its mutants keep.
 	weakTest = `package good
 
@@ -143,6 +153,138 @@ func TestAdd(t *testing.T) {
 }
 `
 )
+
+func TestRun_PackagesThatDoNotPassFailTheRun(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		args  []string
+		want  []string
+	}{
+		{
+			name:  "failing test",
+			files: map[string]string{"bad/bad.go": badSource, "bad/bad_test.go": badTest},
+			want:  []string{"./bad: tests fail", "broken before any mutation"},
+		},
+		{
+			name:  "failing test in ci mode",
+			files: map[string]string{"bad/bad.go": badSource, "bad/bad_test.go": badTest},
+			args:  []string{"--ci-mode", "--threshold=0", "--fail-on-gate=false"},
+			want:  []string{"./bad: tests fail", "broken before any mutation", "Quality Gate: FAILED"},
+		},
+		{
+			name:  "failing test with the overlay engine",
+			files: map[string]string{"bad/bad.go": badSource, "bad/bad_test.go": badTest},
+			args:  []string{"--engine=overlay"},
+			want:  []string{"./bad: tests fail", "broken before any mutation"},
+		},
+		{
+			name: "test that does not build",
+			files: map[string]string{
+				"bad/bad.go":      badSource,
+				"bad/bad_test.go": "package bad\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) { missing() }\n",
+			},
+			want: []string{"./bad: tests do not build", "undefined: missing"},
+		},
+		{
+			name: "source that does not build",
+			files: map[string]string{
+				"bad/bad.go":      "package bad\n\nfunc Sub(a, b int) int { return a - b + missing }\n",
+				"bad/bad_test.go": badTest,
+			},
+			want: []string{"./bad: tests do not build", "undefined: missing"},
+		},
+		{
+			name: "source that does not parse",
+			files: map[string]string{
+				"bad/bad.go":      "package bad\n\nfunc Sub(a, b int) int { return a - \n",
+				"bad/bad_test.go": badTest,
+			},
+			want: []string{"./bad: tests do not build"},
+		},
+		{
+			name: "tests over the time limit",
+			files: map[string]string{
+				"bad/bad.go":      badSource,
+				"bad/bad_test.go": "package bad\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSub(t *testing.T) { time.Sleep(time.Minute) }\n",
+			},
+			args: []string{"--timeout=3"},
+			want: []string{"./bad: tests exceed the time limit of 3s", "--timeout=6"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeModule(t, tt.files)
+			writeFiles(t, dir, map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest})
+
+			code, out := gomuRun(t, dir, tt.args...)
+
+			wantRun(t, code, out, exitFailure, tt.want...)
+
+			// The other package is still tested.
+			if !regexp.MustCompile(`good\.go -> [1-9][0-9]*/`).MatchString(out) {
+				t.Errorf("the passing package was not reported\n%s", out)
+			}
+		})
+	}
+}
+
+// A run whose results are all taken over from the last one must still find out
+// that the tests do not pass any more.
+func TestRun_ReusedResultsDoNotHideFailingTests(t *testing.T) {
+	for _, args := range [][]string{nil, {"--ci-mode"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			dir := writeModule(t, map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest})
+
+			code, out := gomuRun(t, dir, args...)
+			wantRun(t, code, out, 0, "100.0%")
+
+			writeFiles(t, dir, map[string]string{
+				"good/new_test.go": "package good\n\nimport \"testing\"\n\nfunc TestNew(t *testing.T) { t.Fatal(\"added later\") }\n",
+			})
+
+			code, out = gomuRun(t, dir, args...)
+			wantRun(t, code, out, exitFailure, "./good: tests fail", "added later")
+
+			if strings.Contains(out, "Mutation Score: 100.0%") {
+				t.Errorf("the stale score is shown\n%s", out)
+			}
+		})
+	}
+}
+
+func TestRun_OnlyWithFailingTestsCouldNotRun(t *testing.T) {
+	dir := writeModule(t, map[string]string{"good/good.go": goodSource, "good/good_test.go": weakTest})
+
+	code, out := gomuRun(t, dir)
+	wantRun(t, code, out, 0)
+
+	bin, err := buildGomu()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	list := exec.Command(bin, "survivors", "--format=json")
+	list.Dir = dir
+
+	survivors, err := list.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id := regexp.MustCompile(`"id": *"([0-9a-f]+)"`).FindSubmatch(survivors)
+	if id == nil {
+		t.Fatalf("no survivor listed\n%s", survivors)
+	}
+
+	writeFiles(t, dir, map[string]string{
+		"good/new_test.go": "package good\n\nimport \"testing\"\n\nfunc TestNew(t *testing.T) { t.Fatal(\"added later\") }\n",
+	})
+
+	code, out = gomuRun(t, dir, "--only="+string(id[1]))
+	wantRun(t, code, out, exitFailure, "./good: tests fail")
+}
 
 func TestRun_RejectsInvalidFlags(t *testing.T) {
 	tests := []struct {

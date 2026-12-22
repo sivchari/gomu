@@ -51,6 +51,11 @@ type Engine struct {
 	// runs of its mutants, which its baseline finds (see measureMemory).
 	memory sync.Map
 
+	// checked maps each package directory whose tests have run on the original
+	// code to why they did not pass, or to nil.
+	checked map[string]*PackageFailure
+	checkMu sync.Mutex
+
 	// overlayRun runs one mutant through its own overlay; tests replace it.
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
 }
@@ -67,6 +72,7 @@ func New() (*Engine, error) {
 		mode:        ModeSchemata,
 		warn:        os.Stderr,
 		selectTests: true,
+		checked:     make(map[string]*PackageFailure),
 	}, nil
 }
 
@@ -361,7 +367,7 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 		result.Error = ErrorMemoryLimit
 		result.Output = ""
 	case err == nil && strings.Contains(result.Output, "[no tests to run]"):
-		result.Error = "no test ran"
+		result.Error = errNoTestRan
 	case err == nil:
 		result.Status = mutation.StatusSurvived
 	case !exitedNonZero:
