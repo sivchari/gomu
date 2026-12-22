@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -104,10 +105,10 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().BoolP("list", "l", false, "list supported mutators and exit")
 	cmd.Flags().Bool("dry-run", false, "show which mutations would run per file, without executing them")
 	cmd.Flags().Bool("ci-mode", false, "enable CI mode with quality gates and reporting")
-	cmd.Flags().Float64("threshold", 80.0, "minimum mutation score threshold")
-	cmd.Flags().String("output", "console", "output format (console, json, html, text)")
+	cmd.Flags().Float64("threshold", 80.0, "minimum mutation score, from 0 to 100")
+	cmd.Flags().String("output", "console", "output format: console, json, html or text")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
-	cmd.Flags().Int("workers", 4, "number of parallel workers")
+	cmd.Flags().Int("workers", 4, "number of parallel workers, at least 1")
 	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
 	cmd.Flags().Bool("incremental", true, "only run files changed since the base (see above); false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().String("base-branch", "", "base branch for incremental analysis (default: origin/HEAD, else main, else master)")
@@ -176,6 +177,29 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 }
 
+// outputFormats are the values --output accepts.
+var outputFormats = []string{"console", "json", "html", "text"}
+
+// validateFlags rejects flag values that make no sense, before anything runs.
+func validateFlags(cmd *cobra.Command) error {
+	for _, name := range []string{"workers", "timeout"} {
+		if n, _ := cmd.Flags().GetInt(name); n < 1 {
+			return fmt.Errorf("invalid --%s %d: it must be at least 1", name, n)
+		}
+	}
+
+	if output, _ := cmd.Flags().GetString("output"); !slices.Contains(outputFormats, output) {
+		return fmt.Errorf("invalid --output %q: it must be one of %s", output, strings.Join(outputFormats, ", "))
+	}
+
+	// Written this way round so that NaN is rejected too.
+	if t, _ := cmd.Flags().GetFloat64("threshold"); !(t >= 0 && t <= 100) {
+		return fmt.Errorf("invalid --threshold %v: it must be between 0 and 100", t)
+	}
+
+	return nil
+}
+
 // splitPathsAndTestArgs separates the package patterns from the go test flags
 // forwarded after "--", using cmd.ArgsLenAtDash() to find the split point Cobra
 // recorded while parsing.
@@ -195,6 +219,10 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		warnIgnoredFlags(cmd)
 
 		return listMutators(cmd.OutOrStdout())
+	}
+
+	if err := validateFlags(cmd); err != nil {
+		return err
 	}
 
 	paths, testArgs := splitPathsAndTestArgs(cmd, args)
