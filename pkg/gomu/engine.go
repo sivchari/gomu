@@ -483,6 +483,7 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	} else {
 		analysisResults, files, err = e.performIncrementalAnalysis(absPath, opts, ignoreParser)
 	}
+
 	if err != nil {
 		return err
 	}
@@ -511,6 +512,7 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 		if err != nil {
 			log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
 		}
+
 		e.store = store
 	}
 
@@ -518,12 +520,15 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	if err := e.cleanupAndSave(opts); err != nil {
 		return err
 	}
+
 	if runErr != nil {
 		return runErr
 	}
+
 	summary := e.buildSummary(analysisResults, outcome, start)
 	if opts.ChangedLines && outcome.mutants == 0 {
 		fmt.Println(noChangedLineMutants)
+
 		return e.handleCIWorkflow(ctx, summary, opts)
 	}
 
@@ -612,6 +617,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			if opts.ChangedLines {
 				return nil, fmt.Errorf("generate mutants for %s: %w", file, err)
 			}
+
 			say("(error: %v)\n", err)
 
 			if opts.Verbose {

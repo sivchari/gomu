@@ -43,6 +43,7 @@ func mergeDuplicates(src []byte, filename string, mutants []Mutant) []Mutant {
 		}
 
 		merged[at] = merged[at].withMutator(m.Mutator)
+
 		span := analysis.LineRange{Start: m.SelectionStartLine, End: m.SelectionEndLine}
 		if span.Start > 0 && (span.Start != merged[at].SelectionStartLine || span.End != merged[at].SelectionEndLine) &&
 			!slices.Contains(merged[at].SelectionAlternatives, span) {

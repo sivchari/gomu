@@ -101,6 +101,7 @@ func selectChangedSpan(m *mutation.Mutant, r analysis.LineRange) bool {
 	for _, span := range m.SelectionAlternatives {
 		if span.Start <= r.End && r.Start <= span.End {
 			m.SelectionStartLine, m.SelectionEndLine = span.Start, span.End
+
 			return true
 		}
 	}

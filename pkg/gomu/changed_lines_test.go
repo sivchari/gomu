@@ -443,6 +443,7 @@ func TestChangedLinesMergedSpan(t *testing.T) {
 	if selectChangedSpan(&m, analysis.LineRange{Start: 5, End: 6}) {
 		t.Fatal("selected a line between disjoint generating nodes")
 	}
+
 	if !selectChangedSpan(&m, analysis.LineRange{Start: 8, End: 8}) ||
 		m.ID != "stable" || m.SelectionStartLine != 7 || m.SelectionEndLine != 8 {
 		t.Fatalf("lost alternate generating span or identity: %+v", m)
