@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sivchari/gomu/internal/ci"
+	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 )
@@ -805,7 +806,7 @@ func TestSetDefaultOptions(t *testing.T) {
 		{
 			name:            "nil options returns defaults",
 			input:           nil,
-			expectWorkers:   4,
+			expectWorkers:   execution.DefaultWorkers(),
 			expectTimeout:   DefaultTimeout,
 			expectOutput:    "console",
 			expectThreshold: 80.0,

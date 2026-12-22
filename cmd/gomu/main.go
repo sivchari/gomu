@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"text/tabwriter"
 
+	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/pkg/gomu"
 	"github.com/spf13/cobra"
 )
@@ -108,7 +109,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Float64("threshold", 80.0, "minimum mutation score, from 0 to 100; enforced when set, and with --ci-mode also at its default")
 	cmd.Flags().String("output", "console", "output format: console, json, html or text")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
-	cmd.Flags().Int("workers", 4, "number of parallel workers, at least 1")
+	cmd.Flags().Int("workers", execution.DefaultWorkers(), "number of parallel workers, at least 1; the default is one per CPU that memory holds at 1 GiB each")
 	cmd.Flags().Int("timeout", gomu.DefaultTimeout, "seconds the tests of a package may take without a mutant; a mutant gets ten times as long as they took (at least 2s), never more than this")
 	cmd.Flags().Bool("incremental", true, "only run files changed since the base (see above); false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().String("base-branch", "", "base branch for incremental analysis (default: origin/HEAD, else main, else master)")
