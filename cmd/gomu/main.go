@@ -51,9 +51,18 @@ var runCmd = newRunCommand()
 // ArgsLenAtDash across repeated Execute calls on the same command.
 func newRunCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "run [path] [-- test flags]",
-		Short: "Run mutation testing on the specified path",
-		Long: `Run mutation testing on the specified path or current directory.
+		Use:   "run [packages] [-- test flags]",
+		Short: "Run mutation testing on packages",
+		Long: `Run mutation testing on the named packages, or on the whole module.
+
+Packages are written as for the go command: "." or "./pkg" is that one package,
+"./..." or "./pkg/..." the packages below as well, and import paths work too.
+Several may be named, and so may single .go files. As with "go test ./...",
+directories starting with "_" or ".", testdata, vendor and other modules are
+left out unless named themselves.
+
+  gomu run
+  gomu run ./pkg/parser ./internal/...
 
 Flags placed after -- are forwarded to "go test" verbatim (and, for the
 flags go build also understands such as -tags or -race, to the compile
@@ -77,7 +86,7 @@ By default each package is built once, with every mutant it can switch at run
 time compiled in (--engine=schemata). Mutants that cannot be switched, such as
 those in constant expressions, are built one by one. --engine=overlay builds
 one program per mutant, as before; --verify N cross-checks N mutants.`,
-		Args: validateRunArgs,
+		Args: cobra.ArbitraryArgs,
 		RunE: runMutationTesting,
 		// See rootCmd: cobra's usage dump after a RunE error is noise.
 		SilenceUsage: true,
@@ -108,7 +117,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 // newSurvivorsCommand builds the "survivors" subcommand.
 func newSurvivorsCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "survivors [path]",
+		Use:   "survivors [packages]",
 		Short: "List the mutants the tests did not catch, from the last run",
 		Long: `List the mutants that survived the last run, or that no test runs, with the
 change each one makes, so that a test can be written for it. No tests run:
@@ -116,27 +125,22 @@ the results come from .gomu/results.json in the module root, which "gomu run"
 writes.
 
   gomu survivors
-  gomu survivors ./pkg/parser
+  gomu survivors ./pkg/parser/...
   gomu survivors --format json
 
-path limits the list to a directory or file of the module. Each mutant is
+Packages, written as for "gomu run", limit the list. Each mutant is
 shown with its ID: check one with "gomu run --only ID". A mutant whose code
 changed since it was recorded is marked stale; "gomu run" refreshes it.
 
 The json format is an array of objects with the fields id, status, file,
 line, column, function, mutator, original, mutated, before, after, coveredBy,
 stale and command.`,
-		Args:         cobra.MaximumNArgs(1),
+		Args:         cobra.ArbitraryArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			path := "."
-			if len(args) > 0 {
-				path = args[0]
-			}
-
 			format, _ := cmd.Flags().GetString("format")
 
-			return gomu.Survivors(cmd.OutOrStdout(), path, &gomu.SurvivorsOptions{Format: format})
+			return gomu.SurvivorsPatterns(cmd.OutOrStdout(), args, &gomu.SurvivorsOptions{Format: format})
 		},
 	}
 
@@ -163,41 +167,16 @@ func init() {
 	rootCmd.AddCommand(versionCmd)
 }
 
-// validateRunArgs allows at most one positional argument before "--"; any
-// number of arguments after "--" are forwarded to go test, not counted here.
-func validateRunArgs(cmd *cobra.Command, args []string) error {
-	n := len(args)
-	if dashAt := cmd.ArgsLenAtDash(); dashAt >= 0 {
-		n = dashAt
-	}
-
-	if n > 1 {
-		return fmt.Errorf("accepts at most 1 arg(s) before --, received %d", n)
-	}
-
-	return nil
-}
-
-// splitPathAndTestArgs separates the optional path argument from the go test
-// flags forwarded after "--", using cmd.ArgsLenAtDash() to find the split
-// point Cobra recorded while parsing.
-func splitPathAndTestArgs(cmd *cobra.Command, args []string) (path string, testArgs []string) {
-	path = "."
-
+// splitPathsAndTestArgs separates the package patterns from the go test flags
+// forwarded after "--", using cmd.ArgsLenAtDash() to find the split point Cobra
+// recorded while parsing.
+func splitPathsAndTestArgs(cmd *cobra.Command, args []string) (paths, testArgs []string) {
 	dashAt := cmd.ArgsLenAtDash()
 	if dashAt < 0 {
-		if len(args) > 0 {
-			path = args[0]
-		}
-
-		return path, nil
+		return args, nil
 	}
 
-	if dashAt > 0 {
-		path = args[0]
-	}
-
-	return path, args[dashAt:]
+	return args[:dashAt], args[dashAt:]
 }
 
 func runMutationTesting(cmd *cobra.Command, args []string) error {
@@ -209,7 +188,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		return listMutators(cmd.OutOrStdout())
 	}
 
-	path, testArgs := splitPathAndTestArgs(cmd, args)
+	paths, testArgs := splitPathsAndTestArgs(cmd, args)
 
 	// Read CLI flags
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -232,7 +211,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
-		fmt.Printf("  Path: %s\n", path)
+		fmt.Printf("  Packages: %s\n", strings.Join(paths, " "))
 		fmt.Printf("  CI Mode: %t\n", ciMode)
 		fmt.Printf("  Workers: %d\n", workers)
 		fmt.Printf("  Timeout: %d seconds\n", timeout)
@@ -277,7 +256,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		AllMutants:       allMutants,
 	}
 
-	if err := runWith(cmd, path, opts); err != nil {
+	if err := runWith(cmd, paths, opts); err != nil {
 		// A run of selected mutants is driven by scripts and agents: tell
 		// apart the mutants that survived from a run that did not happen.
 		if len(only) > 0 && !errors.Is(err, gomu.ErrMutantsRemain) {
@@ -291,13 +270,13 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 }
 
 // runWith runs mutation testing with opts.
-func runWith(cmd *cobra.Command, path string, opts *gomu.RunOptions) error {
+func runWith(cmd *cobra.Command, paths []string, opts *gomu.RunOptions) error {
 	engine, err := gomu.NewEngine(opts)
 	if err != nil {
 		return fmt.Errorf("failed to create engine: %w", err)
 	}
 
-	if err := engine.Run(cmd.Context(), path, opts); err != nil {
+	if err := engine.RunPatterns(cmd.Context(), paths, opts); err != nil {
 		return fmt.Errorf("mutation testing failed: %w", err)
 	}
 

@@ -29,7 +29,7 @@ func runOnly(t *testing.T, project string, ids ...string) (string, error) {
 
 	var runErr error
 
-	out := captureStdout(t, func() { runErr = engine.Run(t.Context(), project, opts) })
+	out := captureStdout(t, func() { runErr = engine.Run(t.Context(), project+"/...", opts) })
 
 	return out, runErr
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,7 @@ type GitIntegration struct {
 	ignoreParser     IgnoreParser
 	includeGenerated bool
 	buildContext     *BuildContext
+	scope            *Scope
 }
 
 // NewGitIntegration creates a new Git integration.
@@ -42,12 +44,33 @@ func (g *GitIntegration) SetBuildContext(bc *BuildContext) {
 	g.buildContext = bc
 }
 
-// IsGitRepository checks if the current directory is a Git repository.
-func (g *GitIntegration) IsGitRepository() bool {
-	gitDir := filepath.Join(g.workDir, ".git")
-	_, err := os.Stat(gitDir)
+// SetScope restricts discovered files to those of s. Without one, every
+// package at or below the work directory is in scope.
+func (g *GitIntegration) SetScope(s *Scope) {
+	g.scope = s
+}
 
-	return err == nil
+// targets returns the scope of the discovery.
+func (g *GitIntegration) targets() *Scope {
+	if g.scope != nil {
+		return g.scope
+	}
+
+	return TreeScope(g.workDir)
+}
+
+// IsGitRepository reports whether the work directory is inside a Git
+// repository.
+func (g *GitIntegration) IsGitRepository() bool {
+	for dir := g.workDir; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+
+		if filepath.Dir(dir) == dir {
+			return false
+		}
+	}
 }
 
 // GetChangedFiles returns the list of changed files compared to the base branch.
@@ -86,7 +109,9 @@ func (g *GitIntegration) GetChangedFilesSince(baseSHA string) ([]string, error) 
 // changedGoFiles returns the eligible Go source files changed between rev and HEAD
 // as absolute paths.
 func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]string, error) {
-	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", rev, "HEAD")
+	// --relative: names relative to the work directory, not to the repository,
+	// and only of what is below it.
+	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", "--relative", "--no-renames", "-z", rev, "HEAD")
 	diffCmd.Dir = g.workDir
 
 	output, err := diffCmd.Output()
@@ -94,26 +119,22 @@ func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]stri
 		return nil, fmt.Errorf("failed to get changed files: %w", err)
 	}
 
-	files := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(files) == 1 && files[0] == "" {
-		return []string{}, nil
-	}
+	scope := g.targets()
+	goFiles := []string{}
 
-	// Filter for Go files and apply ignore patterns
-	var goFiles []string
+	for _, file := range strings.Split(string(output), "\x00") {
+		if !IsGoSourceFile(file) {
+			continue
+		}
 
-	for _, file := range files {
-		if IsGoSourceFile(file) {
-			// Skip standard excluded directories (vendor, testdata)
-			if IsExcludedPath(file) {
-				continue
-			}
+		absPath := filepath.Join(g.workDir, file)
 
-			absPath := filepath.Join(g.workDir, file)
+		if _, err := os.Stat(absPath); err != nil {
+			continue
+		}
 
-			if g.isMutationTarget(file, absPath) {
-				goFiles = append(goFiles, absPath)
-			}
+		if scope.Contains(absPath) && g.isMutationTarget(scope, absPath) {
+			goFiles = append(goFiles, absPath)
 		}
 	}
 
@@ -121,10 +142,11 @@ func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]stri
 }
 
 // isMutationTarget reports whether a Go source file passes .gomuignore, the
-// generated-file exclusion and the active build configuration. relPath is
-// relative to the work directory; absPath is the same file's absolute path.
-func (g *GitIntegration) isMutationTarget(relPath, absPath string) bool {
-	if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(relPath) {
+// generated-file exclusion and the active build configuration. Ignore patterns
+// are relative to the root of the scope, so that they mean the same whichever
+// packages a run names.
+func (g *GitIntegration) isMutationTarget(scope *Scope, absPath string) bool {
+	if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(GetRelativePath(scope.Root(), absPath)) {
 		return false
 	}
 
@@ -153,44 +175,51 @@ func (g *GitIntegration) GetCurrentBranch() (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
-// GetAllGoFiles returns all Go files in the repository.
+// GetAllGoFiles returns every eligible Go source file of the scope.
 func (g *GitIntegration) GetAllGoFiles() ([]string, error) {
 	var goFiles []string
 
-	err := filepath.Walk(g.workDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
+	scope := g.targets()
+	seen := make(map[string]bool)
 
-		// Skip hidden directories and standard excluded directories (vendor, testdata)
-		if info.IsDir() {
-			if strings.HasPrefix(info.Name(), ".") || IsExcludedPath(GetRelativePath(g.workDir, path)) {
-				return filepath.SkipDir
+	for _, target := range scope.targets() {
+		err := filepath.Walk(target, func(path string, info os.FileInfo, err error) error {
+			if err != nil {
+				return err
 			}
 
-			// Check if directory should be ignored by .gomuignore
-			if g.ignoreParser != nil {
-				relPath := GetRelativePath(g.workDir, path)
-				if g.ignoreParser.ShouldIgnore(relPath) {
+			if info.IsDir() {
+				if path != target && g.skipDirectory(scope, path) {
 					return filepath.SkipDir
 				}
+
+				return nil
+			}
+
+			// Only include Go source files (not test files)
+			if !seen[path] && IsGoSourceFile(path) && scope.Contains(path) && g.isMutationTarget(scope, path) {
+				seen[path] = true
+				goFiles = append(goFiles, path)
 			}
 
 			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to walk directory: %w", err)
 		}
-
-		// Only include Go source files (not test files)
-		if IsGoSourceFile(path) && g.isMutationTarget(GetRelativePath(g.workDir, path), path) {
-			goFiles = append(goFiles, path)
-		}
-
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to walk directory: %w", err)
 	}
 
 	return goFiles, nil
+}
+
+// skipDirectory reports whether nothing in dir can be a target: no pattern
+// reaches it, or .gomuignore excludes it.
+func (g *GitIntegration) skipDirectory(scope *Scope, dir string) bool {
+	if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(GetRelativePath(scope.Root(), dir)) {
+		return true
+	}
+
+	return !slices.ContainsFunc(scope.trees, func(tree string) bool { return scope.reaches(tree, dir) })
 }
 
 // HasUncommittedChanges checks if there are uncommitted changes.

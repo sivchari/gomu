@@ -63,6 +63,12 @@ func (a *IncrementalAnalyzer) SetBaseSHA(sha string) {
 	a.baseSHA = sha
 }
 
+// SetScope restricts the run to the files of s, which lie at or below the work
+// directory.
+func (a *IncrementalAnalyzer) SetScope(s *Scope) {
+	a.git.SetScope(s)
+}
+
 // SetIgnoreParser sets the ignore parser for the analyzer.
 func (a *IncrementalAnalyzer) SetIgnoreParser(parser IgnoreParser) {
 	a.ignoreParser = parser
