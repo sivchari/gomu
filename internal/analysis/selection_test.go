@@ -200,3 +200,35 @@ func TestSelection_AMissingBaseSHASaysHowToGetIt(t *testing.T) {
 		t.Errorf("err = %v, want one that says how to fetch the commit", err)
 	}
 }
+
+// Comparing with a branch looks at the working tree, which is what the tests
+// run on; comparing with a base SHA looks at commits only.
+func TestSelection_UncommittedChanges(t *testing.T) {
+	dir, git := sourceRepo(t, "main")
+	writeInto(t, dir, map[string]string{"sub/staged.go": "package sub\n", "sub/kept.go": "package sub\n"})
+	commitFiles(t, dir, git, map[string]string{".gitignore": "ignored.go\n"})
+
+	sha := headSHA(t, dir)
+
+	writeInto(t, dir, map[string]string{"a.go": "package m // edited\n", "sub/staged.go": "package sub // staged\n"})
+	git("add", "sub/staged.go")
+	writeInto(t, dir, map[string]string{"new.go": "package m\n", "ünïcode.go": "package m\n", "ignored.go": "package m\n"})
+
+	want := []string{"a.go", "new.go", "sub/staged.go", "ünïcode.go"}
+
+	for _, branch := range []string{"", "main"} {
+		assertSelection(t, dir, branch, "main", want)
+	}
+
+	files, _, err := selectIn(t, dir, "", sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(files) != 0 {
+		t.Errorf("with a base SHA, files = %v, want only committed changes", files)
+	}
+
+	// From a subdirectory, only what lies below it.
+	assertSelection(t, filepath.Join(dir, "sub"), "", "main", []string{"staged.go"})
+}
