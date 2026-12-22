@@ -84,6 +84,7 @@ type phaseCounter struct{ runs, nanos atomic.Int64 }
 // runBinary runs a test binary and counts the process in phase.
 func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	start := time.Now()
+	b.protectGitIndex = r.e.protectGitIndex
 	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
 		b.dir = dir
 

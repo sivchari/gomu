@@ -24,14 +24,7 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 	git.SetIncludeGenerated(opts.IncludeGenerated)
 	git.SetBuildContext(buildCtx)
 
-	var ranges map[string][]analysis.LineRange
-
-	if opts.BaseSHA != "" {
-		ranges, err = git.GetChangedLinesSince(opts.BaseSHA)
-	} else {
-		ranges, err = git.GetChangedLines(opts.BaseBranch)
-	}
-
+	ranges, err := git.GetChangedLines(opts.BaseBranch, opts.BaseSHA, opts.WorkingTree)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("discover changed lines: %w", err)
 	}

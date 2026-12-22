@@ -198,15 +198,17 @@ func (g *GitIntegration) changedNames(rev string, worktree bool) ([]string, erro
 // are relative to the root of the scope, so that they mean the same whichever
 // packages a run names.
 func (g *GitIntegration) isMutationTarget(scope *Scope, absPath string) bool {
-	if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(GetRelativePath(scope.Root(), absPath)) {
-		return false
-	}
+	return g.includesSourcePath(scope, absPath) && (g.includeGenerated || !IsGeneratedFile(absPath))
+}
 
-	if !g.includeGenerated && IsGeneratedFile(absPath) {
-		return false
-	}
+// includesSourcePath applies filters that do not require opening the source.
+func (g *GitIntegration) includesSourcePath(scope *Scope, absPath string) bool {
+	return !g.ignored(scope, absPath) && g.buildContext.IsActive(absPath)
+}
 
-	return g.buildContext.IsActive(absPath)
+// ignored reports whether .gomuignore excludes the file.
+func (g *GitIntegration) ignored(scope *Scope, absPath string) bool {
+	return g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(GetRelativePath(scope.Root(), absPath))
 }
 
 // GetCurrentBranch returns the current Git branch name.

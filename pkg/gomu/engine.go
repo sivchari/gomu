@@ -109,8 +109,10 @@ type RunOptions struct {
 	// becomes <=, != and false, not also >, >=, == and !=).
 	AllMutants bool
 
-	// ChangedLines restricts mutation testing to committed changed-line ranges.
+	// ChangedLines restricts mutation testing to changed-line ranges.
 	ChangedLines bool
+	// WorkingTree compares the base to on-disk sources in changed-lines mode.
+	WorkingTree bool
 
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
@@ -450,7 +452,7 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 // type-checked once and reused for mutant generation and for deciding whether
 // a mutant compiles.
 func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.BuildContext, error) {
-	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), os.Environ())
+	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.WorkingTree))
 	if err != nil {
 		return nil, fmt.Errorf("failed to load build configuration: %w", err)
 	}
@@ -459,6 +461,7 @@ func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.Build
 
 	if e.executor != nil {
 		e.executor.SetBuildContext(buildCtx)
+		e.executor.SetProtectGitIndex(opts.WorkingTree)
 	}
 
 	return buildCtx, nil
@@ -483,6 +486,10 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// The run adjusts its own copy of the options.
 	ownOpts := *e.setDefaultOptions(opts)
 	opts = &ownOpts
+	if opts.WorkingTree && !opts.ChangedLines {
+		return errors.New("--working-tree requires --changed-lines")
+	}
+
 	if opts.ChangedLines {
 		if len(opts.Only) > 0 {
 			return errors.New("--changed-lines cannot be combined with --only")

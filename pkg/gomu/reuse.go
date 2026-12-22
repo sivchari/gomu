@@ -3,7 +3,6 @@ package gomu
 import (
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -237,7 +236,7 @@ func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) result
 // hashPackages computes the inputs of each package. A package whose inputs
 // cannot be hashed keeps none.
 func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope string) {
-	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), os.Environ(), optionsKey(opts))
+	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.WorkingTree), optionsKey(opts))
 	if err != nil {
 		log.Printf("Warning: results are neither reused nor stored: %v", err)
 

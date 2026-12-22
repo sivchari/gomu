@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/schemata"
 )
@@ -37,6 +38,8 @@ type binaryRun struct {
 	// memory bounds what the Go runtime of the process may hold, in bytes;
 	// zero sets no bound.
 	memory int64
+	// protectGitIndex keeps the tests from refreshing the Git index.
+	protectGitIndex bool
 }
 
 // runTestBinary executes the test binary and reports how the mutant fared the
@@ -66,6 +69,10 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	cmd := exec.CommandContext(runCtx, run.bin, args...)
 	cmd.Dir = run.dir
 	cmd.Env = testEnv(run.dir, run.active, run.record)
+
+	if run.protectGitIndex {
+		cmd.Env = append(cmd.Env, buildflags.ProtectGitIndexEnv)
+	}
 
 	if run.memory > 0 {
 		cmd.Env = append(cmd.Env, memoryEnv+"="+strconv.FormatInt(run.memory, 10))
