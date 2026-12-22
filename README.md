@@ -120,7 +120,7 @@ changes count, and a base that cannot be used is an error.
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
-| `--threshold` | `80.0` | Minimum mutation score threshold (0-100) |
+| `--threshold` | `80.0` | Minimum mutation score, 0-100. Enforced when the flag is given; the default of 80 is enforced only with `--ci-mode` |
 | `--workers` | `4` | Number of parallel workers |
 | `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
@@ -133,7 +133,7 @@ changes count, and a base that cannot be used is an error.
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results (see [Exit codes](#exit-codes)) |
 | `--output` | `console` | Output format (console, json, html, text) |
-| `--fail-on-gate` | `true` | Fail build when quality gate is not met |
+| `--fail-on-gate` | `true` | Exit 1 when the quality gate is not met; `false` only reports it |
 | `--include-generated` | `false` | Include files marked with the standard Go generated-code comment (`// Code generated ... DO NOT EDIT.`) as mutation targets |
 | `-v, --verbose` | `false` | Verbose output |
 
@@ -487,7 +487,9 @@ jobs:
 
 ### Quality Gates
 
-Quality gates automatically fail the build when mutation score falls below threshold:
+Quality gates automatically fail the build (exit code 1) when mutation score falls below threshold. A threshold given
+with `--threshold` is enforced with or without `--ci-mode`. Without the flag, only `--ci-mode` enforces the default of
+80%, so that a first `gomu run` does not fail:
 
 - Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded; `NOT_COVERED` mutants (no test runs the code) stay in, as survivors do
 - Configurable minimum mutation score via `--threshold`

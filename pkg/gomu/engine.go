@@ -62,6 +62,10 @@ type RunOptions struct {
 	// builds each package once with its mutants switchable at run time, and
 	// "overlay" builds one program per mutant.
 	Engine string
+	// ThresholdSet says that Threshold was chosen by the caller, which enforces
+	// it. Without it only CIMode enforces a threshold.
+	ThresholdSet bool
+
 	// TimeoutSet says that Timeout was chosen by the caller. A timeout that
 	// was not is only an upper bound: the limit of a package's mutants follows
 	// from how long its tests take without a mutant.
@@ -177,6 +181,10 @@ func ValidateOnly(opts *RunOptions) error {
 
 	if opts.CIMode {
 		return errors.New("--only cannot be combined with --ci-mode")
+	}
+
+	if opts.ThresholdSet {
+		return errors.New("--only cannot be combined with --threshold")
 	}
 
 	return nil
@@ -548,6 +556,9 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	writePackageFailures(os.Stdout, summary.PackageFailures)
 
 	gateErr := e.handleCIWorkflow(ctx, summary, opts)
+	if !opts.CIMode {
+		gateErr = enforceThreshold(os.Stdout, summary, opts)
+	}
 	nothingErr := checkTested(os.Stdout, summary, outcome.unmutated)
 
 	if opts.Verbose {
@@ -1092,11 +1103,7 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 		}
 	}
 
-	if qualityResult != nil && !qualityResult.Pass && opts.FailOnGate {
-		return fmt.Errorf("%w: %s", ErrQualityGate, qualityResult.Reason)
-	}
-
-	return nil
+	return gateError(qualityResult, opts)
 }
 
 // convertToCISummary converts report.Summary to CI format.
