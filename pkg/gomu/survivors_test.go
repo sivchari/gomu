@@ -109,7 +109,7 @@ func TestSurvivors_TextTellsAnAgentWhatToDo(t *testing.T) {
 	root := agentProject(t)
 	survivor, notCovered, _ := storeOfFixture(t, root)
 
-	got, err := survivorsOf(t, root, ".", "text")
+	got, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestSurvivors_OneMutantUsesTheSingular(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := survivorsOf(t, root, ".", "text")
+	got, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +177,7 @@ func TestSurvivors_JSONHasDocumentedFields(t *testing.T) {
 	root := agentProject(t)
 	survivor, notCovered, _ := storeOfFixture(t, root)
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestSurvivors_AreGroupedByFileAndOrderedByLine(t *testing.T) {
 
 	saveEntries(t, root, alpha)
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestSurvivors_MarksAMutantStaleWhenItsCodeChanged(t *testing.T) {
 	// Below now compares with ">", so its "<" to "<=" mutant is gone.
 	writeFile(t, filepath.Join(root, "limit", "limit.go"), strings.Replace(agentSource, "v < max", "v > max", 1))
 
-	text, err := survivorsOf(t, root, ".", "text")
+	text, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func TestSurvivors_MarksAMutantStaleWhenItsCodeChanged(t *testing.T) {
 		t.Errorf("the mutant whose code is unchanged is no longer shown as current:\n%s", text)
 	}
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -350,7 +350,7 @@ func TestSurvivors_MarksAMutantOfAMissingFileStale(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestSurvivors_MarksAMutantOfAMissingFileStale(t *testing.T) {
 func TestSurvivors_WithoutResultsSaysHowToCreateThem(t *testing.T) {
 	root := agentProject(t)
 
-	_, err := survivorsOf(t, root, ".", "text")
+	_, err := survivorsOf(t, root, "./...", "text")
 	if !errors.Is(err, ErrNoResults) {
 		t.Fatalf("err = %v, want ErrNoResults", err)
 	}
@@ -388,7 +388,7 @@ func TestSurvivors_NothingSurvivedSaysSo(t *testing.T) {
 	survivor.Status, notCovered.Status = mutation.StatusKilled, mutation.StatusKilled
 	saveEntries(t, root, []results.Entry{survivor, notCovered})
 
-	text, err := survivorsOf(t, root, ".", "text")
+	text, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestSurvivors_NothingSurvivedSaysSo(t *testing.T) {
 		t.Errorf("text = %q", text)
 	}
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,8 +447,10 @@ func TestSurvivors_FiltersByPath(t *testing.T) {
 		"limit":                      {"limit/limit.go"},
 		"limit/limit.go":             {"limit/limit.go"},
 		"./alpha/...":                {"alpha/alpha.go"},
-		".":                          {"alpha/alpha.go", "limit/limit.go"},
-		root:                         {"alpha/alpha.go", "limit/limit.go"},
+		"./...":                      {"alpha/alpha.go", "limit/limit.go"},
+		"":                           {"alpha/alpha.go", "limit/limit.go"},
+		".":                          nil, // the root package alone holds nothing
+		root + "/...":                {"alpha/alpha.go", "limit/limit.go"},
 		filepath.Join(root, "limit"): {"limit/limit.go"},
 	} {
 		if got := files(path); !slices.Equal(got, want) {
@@ -461,7 +463,7 @@ func TestSurvivors_RejectsAnUnknownFormat(t *testing.T) {
 	root := agentProject(t)
 	storeOfFixture(t, root)
 
-	if _, err := survivorsOf(t, root, ".", "yaml"); err == nil || !strings.Contains(err.Error(), "yaml") {
+	if _, err := survivorsOf(t, root, "./...", "yaml"); err == nil || !strings.Contains(err.Error(), "yaml") {
 		t.Errorf("err = %v, want one that names the format", err)
 	}
 }
@@ -473,7 +475,7 @@ func TestSurvivors_CheckCommandNamesTheModuleWhenRunFromElsewhere(t *testing.T) 
 	t.Chdir(t.TempDir())
 
 	var out bytes.Buffer
-	if err := Survivors(&out, root, &SurvivorsOptions{Format: "text"}); err != nil {
+	if err := Survivors(&out, root+"/...", &SurvivorsOptions{Format: "text"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -486,7 +488,7 @@ func TestSurvivors_AfterARunListsTheSurvivorAndRunOnlyChecksIt(t *testing.T) {
 	root := agentProject(t)
 	_, survivor := agentSurvivor(t, root)
 
-	out, err := survivorsOf(t, root, ".", "text")
+	out, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +705,7 @@ func TestSurvivors_ChangedLineIsNotMarkedRemoved(t *testing.T) {
 	root := agentProject(t)
 	storeOfFixture(t, root)
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -15,7 +15,7 @@ func TestSurvivors_BlockHasChangeAndMissingLines(t *testing.T) {
 	root := agentProject(t)
 	survivor, notCovered, _ := storeOfFixture(t, root)
 
-	text, err := survivorsOf(t, root, ".", "text")
+	text, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestSurvivors_JSONHasChangeAndMissing(t *testing.T) {
 	root := agentProject(t)
 	survivor, notCovered, _ := storeOfFixture(t, root)
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestSurvivors_StaleMutantHasNoHint(t *testing.T) {
 
 	writeFile(t, filepath.Join(root, "limit", "limit.go"), strings.Replace(agentSource, "v < max", "v > max", 1))
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -183,7 +183,7 @@ func runProjectContext(ctx context.Context, t *testing.T, project string, opts *
 
 	run := reuseRun{engine: engine}
 
-	run.output = captureStdout(t, func() { run.err = engine.Run(ctx, project, opts) })
+	run.output = captureStdout(t, func() { run.err = engine.Run(ctx, project+"/...", opts) })
 
 	data, readErr := os.ReadFile("mutation-report.json")
 	if readErr != nil {

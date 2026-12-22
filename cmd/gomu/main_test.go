@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -43,41 +44,41 @@ func TestListMutators(t *testing.T) {
 	}
 }
 
-func TestSplitPathAndTestArgs(t *testing.T) {
+func TestSplitPathsAndTestArgs(t *testing.T) {
 	tests := []struct {
 		name         string
 		args         []string
-		wantPath     string
+		wantPaths    []string
 		wantTestArgs []string
 	}{
 		{
 			name:         "no path no dash",
 			args:         []string{"run"},
-			wantPath:     ".",
+			wantPaths:    nil,
 			wantTestArgs: nil,
 		},
 		{
 			name:         "path no dash",
 			args:         []string{"run", "./pkg"},
-			wantPath:     "./pkg",
+			wantPaths:    []string{"./pkg"},
 			wantTestArgs: nil,
 		},
 		{
 			name:         "dash without path",
 			args:         []string{"run", "--", "-short"},
-			wantPath:     ".",
+			wantPaths:    nil,
 			wantTestArgs: []string{"-short"},
 		},
 		{
 			name:         "path and dash",
 			args:         []string{"run", "./pkg", "--", "-short"},
-			wantPath:     "./pkg",
+			wantPaths:    []string{"./pkg"},
 			wantTestArgs: []string{"-short"},
 		},
 		{
 			name:         "multiple flags after dash preserve boundaries",
 			args:         []string{"run", "./pkg", "--", "-short", "-race", "-run", "^TestUnit"},
-			wantPath:     "./pkg",
+			wantPaths:    []string{"./pkg"},
 			wantTestArgs: []string{"-short", "-race", "-run", "^TestUnit"},
 		},
 	}
@@ -86,19 +87,19 @@ func TestSplitPathAndTestArgs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			cmd := &cobra.Command{
 				Use:  "run",
-				Args: validateRunArgs,
+				Args: cobra.ArbitraryArgs,
 				RunE: func(_ *cobra.Command, _ []string) error { return nil },
 			}
 			cmd.Flags().BoolP("list", "l", false, "")
 
 			cmd.SetArgs(tt.args[1:])
 
-			var gotPath string
+			var gotPaths []string
 
 			var gotTestArgs []string
 
 			cmd.RunE = func(cmd *cobra.Command, args []string) error {
-				gotPath, gotTestArgs = splitPathAndTestArgs(cmd, args)
+				gotPaths, gotTestArgs = splitPathsAndTestArgs(cmd, args)
 
 				return nil
 			}
@@ -106,8 +107,8 @@ func TestSplitPathAndTestArgs(t *testing.T) {
 				t.Fatalf("Execute: %v", err)
 			}
 
-			if gotPath != tt.wantPath {
-				t.Errorf("path = %q, want %q", gotPath, tt.wantPath)
+			if !slices.Equal(gotPaths, tt.wantPaths) {
+				t.Errorf("paths = %q, want %q", gotPaths, tt.wantPaths)
 			}
 
 			if !reflect.DeepEqual(gotTestArgs, tt.wantTestArgs) {
@@ -134,9 +135,9 @@ func TestRunArgsValidation(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			name:    "two path args without dash still errors",
+			name:    "several patterns are allowed",
 			args:    []string{"run", "a", "b"},
-			wantErr: true,
+			wantErr: false,
 		},
 		{
 			name:    "dash with no path is allowed",
@@ -437,7 +438,7 @@ func TestSurvivorsCommand_Errors(t *testing.T) {
 	}{
 		{"no results", nil, "gomu run"},
 		{"unknown format", []string{"--format", "yaml"}, "yaml"},
-		{"two paths", []string{"a", "b"}, "accepts at most 1 arg"},
+		{"missing path", []string{"./nope"}, "does not exist"},
 	}
 
 	for _, tt := range tests {

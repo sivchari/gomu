@@ -3,7 +3,6 @@ package gomu
 import (
 	"context"
 	"math"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -341,7 +340,7 @@ func IsPositive(n int) bool {
 				Timeout: 5,
 			},
 			expectError: true,
-			errContains: "failed to create incremental analyzer",
+			errContains: "does not exist",
 		},
 		{
 			name: "context cancellation",
@@ -846,73 +845,6 @@ func TestSetDefaultOptions(t *testing.T) {
 
 			if result.Threshold != tt.expectThreshold {
 				t.Errorf("expected threshold %.1f, got %.1f", tt.expectThreshold, result.Threshold)
-			}
-		})
-	}
-}
-
-func TestGetAbsolutePath(t *testing.T) {
-	tests := []struct {
-		name        string
-		input       string
-		setupFunc   func() (string, func())
-		expectError bool
-	}{
-		{
-			name:  "relative path is converted to absolute",
-			input: ".",
-			setupFunc: func() (string, func()) {
-				wd, _ := os.Getwd()
-
-				return wd, func() {}
-			},
-			expectError: false,
-		},
-		{
-			name:  "absolute path remains unchanged",
-			input: "/usr/local/bin",
-			setupFunc: func() (string, func()) {
-				return "/usr/local/bin", func() {}
-			},
-			expectError: false,
-		},
-		{
-			name:  "non-existent path still returns absolute path",
-			input: "/this/path/does/not/exist/at/all",
-			setupFunc: func() (string, func()) {
-				return "/this/path/does/not/exist/at/all", func() {}
-			},
-			expectError: false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			engine := &Engine{}
-			expectedPath, cleanup := tt.setupFunc()
-
-			defer cleanup()
-
-			result, err := engine.getAbsolutePath(tt.input)
-
-			if tt.expectError {
-				if err == nil {
-					t.Error("expected error but got none")
-				}
-
-				return
-			}
-
-			if err != nil {
-				t.Errorf("unexpected error: %v", err)
-			}
-
-			if tt.input == "." && result != expectedPath {
-				t.Errorf("expected absolute path %s, got %s", expectedPath, result)
-			}
-
-			if tt.input == "/usr/local/bin" && result != tt.input {
-				t.Errorf("expected path %s, got %s", tt.input, result)
 			}
 		})
 	}
