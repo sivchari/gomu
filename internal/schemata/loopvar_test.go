@@ -54,8 +54,7 @@ func loopsAfterADirective(t *testing.T, name string, src []byte) (directives, ta
 	return directives, tainted
 }
 
-// loopVarSrc has a site whose rewritten text has another number of lines than
-// the original, which is written with a line directive, and loops after it.
+// loopVarSrc has sites that span several lines, and loops after them.
 const loopVarSrc = linesSrc + `
 func Keep(n int) []func() int {
 	var fs []func() int
@@ -100,34 +99,39 @@ func buildWithCompiler(t *testing.T, compiler string, files map[string]string) (
 // all iterations. A compiler that has the position of the loop only as one
 // the directive started takes the language version of the file for the newest,
 // and so gives each iteration a variable of its own, which no source with
-// the same meaning does.
+// the same meaning does. The rewrite keeps the number of lines, so there is
+// no directive at all and no mutant is left out for one.
 func TestBuild_NoLoopFollowsALineDirectiveBefore122(t *testing.T) {
 	for _, tc := range []struct {
-		name, goMod, file, src string
-		want                   bool
+		name, goMod, src string
 	}{
-		{"go1.12", "module example.com/m\n\ngo 1.12\n", "a.go", loopVarSrc, false},
-		{"go1.17", "module example.com/m\n\ngo 1.17\n", "a.go", loopVarSrc, false},
-		{"go1.21", "module example.com/m\n\ngo 1.21\n", "a.go", loopVarSrc, false},
-		{"no directive", "module example.com/m\n", "a.go", loopVarSrc, false},
-		{"go1.22 file of go1.21", testGoMod, "a.go", constrainedSrc, false},
-		{"go1.22", testGoMod, "a.go", loopVarSrc, true},
+		{"go1.12", "module example.com/m\n\ngo 1.12\n", loopVarSrc},
+		{"go1.17", "module example.com/m\n\ngo 1.17\n", loopVarSrc},
+		{"go1.21", "module example.com/m\n\ngo 1.21\n", loopVarSrc},
+		{"no directive", "module example.com/m\n", loopVarSrc},
+		{"go1.22 file of go1.21", testGoMod, constrainedSrc},
+		{"go1.22", testGoMod, loopVarSrc},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir, _, plan := buildWithCompiler(t, buggyCompiler, map[string]string{tc.file: tc.src, "go.mod": tc.goMod})
+			dir, _, plan := buildWithCompiler(t, buggyCompiler, map[string]string{loopFile: tc.src, "go.mod": tc.goMod})
 
-			out, ok := plan.Files[filepath.Join(dir, tc.file)]
+			out, ok := plan.Files[filepath.Join(dir, loopFile)]
 			if !ok {
 				t.Fatal("the file was not rewritten")
 			}
 
-			directives, tainted := loopsAfterADirective(t, tc.file, out)
+			if directives, _ := loopsAfterADirective(t, loopFile, out); directives != 0 {
+				t.Errorf("%d line directives, want none:\n%s", directives, out)
+			}
 
-			switch {
-			case tc.want && directives == 0:
-				t.Errorf("a module of Go 1.22 keeps the lines of the original with a directive:\n%s", out)
-			case !tc.want && tainted != 0:
-				t.Errorf("%d loops follow a line directive:\n%s", tainted, out)
+			if want, got := strings.Count(tc.src, "\n"), strings.Count(string(out), "\n"); want != got {
+				t.Errorf("the rewrite has %d lines, want %d:\n%s", got, want, out)
+			}
+
+			for _, reason := range plan.Fallback {
+				if reason == lineDirectiveReason {
+					t.Errorf("a mutant is left out for a line directive:\n%s", out)
+				}
 			}
 		})
 	}
@@ -310,4 +314,109 @@ func TestBuild_OldModuleHeaderTakesACommentLine(t *testing.T) {
 
 	install(t, plan)
 	compileTests(t, dir)
+}
+
+// multiLineSrc has mutated expressions and statements that span several lines
+// in every form that writes its parts apart or twice.
+const multiLineSrc = `package m
+
+func Any(a, b, c int) bool {
+	return a > 0 ||
+		b > 0 ||
+		c > 0
+}
+
+func Sum(xs []int, i int) int {
+	t := 0
+	for _, x := range xs {
+		t += x *
+			2
+	}
+
+	xs[i%
+		len(xs)]++
+
+	return t +
+		xs[0]
+}
+
+func Pick(a, b int) (int, bool) {
+	switch x := a +
+		b; {
+	case x > 0 &&
+		a > 0:
+		return x -
+				1,
+			a > b ||
+				b > 2
+	}
+
+	return 0,
+		false
+}
+
+func Loops(n int) []int {
+	var fs []func() int
+
+	for i := 0; i < n &&
+		i < 4; i += 1 {
+		fs = append(fs, func() int { return i })
+	}
+
+	out := []int{}
+	for _, f := range fs {
+		out = append(out, f())
+	}
+
+	return out
+}
+`
+
+const multiLineTest = `package m
+
+import (
+	"fmt"
+	"testing"
+)
+
+func out(name string, f func() interface{}) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Println("R:", name, "panic", r)
+		}
+	}()
+
+	fmt.Println("R:", name, f())
+}
+
+func TestAll(t *testing.T) {
+	out("any", func() interface{} { return fmt.Sprint(Any(1, 0, 0), Any(0, 1, 0), Any(0, 0, 1), Any(0, 0, 0)) })
+	out("sum", func() interface{} { xs := []int{1, 2, 3}; return fmt.Sprint(Sum(xs, 4), xs) })
+	out("pick", func() interface{} { a, b := Pick(3, 1); c, d := Pick(1, 5); e, f := Pick(-1, 0); return fmt.Sprint(a, b, c, d, e, f) })
+	out("loops", func() interface{} { return Loops(6) })
+}
+`
+
+// TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds runs every
+// mutant of sites that span lines in the one build and built by itself, in a
+// module older than Go 1.22 whose compiler cannot take a line directive, and
+// checks that the rewrite has the lines of the original.
+func TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds(t *testing.T) {
+	dir, inputs, plan := buildWithCompiler(t, buggyCompiler, map[string]string{
+		loopFile: multiLineSrc, "a_test.go": multiLineTest, "go.mod": "module example.com/m\n\ngo 1.12\n",
+	})
+
+	out := string(plan.Files[filepath.Join(dir, loopFile)])
+	if want, got := strings.Count(multiLineSrc, "\n"), strings.Count(out, "\n"); want != got {
+		t.Errorf("the rewrite has %d lines, want %d:\n%s", got, want, out)
+	}
+
+	if directives, _ := loopsAfterADirective(t, loopFile, []byte(out)); directives != 0 {
+		t.Errorf("%d line directives, want none:\n%s", directives, out)
+	}
+
+	res := comparePlan(t, multiLineSrc, dir, inputs, plan, func(Input) bool { return true })
+	if len(res.switched) == 0 {
+		t.Fatal("no mutant was switched")
+	}
 }
