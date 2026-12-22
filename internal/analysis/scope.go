@@ -180,6 +180,12 @@ func (s *Scope) addListed(pattern string, buildFlags, env []string) error {
 	return nil
 }
 
+// OnlyPackages reports whether the scope names single packages and nothing
+// else, so that no directory below them is included.
+func (s *Scope) OnlyPackages() bool {
+	return len(s.dirs) > 0 && len(s.trees) == 0 && len(s.files) == 0
+}
+
 // targets returns the directories and files the scope was given.
 func (s *Scope) targets() []string {
 	return slices.Concat(s.trees, s.dirs, s.files)

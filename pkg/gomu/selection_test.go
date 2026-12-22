@@ -91,3 +91,47 @@ func TestRun_OutsideARepository(t *testing.T) {
 		}
 	}
 }
+
+func TestRun_NothingChanged(t *testing.T) {
+	all := []string{"lib/lib.go", "lib/sub/sub.go", "other/other.go"}
+
+	t.Run("mutates everything on the default branch", func(t *testing.T) {
+		gitProject(t, "main")
+
+		// The second run is like the first: what is stored does not change
+		// what a run covers, so an interrupted run can be resumed.
+		for range 2 {
+			out := assertMutates(t, RunOptions{}, all...)
+
+			if !strings.Contains(out, "Mutating everything: no Go files changed since main\n") {
+				t.Errorf("output does not say why everything runs:\n%s", out)
+			}
+		}
+	})
+
+	t.Run("mutates nothing against a named base", func(t *testing.T) {
+		gitProject(t, "main")
+
+		for _, opts := range []RunOptions{{BaseBranch: "main"}, {BaseSHA: "HEAD"}} {
+			out := assertMutates(t, opts)
+
+			if !strings.Contains(out, "no changes since "+opts.BaseBranch+opts.BaseSHA) {
+				t.Errorf("output does not say there is nothing to do:\n%s", out)
+			}
+		}
+	})
+}
+
+// A directory without Go files of its own says how to reach those below it.
+func TestRun_APackagePatternWithNothingInIt(t *testing.T) {
+	patternProject(t)
+
+	out, err := dryRunPaths(t, RunOptions{}, ".")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if !strings.Contains(out, "./...") {
+		t.Errorf("output does not point at ./...:\n%s", out)
+	}
+}
