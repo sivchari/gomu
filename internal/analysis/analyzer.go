@@ -232,7 +232,11 @@ func (a *Analyzer) parseAndTypeCheck(filePath string) (*ast.File, *types.Info, e
 	}
 
 	config := &types.Config{
-		Importer: importer.Default(),
+		// An importer too old for the go command panics, which would end the
+		// run; an error only loses type information.
+		Importer: importerFunc(func(path string) (*types.Package, error) {
+			return recoveringImport(importer.Default(), path)
+		}),
 		Error: func(_ error) {
 			// Ignore type errors - we want to return partial type info
 		},

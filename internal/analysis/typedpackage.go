@@ -40,6 +40,11 @@ type TypedPackage struct {
 	// Clean reports that Files type-checked without any error, which is what
 	// allows a mutant's errors to be blamed on the mutant.
 	Clean bool
+	// OutdatedGo is the language version ("go1.26") this build of gomu was
+	// made with, set when the package is not Clean and the go command is too
+	// new for this build to read what it compiles: building gomu with that go
+	// command is what would make the package check.
+	OutdatedGo string
 
 	paths   map[string]int    // file path -> index in Files
 	imports map[string]string // import path in source -> package path
@@ -80,7 +85,10 @@ type typedPackages struct {
 	// concurrent use, and guards exports.
 	importMu sync.Mutex
 	exports  map[string]string // package path -> export data file
+	listed   map[string]*packages.Package
 	importer types.Importer
+	// source takes over from importer once export data proves unreadable.
+	source *sourceImporter
 }
 
 type typedEntry struct {
@@ -173,15 +181,33 @@ func (t *typedPackages) loadPackage(dir string) (*TypedPackage, error) {
 
 	if t.exports == nil {
 		t.exports = make(map[string]string)
+		t.listed = make(map[string]*packages.Package)
 	}
 
+	var probe string
+
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		t.listed[p.PkgPath] = p
+
 		if p.ExportFile != "" {
 			t.exports[p.PkgPath] = p.ExportFile
+
+			if p != root {
+				probe = p.PkgPath
+			}
 		}
 	})
 
 	t.importMu.Unlock()
+
+	// Whether export data can be read is a matter of the toolchains, so one
+	// import tells. It has to be known before the package is checked: packages
+	// read from export data and from sources do not mix.
+	if probe != "" {
+		if _, err := t.importPackage(probe); err != nil {
+			return nil, err
+		}
+	}
 
 	return t.typeCheck(root)
 }
@@ -231,7 +257,7 @@ func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error)
 	}
 
 	if root.Module != nil && root.Module.GoVersion != "" {
-		pkg.GoVersion = "go" + root.Module.GoVersion
+		pkg.GoVersion = checkedVersion("go" + root.Module.GoVersion)
 	}
 
 	if root.Module != nil {
@@ -250,6 +276,10 @@ func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error)
 	pkg.Types, _ = conf.Check(root.PkgPath, fset, files, pkg.Info)
 	pkg.Clean = errCount == 0 && len(root.Errors) == 0
 
+	if !pkg.Clean && t.fromSource() {
+		pkg.OutdatedGo = ownLanguageVersion()
+	}
+
 	return pkg, nil
 }
 
@@ -266,21 +296,43 @@ func importsC(f *ast.File) bool {
 }
 
 // importPackage reads the package with the given package path from its export
-// data.
+// data, or from its sources when export data cannot be read.
 func (t *typedPackages) importPackage(path string) (*types.Package, error) {
 	t.importMu.Lock()
 	defer t.importMu.Unlock()
 
-	if t.importer == nil {
-		t.importer = importer.ForCompiler(token.NewFileSet(), "gc", t.lookupExport)
+	if t.source == nil {
+		if t.importer == nil {
+			t.importer = importer.ForCompiler(token.NewFileSet(), "gc", t.lookupExport)
+		}
+
+		pkg, err := recoveringImport(t.importer, path)
+		if err == nil {
+			return pkg, nil
+		}
+
+		// Sources stand in for export data that is there but cannot be read.
+		if _, ok := t.exports[path]; !ok {
+			return nil, fmt.Errorf("import %q: %w", path, err)
+		}
+
+		t.source = newSourceImporter(t.listed)
 	}
 
-	pkg, err := t.importer.Import(path)
+	pkg, err := t.source.Import(path)
 	if err != nil {
 		return nil, fmt.Errorf("import %q: %w", path, err)
 	}
 
 	return pkg, nil
+}
+
+// fromSource reports whether dependencies are type-checked from their sources.
+func (t *typedPackages) fromSource() bool {
+	t.importMu.Lock()
+	defer t.importMu.Unlock()
+
+	return t.source != nil
 }
 
 // lookupExport opens the export data of a package. importMu must be held.
