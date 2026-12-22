@@ -388,7 +388,10 @@ func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage strin
 		bin += ".exe"
 	}
 
-	args := []string{"test", "-c", "-o", bin, "-vet=off"}
+	// "go test" links the binaries it throws away without symbols and debug
+	// information, and -c alone keeps them. A -ldflags of the user's comes
+	// later and replaces this one.
+	args := []string{"test", "-c", "-o", bin, "-vet=off", "-ldflags=-s -w"}
 	if overlayPath != "" {
 		args = append(args, "-overlay="+overlayPath)
 	}
