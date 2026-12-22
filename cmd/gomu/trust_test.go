@@ -425,3 +425,76 @@ func TestAdd(t *testing.T) {
 		t.Errorf("took %v: a hanging mutant waited for --timeout\n%s", took, out)
 	}
 }
+
+// With nothing changed everything is mutated and every result reused; tests
+// that stopped passing must still be found, here because of what they read.
+func TestRun_NothingChangedStillFindsFailingTests(t *testing.T) {
+	dir := writeModule(t, map[string]string{
+		".gitignore":   ".gomu/\n",
+		"good/good.go": goodSource,
+		"good/good_test.go": `package good
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	if os.Getenv("GOMU_TEST_BREAK") != "" || Add(5, 3) != 8 {
+		t.Fatal("Add")
+	}
+}
+`,
+	})
+	commitAll(t, dir)
+
+	code, out := gomuRun(t, dir, "--incremental=true")
+	wantRun(t, code, out, 0, "Mutating everything", "100.0%")
+
+	code, out = gomuRun(t, dir, "--incremental=true")
+	wantRun(t, code, out, 0, "Reused 3 of 3")
+
+	t.Setenv("GOMU_TEST_BREAK", "1")
+
+	code, out = gomuRun(t, dir, "--incremental=true")
+	wantRun(t, code, out, exitFailure, "./good: tests fail")
+}
+
+// What cannot be run at all exits like any other run without a result.
+func TestRun_UnusableTargetsAndBasesExitTwo(t *testing.T) {
+	dir := writeModule(t, map[string]string{".gitignore": ".gomu/\n", "good/good.go": goodSource, "good/good_test.go": goodTest})
+	commitAll(t, dir)
+
+	for name, args := range map[string][]string{
+		"unknown path":           {"./no-such-dir"},
+		"unknown import path":    {"example.com/nothing"},
+		"unknown base branch":    {"--incremental=true", "--base-branch=no-such-branch"},
+		"unknown base commit":    {"--incremental=true", "--base-sha=0123456789012345678901234567890123456789"},
+		"only with dry run":      {"--only=aaaaaaaaaaaa", "--dry-run"},
+		"unknown engine":         {"--engine=turbo"},
+		"test flag gomu manages": {"--", "-overlay=x.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			code, out := gomuRun(t, dir, args...)
+			wantRun(t, code, out, exitFailure, "Error:")
+		})
+	}
+}
+
+// commitAll makes dir a Git repository with everything in it committed.
+func commitAll(t *testing.T, dir string) {
+	t.Helper()
+
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "-A"},
+		{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
