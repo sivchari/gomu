@@ -1,8 +1,8 @@
 package example
 
 func process(err error) error {
-	if true {
-		return err
+	if err != nil {
+
 	}
 
 	return nil

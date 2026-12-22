@@ -4,8 +4,8 @@ func breakContinue(ok bool, xs []int) {
 outer:
 	for range xs {
 		for range xs {
-			if true {
-				break
+			if ok {
+
 			}
 
 			continue

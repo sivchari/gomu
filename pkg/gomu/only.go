@@ -19,24 +19,30 @@ import (
 type onlyIDs struct {
 	ids   []string
 	found map[string]bool
+	// leftOut says why the source produces a mutant that is not run.
+	leftOut map[string]string
 }
 
 // newOnlyIDs returns the set of the given IDs. With no IDs it restricts
 // nothing.
 func newOnlyIDs(ids []string) *onlyIDs {
-	return &onlyIDs{ids: ids, found: make(map[string]bool, len(ids))}
+	return &onlyIDs{ids: ids, found: make(map[string]bool, len(ids)), leftOut: make(map[string]string)}
 }
 
-// keep returns the mutants whose ID was asked for, and remembers that they
-// exist.
-func (o *onlyIDs) keep(mutants []mutation.Mutant) []mutation.Mutant {
+// keep returns the mutants of a file to run: all of them, or those whose ID
+// was asked for, and remembers which of those exist.
+func (o *onlyIDs) keep(generation mutation.Generation) []mutation.Mutant {
 	if len(o.ids) == 0 {
-		return mutants
+		return generation.Mutants
+	}
+
+	for _, m := range generation.Skipped {
+		o.leftOut[m.ID] = "the " + m.SkippedBy() + " rule leaves it out; --all-mutants keeps it"
 	}
 
 	kept := make([]mutation.Mutant, 0, len(o.ids))
 
-	for _, m := range mutants {
+	for _, m := range generation.Mutants {
 		if slices.Contains(o.ids, m.ID) {
 			o.found[m.ID] = true
 			kept = append(kept, m)
@@ -50,6 +56,10 @@ func (o *onlyIDs) keep(mutants []mutation.Mutant) []mutation.Mutant {
 // current source has. The results recorded it for code that has changed since.
 func (o *onlyIDs) missing() error {
 	for _, id := range o.ids {
+		if why, ok := o.leftOut[id]; ok {
+			return fmt.Errorf("mutant %s is not run: %s", id, why)
+		}
+
 		if !o.found[id] {
 			return fmt.Errorf("mutant %s is not in the current source: its code was changed or removed after it was recorded; run `gomu run` to refresh the results", id)
 		}

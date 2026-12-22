@@ -99,7 +99,7 @@ gomu run --threshold 85.0 --workers 8
 | `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
-| `--all-mutants` | `false` | Generate every replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), not only the minimal set |
+| `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--base-branch` | `main` | Base branch for incremental analysis |
@@ -339,6 +339,40 @@ are only replaced by each other.
 - Clause deletion and forced case selection are out of scope
 - Type-switch clauses are mutated the same way, but a clause that was the only user of the switch variable becomes a compile error and is reported `NOT_VIABLE`
 - The switch tag expression is never re-evaluated
+
+## Mutants That Are Not Generated
+
+A survivor should mean that a test is missing. gomu leaves out the mutants below, decided from type
+information (`go/types`): nothing is left out in a file whose types could not be resolved, and a
+function that merely shares a name with one of the standard library is mutated. `--all-mutants`
+generates all of them, and `--dry-run` says how many were left out.
+
+No test can tell these from the original:
+
+| Rule | Not mutated |
+|------|-------------|
+| `equivalent_comparison` | A comparison with a constant changed into one that gives the same result for every value the other side can have: `len(x) == 0` into `len(x) <= 0`, `x&0xe0 == 0xe0` into `>=`, `s != ""` into `s > ""` |
+| `disjoint_bits` | `|` and `^` exchanged where the operands share no bit, as in `int(hi)<<8 \| int(lo)` |
+| `exclusive_operands` | `c == 'a' \|\| c == 'b'` into `!=`, and `c != 'a' && c != 'b'` into `==` |
+| `counting_loop` | `<` into `!=` in a loop that cannot step over its bound, such as `for i := 0; i < len(s); i++` |
+| `identity_operand` | An operator exchanged for one that gives the same with its constant: `x * 1` and `x / 1`, `x + 0` and `x - 0` |
+| `unobserved` | The index of `_ = array[i]`, and the end of a slice of an array from which `encoding/binary` or `hex.Encode` only use the start |
+| `same_argument` | A standard library argument changed into one that means the same: the `bitSize` 64 of `strconv.ParseFloat`, a negative precision or count |
+| `same_value` | A returned `0x0` or `0.0` replaced by `0` |
+
+Another mutant that is kept stands for these:
+
+| Rule | Not mutated |
+|------|-------------|
+| `repeated_comparison` | A comparison with a constant that gives the results of another mutant: `x < 10` into `x < 11`, which is `x <= 10` |
+| `false_if_condition` | Forcing the condition of an `if` without `else` to `false` where the emptied body behaves the same: a test that kills the one kills the other. It stays where the condition calls a function, or where the emptied body would not compile |
+| `identity_operand` | The second of two operators that both give `x`, as `x*1` and `x/1` for `x+1` |
+
+One rule is a judgement, not a proof:
+
+| Rule | Not mutated |
+|------|-------------|
+| `repeated_table_value` | A number that appears four times or more in one array or slice literal is mutated at its first place only. The other places can be killed, by the same kind of test: one that reads every entry of the table |
 
 ## CI/CD Integration
 

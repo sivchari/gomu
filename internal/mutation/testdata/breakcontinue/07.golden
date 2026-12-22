@@ -5,10 +5,10 @@ outer:
 	for range xs {
 		for range xs {
 			if ok {
-				continue
+				break
 			}
 
-			continue
+			break
 		}
 
 		break outer

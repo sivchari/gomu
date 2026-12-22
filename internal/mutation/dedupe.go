@@ -41,6 +41,11 @@ func mergeDuplicates(src []byte, filename string, mutants []Mutant) []Mutant {
 		}
 
 		merged[at] = merged[at].withMutator(m.Mutator)
+
+		// The same program is left out whichever mutator it came from.
+		if merged[at].skippedBy == "" {
+			merged[at].skippedBy = m.skippedBy
+		}
 	}
 
 	return merged

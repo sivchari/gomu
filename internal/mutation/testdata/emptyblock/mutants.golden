@@ -1,7 +1,6 @@
-01	4:2	branch_condition	"n > 0" -> "false"	Replace branch condition "n > 0" with false	[branch+conditional]
-02	4:2	branch_condition	"n > 0" -> "true"	Replace branch condition "n > 0" with true
-03	4:5	conditional_binary	">" -> "!="	Replace > with !=
-04	4:5	conditional_binary	">" -> ">="	Replace > with >=
-05	4:9	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
-06	4:11	empty_block	"{...}" -> "{}"	Remove all statements in block	[empty_block+statement_removal]
-07	5:3	arithmetic_incdec	"++" -> "--"	Replace ++ with --
+01	4:2	branch_condition	"n > 0" -> "true"	Replace branch condition "n > 0" with true
+02	4:5	conditional_binary	">" -> "!="	Replace > with !=
+03	4:5	conditional_binary	">" -> ">="	Replace > with >=
+04	4:9	boundary_value	"0" -> "1"	Replace integer literal 0 with 1
+05	4:11	empty_block	"{...}" -> "{}"	Remove all statements in block	[empty_block+statement_removal]
+06	5:3	arithmetic_incdec	"++" -> "--"	Replace ++ with --

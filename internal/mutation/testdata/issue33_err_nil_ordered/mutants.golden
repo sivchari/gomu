@@ -1,4 +1,3 @@
-01	4:2	branch_condition	"err != nil" -> "false"	Replace branch condition "err != nil" with false	[branch+conditional]
-02	4:2	branch_condition	"err != nil" -> "true"	Replace branch condition "err != nil" with true	[branch+conditional]
-03	4:16	empty_block	"{...}" -> "{}"	Remove all statements in block
-04	5:3	error_nilify	"err" -> "nil"	Replace return err with return nil
+01	4:2	branch_condition	"err != nil" -> "true"	Replace branch condition "err != nil" with true	[branch+conditional]
+02	4:16	empty_block	"{...}" -> "{}"	Remove all statements in block
+03	5:3	error_nilify	"err" -> "nil"	Replace return err with return nil
