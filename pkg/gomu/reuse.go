@@ -68,7 +68,7 @@ func optionsKey(opts *RunOptions) string {
 		"engine=" + mode,
 		"select-tests=" + strconv.FormatBool(!opts.NoTestSelection),
 		"all-mutants=" + strconv.FormatBool(opts.AllMutants),
-		"timeout=" + strconv.Itoa(opts.Timeout) + "/" + strconv.FormatBool(opts.TimeoutSet),
+		"timeout=" + strconv.Itoa(opts.Timeout),
 		"args=" + strings.Join(opts.TestArgs, "\x00"),
 	}, "\n")
 }

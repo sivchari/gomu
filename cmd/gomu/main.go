@@ -109,7 +109,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().String("output", "console", "output format: console, json, html or text")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", 4, "number of parallel workers, at least 1")
-	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
+	cmd.Flags().Int("timeout", gomu.DefaultTimeout, "seconds the tests of a package may take without a mutant; a mutant gets ten times as long as they took (at least 2s), never more than this")
 	cmd.Flags().Bool("incremental", true, "only run files changed since the base (see above); false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().String("base-branch", "", "base branch for incremental analysis (default: origin/HEAD, else main, else master)")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, the files changed between it and HEAD (commits only, not the working tree) are computed with a tree diff, so no git history is needed")
@@ -277,7 +277,6 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	opts := &gomu.RunOptions{
 		Workers:          workers,
 		Timeout:          timeout,
-		TimeoutSet:       cmd.Flags().Changed("timeout"),
 		Output:           output,
 		Incremental:      incremental,
 		BaseBranch:       baseBranch,

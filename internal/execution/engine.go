@@ -32,13 +32,10 @@ type Engine struct {
 
 	mode   Mode
 	verify int
-	// fixedTimeout makes the configured timeout the limit of every run, where
-	// by default the limit follows how long the package's tests take.
-	fixedTimeout bool
-	warn         io.Writer
-	note         io.Writer
-	warnMu       sync.Mutex
-	stats        statsCounters
+	warn   io.Writer
+	note   io.Writer
+	warnMu sync.Mutex
+	stats  statsCounters
 	// selectTests makes a mutant run only against the tests that run its code.
 	selectTests bool
 	// priorKillers maps the ID of a mutant to the test that killed it in an

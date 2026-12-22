@@ -45,7 +45,10 @@ type Engine struct {
 
 // RunOptions contains options for running mutation testing.
 type RunOptions struct {
-	Workers     int
+	Workers int
+	// Timeout is how long, in seconds, the tests of a package may take without
+	// a mutant. For a mutant it is only an upper bound: a package's mutants are
+	// given ten times as long as its tests take without one, at least 2s.
 	Timeout     int
 	Output      string
 	Incremental bool
@@ -65,11 +68,6 @@ type RunOptions struct {
 	// ThresholdSet says that Threshold was chosen by the caller, which enforces
 	// it. Without it only CIMode enforces a threshold.
 	ThresholdSet bool
-
-	// TimeoutSet says that Timeout was chosen by the caller. A timeout that
-	// was not is only an upper bound: the limit of a package's mutants follows
-	// from how long its tests take without a mutant.
-	TimeoutSet bool
 
 	// Verify runs this many of the mutants decided by the schemata engine
 	// through the overlay engine as well, and uses the overlay's result where
@@ -99,6 +97,10 @@ type RunOptions struct {
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
 }
+
+// DefaultTimeout is the Timeout, in seconds, of a run that chooses none. It is
+// that of "go test", so that a slow package needs no flag.
+const DefaultTimeout = 600
 
 // rejectedTestFlags maps a go test flag name (without leading dashes) that
 // TestArgs must not contain to the reason it conflicts with gomu's mutation
@@ -239,7 +241,6 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 
 		executor.SetMode(mode)
 		executor.SetVerify(opts.Verify)
-		executor.SetFixedTimeout(opts.TimeoutSet)
 		executor.SetTestSelection(!opts.NoTestSelection)
 
 		if opts.Verbose {
@@ -325,7 +326,7 @@ func (e *Engine) setDefaultOptions(opts *RunOptions) *RunOptions {
 	if opts == nil {
 		return &RunOptions{
 			Workers:     4,
-			Timeout:     30,
+			Timeout:     DefaultTimeout,
 			Output:      "console",
 			Incremental: true,
 			Threshold:   80.0,

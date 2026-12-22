@@ -806,7 +806,7 @@ func TestSetDefaultOptions(t *testing.T) {
 			name:            "nil options returns defaults",
 			input:           nil,
 			expectWorkers:   4,
-			expectTimeout:   30,
+			expectTimeout:   DefaultTimeout,
 			expectOutput:    "console",
 			expectThreshold: 80.0,
 		},
