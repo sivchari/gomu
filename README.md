@@ -134,7 +134,7 @@ changes count, and a base that cannot be used is an error.
 |------|---------|-------------|
 | `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
 | `--threshold` | `80.0` | Minimum mutation score, 0-100. Enforced when the flag is given; the default of 80 is enforced only with `--ci-mode` |
-| `--workers` | `4` | Number of parallel workers |
+| `--workers` | one per CPU | Number of parallel workers; the default is no more than the memory of the machine holds at 1 GiB each |
 | `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |

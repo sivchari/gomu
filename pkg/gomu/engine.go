@@ -341,7 +341,7 @@ func (e *Engine) initializeGitHubIntegration(opts *RunOptions) {
 func (e *Engine) setDefaultOptions(opts *RunOptions) *RunOptions {
 	if opts == nil {
 		return &RunOptions{
-			Workers:     4,
+			Workers:     execution.DefaultWorkers(),
 			Timeout:     DefaultTimeout,
 			Output:      formatConsole,
 			Incremental: true,
