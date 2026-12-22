@@ -45,6 +45,8 @@ type Engine struct {
 	// to interrupt a run in the middle of a package.
 	afterVerdict func(mutation.Result)
 
+	// progress reports what the current run does; nil reports nothing.
+	progress *progress
 	// stored counts the verdicts of the current run that are in the store.
 	stored int
 }
@@ -93,6 +95,11 @@ type RunOptions struct {
 	// Only limits the run to the mutants with these IDs.
 	Only []string
 
+	// Progress is where a run says how far it is, which is standard error for
+	// the command line. A terminal gets one line that is rewritten, anything
+	// else a line now and then. Nil says nothing.
+	Progress io.Writer
+
 	// AllMutants makes the relational and logical mutators generate every
 	// replacement operator. By default they generate the minimal set: the
 	// replacements that no test can tell apart from those are left out (a < b
@@ -103,6 +110,9 @@ type RunOptions struct {
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
 }
+
+// formatConsole is the Output that reports to the terminal, the default.
+const formatConsole = "console"
 
 // DefaultTimeout is the Timeout, in seconds, of a run that chooses none. It is
 // that of "go test", so that a slow package needs no flag.
@@ -254,7 +264,7 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 		}
 	}
 
-	outputFormat := "console"
+	outputFormat := formatConsole
 	if opts != nil && opts.Output != "" {
 		outputFormat = opts.Output
 	}
@@ -284,7 +294,7 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 func (e *Engine) initializeCIComponents(opts *RunOptions) {
 	// Set intelligent defaults if opts is nil
 	threshold := 80.0
-	outputFormat := "console"
+	outputFormat := formatConsole
 
 	if opts != nil {
 		threshold = opts.Threshold
@@ -333,7 +343,7 @@ func (e *Engine) setDefaultOptions(opts *RunOptions) *RunOptions {
 		return &RunOptions{
 			Workers:     4,
 			Timeout:     DefaultTimeout,
-			Output:      "console",
+			Output:      formatConsole,
 			Incremental: true,
 			Threshold:   80.0,
 			FailOnGate:  true,
@@ -520,6 +530,18 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	e.mutator.SetRoot(root)
 
+	if !opts.DryRun {
+		e.progress = startProgress(opts.Progress, opts.Verbose)
+		defer e.progress.close()
+
+		e.progress.setPhase("loading packages")
+
+		// A live line must not be written into by what the execution warns of.
+		if e.progress != nil && e.progress.live {
+			e.executor.SetWarnWriter(e.progress.writer(os.Stderr))
+		}
+	}
+
 	analysisResults, files, err := e.performIncrementalAnalysis(absPath, opts, ignoreParser)
 	if err != nil {
 		return err
@@ -545,6 +567,9 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	e.store = store
 
 	outcome, runErr := e.processFiles(ctx, files, opts, scopeDir(absPath), root)
+
+	e.progress.close()
+
 	if err := e.cleanupAndSave(opts); err != nil {
 		return err
 	}
@@ -568,6 +593,16 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	nothingErr := checkTested(os.Stdout, summary, outcome)
+
+	if opts.Output == "" || opts.Output == formatConsole {
+		wd, _ := os.Getwd()
+		writeNextSteps(os.Stdout, summary.Results, nextSteps{
+			dir:      wd,
+			suffix:   moduleSuffix(root),
+			testArgs: opts.TestArgs,
+			noStore:  e.store == nil,
+		})
+	}
 
 	if opts.Verbose {
 		log.Printf("Mutation testing completed in %v", time.Since(start))
@@ -640,9 +675,10 @@ func noFilesMessage(opts *RunOptions) string {
 func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOptions, scope, root string) (*outcome, error) {
 	totalFiles := len(files)
 
-	// A run of selected mutants prints only their verdicts.
+	// say writes what only -v wants to know of. A run of selected mutants
+	// prints only their verdicts.
 	say := func(format string, args ...any) {
-		if len(opts.Only) == 0 {
+		if opts.Verbose && len(opts.Only) == 0 {
 			fmt.Printf(format, args...)
 		}
 	}
@@ -666,6 +702,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	unmutated, leftOut := 0, 0
 
 	for i, file := range files {
+		e.progress.setPhase(fmt.Sprintf("generating mutants, file %d/%d", i+1, totalFiles))
 		say("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
 
 		if opts.Verbose {
@@ -679,14 +716,12 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 			unmutated++
 
-			if opts.Verbose {
-				log.Printf("Warning: failed to generate mutants for %s: %v", file, err)
-			}
+			e.progress.print(func() { log.Printf("Warning: failed to generate mutants for %s: %v", file, err) })
 
 			continue
 		}
 
-		warnGeneration(generation)
+		e.progress.print(func() { warnGeneration(generation) })
 
 		leftOut += len(generation.Skipped) + len(generation.Ignored)
 
@@ -728,6 +763,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		return &outcome{unmutated: unmutated, leftOut: leftOut}, e.checkPackages(ctx, dirs.sorted(), opts)
 	}
 
+	e.progress.setPhase("comparing with earlier results")
+
 	plan := e.planReuse(mutants, opts, scope, root)
 
 	// Saved before any verdict: it says which mutant set the verdicts that
@@ -737,6 +774,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	e.refreshReused(plan, root, opts.Verbose)
+
+	e.progress.setPhase("running the tests without any mutation")
 
 	// Nothing that was reused hides tests that do not pass any more.
 	if err := e.checkPackages(ctx, plan.fullyReused(), opts); err != nil {
@@ -752,7 +791,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	if plan.reused > 0 && len(opts.Only) == 0 {
-		fmt.Println(reuseSummary(plan.reused, len(mutants)))
+		e.progress.print(func() { fmt.Println(reuseSummary(plan.reused, len(mutants))) })
 	}
 
 	// A file whose mutants were all taken over from the last run has nothing
@@ -764,8 +803,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	for _, share := range shares {
-		if share.pending.Load() == 0 && len(opts.Only) == 0 && !e.failedOf(share.file) {
-			fmt.Printf("%s -> %d/%d killed (reused)\n", filepath.Base(share.file), share.killed.Load(), share.count)
+		if share.pending.Load() == 0 && !e.failedOf(share.file) {
+			say("%s -> %d/%d killed (reused)\n", filepath.Base(share.file), share.killed.Load(), share.count)
 		}
 	}
 
@@ -798,6 +837,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 	e.executor.SetTracked(plan.tracked())
 
 	e.stored = plan.reused
+	e.startCount(plan)
 
 	onResult := func(j int, r mutation.Result) {
 		i := plan.toRun[j]
@@ -809,9 +849,11 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 			share.killed.Add(1)
 		}
 
-		if share.pending.Add(-1) == 0 && len(opts.Only) == 0 && !e.failedOf(share.file) {
+		if share.pending.Add(-1) == 0 && opts.Verbose && len(opts.Only) == 0 && !e.failedOf(share.file) {
 			fmt.Printf("%s -> %d/%d killed\n", filepath.Base(share.file), share.killed.Load(), share.count)
 		}
+
+		e.progress.decided(r.Status)
 
 		p := plan.pkgOf[i]
 		p.pending--
@@ -842,8 +884,18 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 		plan.results[plan.toRun[j]] = r
 	}
 
-	if len(opts.Only) == 0 {
+	// How the run was executed is of interest only to whoever asks.
+	if len(opts.Only) == 0 && opts.Verbose {
+		e.progress.close()
 		e.reportEngine(opts)
+	}
+
+	e.progress.close()
+
+	if len(opts.Only) == 0 && opts.Verify > 0 {
+		if stats := e.executor.Stats(); stats.Verified > 0 {
+			fmt.Printf("Verified %d mutant(s) against the overlay engine: %d disagreed\n", stats.Verified, stats.Mismatches)
+		}
 	}
 
 	// --verify may have replaced results once the packages were stored.
@@ -854,6 +906,36 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 	}
 
 	return nil
+}
+
+// startCount starts the progress count of the mutants of plan.
+func (e *Engine) startCount(plan *reusePlan) {
+	if e.progress == nil {
+		return
+	}
+
+	survivors := 0
+
+	for _, r := range plan.results {
+		if r.Reused && (r.Status == mutation.StatusSurvived || r.Status == mutation.StatusNotCovered) {
+			survivors++
+		}
+	}
+
+	e.progress.detail = func() string {
+		stats := e.executor.Stats()
+
+		switch {
+		case stats.Phases[execution.PhaseRecord].Processes > 0:
+			return "finding which tests run what"
+		case stats.Phases[execution.PhaseBaseline].Processes > 0:
+			return "running the tests once"
+		}
+
+		return "building"
+	}
+
+	e.progress.testing(len(plan.mutants), plan.reused, survivors)
 }
 
 // moduleRoot returns the module that holds path, or path itself, or its
@@ -908,16 +990,10 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 		fmt.Println()
 	}
 
-	if opts.Verbose {
-		for p, s := range stats.Phases {
-			if s.Processes > 0 {
-				fmt.Printf("  %-8s %5d test process(es), %v in all\n", execution.Phase(p), s.Processes, s.Time.Round(time.Millisecond))
-			}
+	for p, s := range stats.Phases {
+		if s.Processes > 0 {
+			fmt.Printf("  %-8s %5d test process(es), %v in all\n", execution.Phase(p), s.Processes, s.Time.Round(time.Millisecond))
 		}
-	}
-
-	if stats.Verified > 0 {
-		fmt.Printf("Verified %d mutant(s) against the overlay engine: %d disagreed\n", stats.Verified, stats.Mismatches)
 	}
 }
 
