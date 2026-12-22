@@ -36,6 +36,10 @@ func (o *onlyIDs) keep(generation mutation.Generation) []mutation.Mutant {
 		return generation.Mutants
 	}
 
+	for _, m := range generation.Ignored {
+		o.leftOut[m.ID] = "a //gomu:ignore comment covers it"
+	}
+
 	for _, m := range generation.Skipped {
 		o.leftOut[m.ID] = "the " + m.SkippedBy() + " rule leaves it out; --all-mutants keeps it"
 	}

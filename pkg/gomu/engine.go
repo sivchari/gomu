@@ -594,6 +594,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			continue
 		}
 
+		warnGeneration(generation)
+
 		generated := only.keep(generation)
 
 		if len(generated) == 0 {
@@ -888,7 +890,7 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 
 	totalMutants := 0
 	filesWithMutants := 0
-	skipped := 0
+	skipped, ignored := 0, 0
 
 	for _, file := range files {
 		generation, err := e.mutator.Generate(file)
@@ -901,7 +903,10 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 			continue
 		}
 
+		warnGeneration(generation)
+
 		skipped += len(generation.Skipped)
+		ignored += len(generation.Ignored)
 
 		if len(mutants) == 0 {
 			continue
@@ -921,7 +926,18 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 		fmt.Fprintf(w, "Left out: %d mutant(s) that no test is worth writing for; --all-mutants keeps them\n", skipped)
 	}
 
+	if ignored > 0 {
+		fmt.Fprintf(w, "Ignored: %d mutant(s) by //gomu:ignore\n", ignored)
+	}
+
 	return nil
+}
+
+// warnGeneration logs what is wrong with the //gomu:ignore comments of a file.
+func warnGeneration(g mutation.Generation) {
+	for _, warning := range g.Warnings {
+		log.Printf("Warning: %s", warning)
+	}
 }
 
 // writeDryRunFile renders a file's discovered mutants as an aligned table.
