@@ -41,6 +41,12 @@ type Engine struct {
 	// afterPackage, if set, is called once the results of a package are stored.
 	// Tests use it to interrupt a run between packages.
 	afterPackage func(dir string)
+	// afterVerdict, if set, is called once a verdict is stored. Tests use it
+	// to interrupt a run in the middle of a package.
+	afterVerdict func(mutation.Result)
+
+	// stored counts the verdicts of the current run that are in the store.
+	stored int
 }
 
 // RunOptions contains options for running mutation testing.
@@ -544,7 +550,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	if runErr != nil {
-		return runErr
+		return e.interrupted(ctx, runErr, outcome)
 	}
 
 	summary := e.buildSummary(analysisResults, outcome, start)
@@ -577,6 +583,16 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	return gateErr
+}
+
+// interrupted adds to the error of a run that was cut short how many of its
+// verdicts are kept.
+func (e *Engine) interrupted(ctx context.Context, err error, out *outcome) error {
+	if ctx.Err() == nil || out == nil || e.stored == 0 {
+		return err
+	}
+
+	return fmt.Errorf("%w; %d of %d verdicts are stored, and the next run keeps them", err, e.stored, out.mutants)
 }
 
 // fileMutants is the share of a run's mutants that belongs to one file.
@@ -632,6 +648,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	only := newOnlyIDs(opts.Only)
+	e.stored = 0
 
 	say("Processing %d file(s)...\n", totalFiles)
 
@@ -713,6 +730,12 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	plan := e.planReuse(mutants, opts, scope, root)
 
+	// Saved before any verdict: it says which mutant set the verdicts that
+	// follow are of, should the run not get to save again.
+	if e.store != nil && !plan.partial {
+		e.saveStore(opts.Verbose)
+	}
+
 	e.refreshReused(plan, root, opts.Verbose)
 
 	// Nothing that was reused hides tests that do not pass any more.
@@ -774,6 +797,8 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 	e.executor.SetPriorKillers(plan.killers)
 	e.executor.SetTracked(plan.tracked())
 
+	e.stored = plan.reused
+
 	onResult := func(j int, r mutation.Result) {
 		i := plan.toRun[j]
 		plan.results[i] = r
@@ -790,6 +815,14 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 
 		p := plan.pkgOf[i]
 		p.pending--
+
+		// A run that was cancelled cuts test runs and compile checks short,
+		// and what those say is no verdict.
+		if ctx.Err() != nil {
+			return
+		}
+
+		e.storeVerdict(p, plan, r, root, opts.Verbose)
 
 		if p.pending == 0 {
 			e.storePackage(p, plan, root, opts.Verbose)
