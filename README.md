@@ -542,6 +542,10 @@ or a check command, instead of being hidden: `gomu run` refreshes it.
 | `stale` | `true` if the code of the mutant is no longer in the source |
 | `command` | The command that checks it: `gomu run --only ID`, or `gomu run` if stale |
 
+`gomu survivors` and `gomu run --only` follow the mutant set of the last run: after a run with
+`--all-mutants` they work on the full set without the flag, and after a run without it the
+survivors that only the full set has are no longer listed.
+
 `gomu run --only ID[,ID...]` (also repeatable: `--only A --only B`) runs just those mutants,
 whatever is stored for them, and updates only their entries in `.gomu/results.json`. The store
 tells which files to analyze. It prints one line each:

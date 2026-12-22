@@ -138,7 +138,7 @@ func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
 		return fmt.Errorf("%w: %s has none; run `gomu run` first to record them", ErrNoResults, results.Relative(root, storePath))
 	}
 
-	survivors, err := listSurvivors(root, abs, store.Entries())
+	survivors, err := listSurvivors(root, abs, store.Entries(), store.AllMutants())
 	if err != nil {
 		return err
 	}
@@ -148,10 +148,16 @@ func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
 	for i := range survivors {
 		s := &survivors[i]
 
-		s.Command = "gomu run" + suffix
-		if !s.Stale {
-			s.Command = "gomu run --only " + s.ID + suffix
+		s.Command = "gomu run"
+		switch {
+		case !s.Stale:
+			// --only takes the mutant set from the results.
+			s.Command += " --only " + s.ID
+		case store.AllMutants():
+			s.Command += " --all-mutants"
 		}
+
+		s.Command += suffix
 	}
 
 	if format == FormatJSON {
@@ -177,8 +183,9 @@ func moduleSuffix(root string) string {
 }
 
 // listSurvivors returns the entries that were not caught and lie at or below
-// abs, each with the change it makes in the current source.
-func listSurvivors(root, abs string, entries []results.Entry) ([]Survivor, error) {
+// abs, each with the change it makes in the current source. allMutants is the
+// mutant set of the last run; entries of the other set are left out.
+func listSurvivors(root, abs string, entries []results.Entry, allMutants bool) ([]Survivor, error) {
 	scope := results.Relative(root, abs)
 
 	byFile := make(map[string][]results.Entry)
@@ -208,7 +215,7 @@ func listSurvivors(root, abs string, entries []results.Entry) ([]Survivor, error
 
 	for _, file := range files {
 		if generator == nil {
-			g, err := newSurvivorGenerator(root)
+			g, err := newSurvivorGenerator(root, allMutants)
 			if err != nil {
 				return nil, err
 			}
@@ -229,11 +236,12 @@ func listSurvivors(root, abs string, entries []results.Entry) ([]Survivor, error
 // survivorGenerator regenerates the mutants of the current source, the way a
 // run generates them, to find out where each stored mutant is now.
 type survivorGenerator struct {
-	root   string
-	engine *mutation.Engine
+	root       string
+	engine     *mutation.Engine
+	allMutants bool
 }
 
-func newSurvivorGenerator(root string) (*survivorGenerator, error) {
+func newSurvivorGenerator(root string, allMutants bool) (*survivorGenerator, error) {
 	engine, err := mutation.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create mutator: %w", err)
@@ -250,22 +258,33 @@ func newSurvivorGenerator(root string) (*survivorGenerator, error) {
 
 	engine.SetBuildContext(bc)
 
-	return &survivorGenerator{root: root, engine: engine}, nil
+	return &survivorGenerator{root: root, engine: engine, allMutants: allMutants}, nil
+}
+
+// generate returns the mutants of one mutant set of the file at path, by ID.
+func (g *survivorGenerator) generate(path string, allMutants bool) map[string]mutation.Mutant {
+	g.engine.SetAllMutants(allMutants)
+
+	byID := make(map[string]mutation.Mutant)
+
+	if mutants, err := g.engine.GenerateMutants(path); err == nil {
+		for _, m := range mutants {
+			byID[m.ID] = m
+		}
+	}
+
+	return byID
 }
 
 // describe returns the survivors for the entries of one file.
 func (g *survivorGenerator) describe(file string, entries []results.Entry) []Survivor {
 	abs := filepath.Join(g.root, filepath.FromSlash(file))
 
-	current := make(map[string]mutation.Mutant)
+	var current, other map[string]mutation.Mutant
 
 	src, readErr := os.ReadFile(abs)
 	if readErr == nil {
-		if mutants, err := g.engine.GenerateMutants(abs); err == nil {
-			for _, m := range mutants {
-				current[m.ID] = m
-			}
-		}
+		current = g.generate(abs, g.allMutants)
 	}
 
 	survivors := make([]Survivor, 0, len(entries))
@@ -284,6 +303,18 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 		}
 
 		m, ok := current[e.ID]
+		if !ok && readErr == nil {
+			// A mutant of the other set was left by an earlier run: its code
+			// has not changed, and the last run does not ask about it.
+			if other == nil {
+				other = g.generate(abs, !g.allMutants)
+			}
+
+			if _, found := other[e.ID]; found {
+				continue
+			}
+		}
+
 		if !ok {
 			s.Stale = true
 			survivors = append(survivors, s)

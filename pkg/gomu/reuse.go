@@ -65,6 +65,7 @@ func optionsKey(opts *RunOptions) string {
 		"gomu=" + results.ToolVersion(),
 		"engine=" + mode,
 		"select-tests=" + strconv.FormatBool(!opts.NoTestSelection),
+		"all-mutants=" + strconv.FormatBool(opts.AllMutants),
 		"timeout=" + strconv.Itoa(opts.Timeout) + "/" + strconv.FormatBool(opts.TimeoutSet),
 		"args=" + strings.Join(opts.TestArgs, "\x00"),
 	}, "\n")
@@ -86,6 +87,12 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
 		partial: len(opts.Only) > 0,
+	}
+
+	// Saved with the first package: it says which set survivors and run --only
+	// regenerate.
+	if e.store != nil && !plan.partial {
+		e.store.SetAllMutants(opts.AllMutants)
 	}
 
 	byDir := make(map[string]*packageRun)
