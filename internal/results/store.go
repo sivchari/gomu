@@ -73,6 +73,10 @@ type Entry struct {
 	// it.
 	Tests      string `json:"tests,omitempty"`
 	DurationMs int64  `json:"durationMs,omitempty"`
+	// MinimalSet says that the run that decided the verdict generated the
+	// minimal set of mutants. It is false for one that generated every
+	// replacement operator, as every run did before there was a minimal set.
+	MinimalSet bool `json:"minimalSet,omitempty"`
 }
 
 // Reusable reports whether a verdict of this status may be taken over by a
