@@ -193,11 +193,12 @@ func (r *Reporter) generateHTMLReport(summary *report.Summary, qualityResult *Qu
 
 	if qualityResult != nil {
 		mutationScore = qualityResult.MutationScore
-		if qualityResult.Pass && qualityResult.NoScore {
+		switch {
+		case qualityResult.Pass && qualityResult.NoScore:
 			qualityGateStatus = "SKIPPED"
-		} else if qualityResult.Pass {
+		case qualityResult.Pass:
 			qualityGateStatus = "PASSED"
-		} else {
+		default:
 			qualityGateStatus = fmt.Sprintf("FAILED - %s", qualityResult.Reason)
 		}
 	} else {

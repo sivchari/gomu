@@ -279,6 +279,7 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 	} else {
 		fmt.Fprintf(&buf, "**Overall Mutation Score:** %.1f%% (%s)\n", mutationScore, report.ScoreFormula)
 	}
+
 	fmt.Fprintf(&buf, "**Total Mutants:** %d\n", actualTotalMutants)
 	fmt.Fprintf(&buf, "**Not viable:** %d\n", actualNotViable)
 	fmt.Fprintf(&buf, "**Errors:** %d\n", actualErrors)

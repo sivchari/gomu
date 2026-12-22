@@ -560,6 +560,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	if !opts.CIMode {
 		gateErr = enforceThreshold(os.Stdout, summary, opts)
 	}
+
 	nothingErr := checkTested(os.Stdout, summary, outcome.unmutated)
 
 	if opts.Verbose {

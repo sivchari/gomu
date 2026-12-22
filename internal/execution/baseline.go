@@ -2,6 +2,7 @@ package execution
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -150,7 +151,11 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 
 	sched.run(workers)
 
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("interrupted: %w", err)
+	}
+
+	return nil
 }
 
 // excerptLines is the number of lines of output kept of a failed baseline.
@@ -159,8 +164,7 @@ const excerptLines = 10
 // excerpt returns the lines of the output of a test run that say what went
 // wrong: those from the first sign of a failure on, or else the last ones.
 func excerpt(output string) string {
-	var lines []string
-
+	lines := make([]string, 0, excerptLines)
 	start := -1
 
 	for line := range strings.SplitSeq(output, "\n") {
