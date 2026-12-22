@@ -122,7 +122,7 @@ changes count, and a base that cannot be used is an error.
 | `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
 | `--threshold` | `80.0` | Minimum mutation score, 0-100. Enforced when the flag is given; the default of 80 is enforced only with `--ci-mode` |
 | `--workers` | `4` | Number of parallel workers |
-| `--timeout` | `30` | Test timeout in seconds. Left at its default it is an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s). Set explicitly it is the limit of every run |
+| `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
 | `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
@@ -164,7 +164,7 @@ gomu run --threshold 85.0
 gomu run --ci-mode --output html
 
 # Run with more workers and longer timeout
-gomu run --workers 8 --timeout 60
+gomu run --workers 8 --timeout 1200
 
 # Run on specific package with verbose output
 gomu run ./internal/mypackage -v
@@ -203,7 +203,7 @@ any mutation runs: `-overlay` (gomu manages the overlay), `-c` and `-o` (would c
 of running tests), and `-args` (would break gomu's positional package argument). `-exec` is
 allowed.
 
-gomu's own `--timeout` (a per-mutant execution timeout) still applies on top of any `-timeout`
+gomu's own time limit (see `--timeout`) still applies on top of any `-timeout`
 forwarded after `--`. Unless you forward a `-timeout`, `go test` is given `-timeout=<limit + 10s>`
 in place of its 10 minute default, so a test binary ends by itself even if gomu is killed with
 SIGKILL.
@@ -283,7 +283,7 @@ testdata/
   a mutant on exit once the Go runtime holds more than 1 GiB. The baseline is bounded too, and repeated with a higher
   bound if the original tests need more: mutants get four times the bound under which the original passed (1, 4, 16 or
   64 GiB). Such a mutant is `TIMED_OUT`, not `KILLED`: no test failed. The bound is per process, checked every 20ms (a
-  process can overshoot it by one large allocation), applies with `--timeout` set, and does not count memory outside the
+  process can overshoot it by one large allocation), applies whatever `--timeout` is, and does not count memory outside the
   Go runtime (cgo, `mmap`, the race detector's own) or in child processes that are not the test binary run again.
 
 - **One mutant per distinct program.** Different mutators can produce the same change (for example
@@ -504,7 +504,7 @@ Running mutation testing with the following settings:
   Path: .
   CI Mode: true
   Workers: 4
-  Timeout: 30 seconds
+  Timeout: 600 seconds
   Output: json
   Incremental: true
   Base Branch: main

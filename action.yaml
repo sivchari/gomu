@@ -42,9 +42,9 @@ inputs:
     default: '4'
   
   timeout:
-    description: 'Test timeout in seconds'
+    description: 'Seconds the tests of a package may take without a mutant. A mutant gets ten times as long as they took (at least 2s), never more than this'
     required: false
-    default: '30'
+    default: '600'
   
   # Incremental Analysis
   incremental:

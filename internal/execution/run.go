@@ -213,13 +213,6 @@ func (e *Engine) SetVerify(n int) {
 	e.verify = n
 }
 
-// SetFixedTimeout makes the timeout given to RunAll the limit of every test
-// run. By default it is only an upper bound: a package's mutants are given
-// ten times as long as its tests take without a mutant, at least two seconds.
-func (e *Engine) SetFixedTimeout(fixed bool) {
-	e.fixedTimeout = fixed
-}
-
 // SetTestSelection chooses whether a mutant is run only against the tests that
 // run its code, which are found by running each test alone once per package.
 // The default is true. It has no effect in ModeOverlay.
@@ -281,7 +274,10 @@ func (e *Engine) warnf(format string, args ...any) {
 }
 
 // RunAll runs the tests of every mutant, workers at a time, and returns the
-// results in the order of mutants. Mutants of all packages share one queue, so
+// results in the order of mutants. timeout, in seconds, is how long the tests of
+// a package may take without a mutant, and an upper bound for a run with one,
+// whose limit otherwise follows from how long the tests took without (see
+// mutantLimit). Mutants of all packages share one queue, so
 // the build of one package overlaps with the test runs of another. workers
 // bounds the test processes and builds; the compile checks that come before
 // them use as many goroutines as there are CPUs (see scheduleSchemata).
@@ -465,14 +461,10 @@ func (r *run) groups() []*pkgRun {
 	return order
 }
 
-// limit returns how long a run may take given the baseline's duration.
+// limit returns how long a mutant may run given the baseline's duration. The
+// timeout of the run only bounds it from above.
 func (r *run) limit(baseline time.Duration) time.Duration {
-	configured := time.Duration(r.timeout) * time.Second
-	if r.e.fixedTimeout {
-		return configured
-	}
-
-	return mutantLimit(baseline, configured)
+	return mutantLimit(baseline, time.Duration(r.timeout)*time.Second)
 }
 
 // goBaseline runs "go test" on the original package. It returns true when the
@@ -1095,6 +1087,8 @@ func (r *run) verifySample(workers int) {
 
 	var mu sync.Mutex
 
+	limits := r.overlayLimits(switched)
+
 	for _, i := range switched {
 		sched.submit(prioRun, func() {
 			if r.ctx.Err() != nil {
@@ -1102,7 +1096,7 @@ func (r *run) verifySample(workers int) {
 			}
 
 			mine := r.results[i]
-			theirs := r.e.runOverlay(r.ctx, r.mutants[i], time.Duration(r.timeout)*time.Second)
+			theirs := r.e.runOverlay(r.ctx, r.mutants[i], limits[i]())
 
 			// A run cut short says nothing about the mutant.
 			if r.ctx.Err() != nil {
@@ -1129,4 +1123,36 @@ func (r *run) verifySample(workers int) {
 	}
 
 	sched.run(workers)
+}
+
+// overlayLimits returns, for each of the mutants in indexes, how long it may run
+// when built on its own, which "go test" on the original package tells, once per
+// package.
+func (r *run) overlayLimits(indexes []int) map[int]func() time.Duration {
+	byDir := make(map[string]func() time.Duration)
+	limits := make(map[int]func() time.Duration, len(indexes))
+
+	for _, i := range indexes {
+		path, err := filepath.Abs(r.mutants[i].FilePath)
+		if err != nil {
+			path = r.mutants[i].FilePath
+		}
+
+		g := &pkgRun{dir: filepath.Dir(path), paths: []string{path}}
+
+		if byDir[g.dir] == nil {
+			byDir[g.dir] = sync.OnceValue(func() time.Duration {
+				base := r.runGoBaseline(g)
+				if base.Status != mutation.StatusSurvived {
+					return time.Duration(r.timeout) * time.Second
+				}
+
+				return r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+			})
+		}
+
+		limits[i] = byDir[g.dir]
+	}
+
+	return limits
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // binDir holds the gomu that the tests of the command run, once one of them
@@ -385,5 +386,35 @@ func TestRun_NothingTestedHasNoScore(t *testing.T) {
 				t.Errorf("a run that tested nothing shows a score or a pass\n%s", out)
 			}
 		})
+	}
+}
+
+// An explicit --timeout bounds the time of a mutant; it does not replace the
+// limit that follows from how long the tests take.
+func TestRun_ExplicitTimeoutIsOnlyAnUpperBound(t *testing.T) {
+	dir := writeModule(t, map[string]string{
+		"hang/hang.go": "package hang\n\nfunc Add(a, b int) int { return a + b }\n",
+		"hang/hang_test.go": `package hang
+
+import (
+	"testing"
+	"time"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(5, 3) != 8 {
+		time.Sleep(time.Hour)
+	}
+}
+`,
+	})
+
+	start := time.Now()
+	code, out := gomuRun(t, dir, "--timeout=300", "--output=console")
+
+	wantRun(t, code, out, 0, "Timed out:")
+
+	if took := time.Since(start); took > 2*time.Minute {
+		t.Errorf("took %v: a hanging mutant waited for --timeout\n%s", took, out)
 	}
 }

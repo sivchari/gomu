@@ -70,14 +70,11 @@ func largestChild(t *testing.T) int64 {
 
 func TestRunAll_StopsAMutantThatAppendsForEver(t *testing.T) {
 	tests := []struct {
-		name  string
-		mode  Mode
-		fixed bool
+		name string
+		mode Mode
 	}{
-		{"schemata", ModeSchemata, false},
-		{"overlay", ModeOverlay, false},
-		// A timeout the user chose does not lift the bound on memory.
-		{"fixed timeout", ModeSchemata, true},
+		{"schemata", ModeSchemata},
+		{"overlay", ModeOverlay},
 	}
 
 	for _, tt := range tests {
@@ -87,7 +84,6 @@ func TestRunAll_StopsAMutantThatAppendsForEver(t *testing.T) {
 			i := mutantAt(t, mutants, appendSrc, "func step", "/", "%")
 
 			e := engineFor(t, bc, tt.mode)
-			e.SetFixedTimeout(tt.fixed)
 
 			results, err := e.RunAll(context.Background(), mutants[i:i+1], 1, 120, nil)
 			if err != nil {

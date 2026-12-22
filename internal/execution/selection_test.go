@@ -458,15 +458,14 @@ func TestSelection_LeavesTheChoiceToTheTestFlags(t *testing.T) {
 }
 
 // TestSelection_StopsALoopWithoutWaitingForTheTimeout runs a mutant that never
-// leaves its loop under a timeout of a minute that is not shortened by the
-// time the tests take, and expects TIMED_OUT in a fraction of it.
+// leaves its loop, and expects it to be stopped by the count of its passes, not
+// by a timeout.
 func TestSelection_StopsALoopWithoutWaitingForTheTimeout(t *testing.T) {
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	i := mutantAt(t, mutants, selectionSrc, "\ti++", "++", "--")
 
 	e := engineFor(t, bc, ModeSchemata)
-	e.SetFixedTimeout(true)
 
 	start := time.Now()
 
