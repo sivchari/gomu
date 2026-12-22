@@ -587,7 +587,9 @@ test enters. When the functions cannot be recorded (`--engine overlay`,
 package, and any change to it reruns them.
 
 `KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are reused; `ERROR` never
-is. What cannot be seen is not part of the hashes: environment variables a test reads, and
+is. A test run that is ended from outside (a `SIGKILL`, `SIGTERM`, `SIGINT` or `SIGHUP` that gomu
+did not send, say by the OOM killer or a CI runner) is an `ERROR`, not a kill, and runs again
+next time; Windows does not say that a process was ended this way. What cannot be seen is not part of the hashes: environment variables a test reads, and
 files it reads from outside the module or the package's `testdata`. Run with `--fresh` after
 changing those.
 

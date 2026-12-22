@@ -42,7 +42,7 @@ type binaryRun struct {
 // runTestBinary executes the test binary and reports how the mutant fared the
 // way "go test" would have: success is SURVIVED, a failing test (or a crash)
 // KILLED, a run that exceeds the limit TIMED_OUT, and a binary that could not
-// run its tests ERROR. The binary and everything it started are killed at the
+// run its tests or that was ended from outside ERROR. The binary and everything it started are killed at the
 // limit and when ctx ends.
 func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	// What go test adds on its own: os.Exit(0) in a test is a failure, and the
@@ -116,6 +116,8 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 		result.Status = mutation.StatusSurvived
 	case cmd.ProcessState == nil:
 		result.Error = err.Error()
+	case fromOutside(endingSignal(cmd.ProcessState)):
+		result.Error = killedFromOutside(endingSignal(cmd.ProcessState))
 	case rejectedFlags(output, cmd.ProcessState.ExitCode()):
 		// A test binary that refused its flags ran no test, so it cannot
 		// have killed the mutant.

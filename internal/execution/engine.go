@@ -358,6 +358,13 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 
 	exitedNonZero := cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0
 
+	// The go command reports the signal that ended its test binary, and can be
+	// ended by one itself.
+	signal := endingSignal(cmd.ProcessState)
+	if signal == "" && exitedNonZero {
+		signal = reportedSignal(result.Output)
+	}
+
 	switch {
 	case exitedNonZero && overMemory(result.Output):
 		result.Status = mutation.StatusTimedOut
@@ -367,6 +374,8 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 		result.Error = errNoTestRan
 	case err == nil:
 		result.Status = mutation.StatusSurvived
+	case fromOutside(signal):
+		result.Error = killedFromOutside(signal)
 	case !exitedNonZero:
 		result.Error = err.Error()
 	case isTestBinaryFailure(result.Output):

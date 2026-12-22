@@ -5,6 +5,7 @@ package execution
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"syscall"
 )
@@ -32,4 +33,18 @@ func killGroup(cmd *exec.Cmd) error {
 	}
 
 	return nil
+}
+
+// endingSignal returns the signal that ended the process, or "".
+func endingSignal(state *os.ProcessState) string {
+	if state == nil {
+		return ""
+	}
+
+	status, ok := state.Sys().(syscall.WaitStatus)
+	if !ok || !status.Signaled() {
+		return ""
+	}
+
+	return status.Signal().String()
 }
