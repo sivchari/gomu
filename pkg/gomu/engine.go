@@ -583,7 +583,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			log.Printf("Processing file: %s", file)
 		}
 
-		generated, err := e.mutator.GenerateMutants(file)
+		generation, err := e.mutator.Generate(file)
 		if err != nil {
 			say("(error: %v)\n", err)
 
@@ -594,7 +594,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			continue
 		}
 
-		generated = only.keep(generated)
+		generated := only.keep(generation)
 
 		if len(generated) == 0 {
 			say("(no mutants)\n")
@@ -888,9 +888,11 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 
 	totalMutants := 0
 	filesWithMutants := 0
+	skipped := 0
 
 	for _, file := range files {
-		mutants, err := e.mutator.GenerateMutants(file)
+		generation, err := e.mutator.Generate(file)
+		mutants := generation.Mutants
 		displayPath := analysis.GetRelativePath(wd, file)
 
 		if err != nil {
@@ -898,6 +900,8 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 
 			continue
 		}
+
+		skipped += len(generation.Skipped)
 
 		if len(mutants) == 0 {
 			continue
@@ -912,6 +916,10 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions) error {
 	}
 
 	fmt.Fprintf(w, "\nTotal: %d mutant(s) across %d file(s)\n", totalMutants, filesWithMutants)
+
+	if skipped > 0 {
+		fmt.Fprintf(w, "Left out: %d mutant(s) that no test is worth writing for; --all-mutants keeps them\n", skipped)
+	}
 
 	return nil
 }

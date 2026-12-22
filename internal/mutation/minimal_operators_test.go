@@ -368,7 +368,7 @@ func TestMinimalOperators_MergesWithBranchCondition(t *testing.T) {
 
 	dir := t.TempDir()
 
-	src := "package m\n\nfunc f(a, b int) int {\n\tif a < b {\n\t\treturn 1\n\t}\n\n\treturn 0\n}\n"
+	src := "package m\n\nfunc f(a, b int) int {\n\tif a < b {\n\t\treturn 1\n\t} else {\n\t\treturn 0\n\t}\n}\n"
 
 	for name, content := range map[string]string{"go.mod": "module example.com/m\n\ngo 1.21\n", "m.go": src} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {

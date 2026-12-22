@@ -5,7 +5,7 @@ outer:
 	for range xs {
 		for range xs {
 			if ok {
-
+				continue
 			}
 
 			continue

@@ -57,7 +57,21 @@ type Mutant struct {
 	Description string   `json:"description"`
 	Context     string   `json:"context,omitempty"`  // Source code context around the mutation
 	Function    string   `json:"function,omitempty"` // Enclosing function ("Name" or "Recv.Name"); empty outside any function
+
+	// skippedBy names the skip rule that leaves the mutant out, if any.
+	skippedBy string
+	// impossible holds which of "left < right" (-1) and "left > right" (1) no
+	// values of the operands of a comparison give.
+	impossible []int
 }
+
+// SkippedBy returns the name of the rule that left the mutant out of the run,
+// or "" for a mutant that is generated.
+func (m Mutant) SkippedBy() string { return m.skippedBy }
+
+// ImpossibleOrders returns, for a mutant of a comparison, which of "left is
+// less than right" (-1) and "left is greater than right" (1) cannot happen.
+func (m Mutant) ImpossibleOrders() []int { return m.impossible }
 
 // DisplayName returns the label shown to users for this mutant: the mutator
 // name, falling back to Type for mutants deserialized from older reports.
@@ -198,10 +212,11 @@ func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
 	e.analyzer.SetBuildContext(bc)
 }
 
-// SetAllMutants makes the relational and logical mutators generate every
-// replacement operator instead of the minimal set that no test can tell
-// apart from them: a < b becomes <=, >, >=, ==, != and not <=, != and false,
-// and && and || are only swapped.
+// SetAllMutants makes the engine generate every mutant: the relational and
+// logical mutators use every replacement operator instead of the minimal set
+// that no test can tell apart from them (a < b becomes <=, >, >=, ==, != and
+// not <=, != and false, and && and || are only swapped), and no skip rule
+// applies.
 func (e *Engine) SetAllMutants(on bool) {
 	e.allMutants = on
 
@@ -215,11 +230,26 @@ func (e *Engine) SetAllMutants(on bool) {
 	}
 }
 
-// GenerateMutants generates all possible mutants for a given file.
+// Generation is the mutants of one file: those to test and those left out.
+type Generation struct {
+	Mutants []Mutant
+	// Skipped are the mutants a skip rule leaves out (see Mutant.SkippedBy).
+	Skipped []Mutant
+}
+
+// GenerateMutants returns the mutants of a given file that are to be tested.
 func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
+	generation, err := e.Generate(filePath)
+
+	return generation.Mutants, err
+}
+
+// Generate returns the mutants of a given file, those left out included. The
+// IDs do not depend on which are left out.
+func (e *Engine) Generate(filePath string) (Generation, error) {
 	fileInfo, err := e.analyzer.ParseFile(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to parse file: %w", err)
+		return Generation{}, fmt.Errorf("failed to parse file: %w", err)
 	}
 
 	// NewTypeChecker tolerates a nil TypeInfo: some mutation types (e.g. errorNilifyType)
@@ -228,6 +258,8 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 	typeChecker.SetAllMutants(e.allMutants)
 
 	var allMutants []Mutant
+
+	skips := newSkipper(fileInfo.FileAST, fileInfo.TypeInfo)
 
 	syntactic := syntacticStatements(fileInfo.FileAST)
 	valueBodies := valueFuncBodies(fileInfo.FileAST)
@@ -266,9 +298,19 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 					locate(fileInfo.FileSet, node, &mutants[i])
 
-					if typeChecker.IsValidMutation(node, mutants[i]) {
-						allMutants = append(allMutants, mutants[i])
+					if !typeChecker.IsValidMutation(node, mutants[i]) {
+						continue
 					}
+
+					if mutants[i].Type == conditionalBinaryType {
+						mutants[i].impossible = skips.impossibleOrders(node)
+					}
+
+					if !e.allMutants {
+						mutants[i].skippedBy = skips.rule(node, mutants[i])
+					}
+
+					allMutants = append(allMutants, mutants[i])
 				}
 			}
 		}
@@ -278,16 +320,33 @@ func (e *Engine) GenerateMutants(filePath string) ([]Mutant, error) {
 
 	src, err := os.ReadFile(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read file %s: %w", filePath, err)
+		return Generation{}, fmt.Errorf("failed to read file %s: %w", filePath, err)
 	}
 
 	allMutants = mergeDuplicates(src, filePath, allMutants)
 
-	// IDs are assigned last so that mutants merged into another do not count
-	// as an occurrence of their change.
+	// IDs are assigned after merging, so that mutants merged into another do
+	// not count as an occurrence of their change, and before any is left out,
+	// so that leaving one out does not rename another.
 	assignIDs(e.moduleRelative(filePath), functionSpans(fileInfo.FileSet, fileInfo.FileAST), allMutants)
 
-	return allMutants, nil
+	return sortOut(allMutants), nil
+}
+
+// sortOut separates the mutants to test from those that a skip rule leaves
+// out.
+func sortOut(mutants []Mutant) Generation {
+	var generation Generation
+
+	for _, m := range mutants {
+		if m.skippedBy != "" {
+			generation.Skipped = append(generation.Skipped, m)
+		} else {
+			generation.Mutants = append(generation.Mutants, m)
+		}
+	}
+
+	return generation
 }
 
 // GetFileSet returns the file set used by the engine.

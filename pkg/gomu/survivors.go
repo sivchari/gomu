@@ -261,30 +261,41 @@ func newSurvivorGenerator(root string, allMutants bool) (*survivorGenerator, err
 	return &survivorGenerator{root: root, engine: engine, allMutants: allMutants}, nil
 }
 
-// generate returns the mutants of one mutant set of the file at path, by ID.
-func (g *survivorGenerator) generate(path string, allMutants bool) map[string]mutation.Mutant {
+// generate returns the mutants of one mutant set of the file at path, by ID,
+// and the IDs of those left out of it on purpose.
+func (g *survivorGenerator) generate(path string, allMutants bool) (byID map[string]mutation.Mutant, leftOut map[string]bool) {
 	g.engine.SetAllMutants(allMutants)
 
-	byID := make(map[string]mutation.Mutant)
+	byID, leftOut = make(map[string]mutation.Mutant), make(map[string]bool)
 
-	if mutants, err := g.engine.GenerateMutants(path); err == nil {
-		for _, m := range mutants {
-			byID[m.ID] = m
-		}
+	generation, err := g.engine.Generate(path)
+	if err != nil {
+		return byID, leftOut
 	}
 
-	return byID
+	for _, m := range generation.Mutants {
+		byID[m.ID] = m
+	}
+
+	for _, m := range generation.Skipped {
+		leftOut[m.ID] = true
+	}
+
+	return byID, leftOut
 }
 
 // describe returns the survivors for the entries of one file.
 func (g *survivorGenerator) describe(file string, entries []results.Entry) []Survivor {
 	abs := filepath.Join(g.root, filepath.FromSlash(file))
 
-	var current, other map[string]mutation.Mutant
+	var (
+		current, other map[string]mutation.Mutant
+		leftOut        map[string]bool
+	)
 
 	src, readErr := os.ReadFile(abs)
 	if readErr == nil {
-		current = g.generate(abs, g.allMutants)
+		current, leftOut = g.generate(abs, g.allMutants)
 	}
 
 	survivors := make([]Survivor, 0, len(entries))
@@ -302,13 +313,18 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 			CoveredBy: append([]string{}, e.CoveredBy...),
 		}
 
+		// A skip rule has silenced it since.
+		if leftOut[e.ID] {
+			continue
+		}
+
 		m, ok := current[e.ID]
 		if !ok && readErr == nil && e.MinimalSet == g.allMutants {
 			// An earlier run of the other set left the entry. A mutant of only
 			// that set, of code that has not changed, is not what the last run
 			// asks about.
 			if other == nil {
-				other = g.generate(abs, !g.allMutants)
+				other, _ = g.generate(abs, !g.allMutants)
 			}
 
 			if _, found := other[e.ID]; found {

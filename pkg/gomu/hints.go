@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"slices"
 	"strings"
 
 	"github.com/sivchari/gomu/internal/mutation"
@@ -296,6 +297,11 @@ func relationalHint(m mutation.Mutant, x, y string) hint {
 	var differ []string
 
 	for _, c := range cases {
+		// len(x) is never below 0, and no uint8 above 255.
+		if slices.Contains(m.ImpossibleOrders(), c.order) {
+			continue
+		}
+
 		was, okWas := compareResult(m.Original, c.order)
 		now, okNow := compareResult(m.Mutated, c.order)
 
