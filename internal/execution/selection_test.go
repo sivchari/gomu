@@ -340,8 +340,10 @@ func TestSelection_StateLeftByAnEarlierTest(t *testing.T) {
 	}
 }
 
+// Same is given 1 by its test, so that "*" to "/" changes nothing there. The
+// factor is a variable: with a constant 1 the mutant would not be generated.
 const dependentSrc = addSrc + `
-func Same(x int) int { return x * 1 }
+func Same(x, by int) int { return x * by }
 `
 
 const dependentTest = `package m
@@ -354,7 +356,7 @@ func TestMake(t *testing.T) { made = 1 }
 
 // TestUse needs TestMake to have run, and fails alone.
 func TestUse(t *testing.T) {
-	if made != 1 || Add(1, 2) != 3 || Same(5) != 5 {
+	if made != 1 || Add(1, 2) != 3 || Same(5, 1) != 5 {
 		t.Fatal("TestUse")
 	}
 }
