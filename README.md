@@ -127,7 +127,7 @@ changes count, and a base that cannot be used is an error.
 | `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
 | `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
-| `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
+| `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
@@ -143,13 +143,14 @@ changes count, and a base that cannot be used is an error.
 |-----------|------------|-------------------|
 | 0 | the run succeeded and every threshold that applies is met | every given mutant was killed |
 | 1 | the quality gate is not met (unless `--fail-on-gate=false`) | at least one was `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` or `NOT_VIABLE` |
-| 2 | there is no result to trust: the tests of a package do not pass without any mutation, invalid flags, the run failed or was interrupted | they could not be run: an unknown ID, no stored results, code that changed since the mutant was recorded, or an `ERROR` |
+| 2 | there is no result to trust: the tests of a package do not pass without any mutation, invalid flags, an unknown package pattern, a `--base-branch` or `--base-sha` that cannot be used, the run failed or was interrupted | they could not be run: an unknown ID, no stored results, code that changed since the mutant was recorded, or an `ERROR` |
 
 `gomu survivors` exits 0, or 2 if it could not list them.
 
 A run that tested nothing has no mutation score: the reports say `nothing was tested` (`mutationScore` is `null` in
 JSON). It exits 2 if mutants ended in an error or a file could not be mutated, and 0 if there was nothing to test, such
-as a change to type declarations only.
+as a change to type declarations only, or code whose mutants are all [left out](#mutants-that-are-not-generated) or
+[ignored](#ignoring-mutants).
 
 ### Examples
 
@@ -501,13 +502,13 @@ with `--threshold` is enforced with or without `--ci-mode`. Without the flag, on
 ### Console Output
 ```
 Running mutation testing with the following settings:
-  Path: .
+  Packages: ./...
   CI Mode: true
   Workers: 4
   Timeout: 600 seconds
   Output: json
   Incremental: true
-  Base Branch: main
+  Engine: schemata
   Threshold: 80.0%
   Fail on Gate: true
 
@@ -563,7 +564,7 @@ with that belongs to the module (or to a `replace`d local directory), and the ve
 every other dependency; `go.mod`, `go.sum` and `go.work`; the package's `testdata`
 directory; the Go version, `GOOS`, `GOARCH`, `CGO_ENABLED`, `GOFLAGS`, the flags after
 `--`, and the gomu version and options that change a verdict (`--timeout`, `--engine`,
-`--select-tests`). A change to any of these reruns the package, and a change to a package
+`--select-tests`, `--all-mutants`). A change to any of these reruns the package, and a change to a package
 reruns the packages that import it.
 
 A mutant that every test runs (code that runs while the package is set up, or in a
@@ -586,7 +587,7 @@ The report covers every file of the run, reused results included. They are marke
 `"reused": true` in the JSON report, and the console says how many were taken over.
 
 `--incremental`, `--base-branch` and `--base-sha` only choose which files are in the run
-(the files changed against the base). They do not decide what is reused.
+(see [What a run mutates](#what-a-run-mutates)). They do not decide what is reused.
 
 ## Working with a coding agent
 
@@ -600,9 +601,10 @@ gomu survivors                 # 2. read the mutants the tests did not catch
 gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until it is KILLED
 ```
 
-`gomu survivors [path]` reads the stored results and runs no tests. It lists the mutants that
+`gomu survivors [packages]` reads the stored results and runs no tests. It lists the mutants that
 `SURVIVED` and those that are `NOT_COVERED` (no test runs their line), grouped by file and
-ordered by line. `path` limits the list to a directory or file. Each block gives the ID, where
+ordered by line. Packages, written as for `gomu run` (see [Choosing packages](#choosing-packages)),
+limit the list. Each block gives the ID, where
 the change is, the line before (`-`) and after (`+`) the change, the tests that run the line, and
 the command that checks it. `Change:` says in words what the mutant does and `Missing:` which
 test case would catch it. For comparisons and `&&` / `||` the case is derived exactly, by
