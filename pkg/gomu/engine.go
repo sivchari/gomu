@@ -561,7 +561,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 		gateErr = enforceThreshold(os.Stdout, summary, opts)
 	}
 
-	nothingErr := checkTested(os.Stdout, summary, outcome.unmutated)
+	nothingErr := checkTested(os.Stdout, summary, outcome)
 
 	if opts.Verbose {
 		log.Printf("Mutation testing completed in %v", time.Since(start))
@@ -598,6 +598,9 @@ type outcome struct {
 	reused  int
 	// unmutated is the number of files whose mutants could not be generated.
 	unmutated int
+	// leftOut is the number of mutants that the skip rules or //gomu:ignore
+	// comments keep out of the run.
+	leftOut int
 }
 
 // noFilesMessage says why a run has no file to mutate.
@@ -643,7 +646,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	e.executor.ForgetPackages()
 
-	unmutated := 0
+	unmutated, leftOut := 0, 0
 
 	for i, file := range files {
 		say("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
@@ -667,6 +670,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 
 		warnGeneration(generation)
+
+		leftOut += len(generation.Skipped) + len(generation.Ignored)
 
 		generated := only.keep(generation)
 
@@ -703,7 +708,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	if len(mutants) == 0 {
-		return &outcome{unmutated: unmutated}, e.checkPackages(ctx, dirs.sorted(), opts)
+		return &outcome{unmutated: unmutated, leftOut: leftOut}, e.checkPackages(ctx, dirs.sorted(), opts)
 	}
 
 	plan := e.planReuse(mutants, opts, scope, root)
@@ -755,7 +760,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	reused := plan.reused - e.discardVerdicts(plan.results)
 
-	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: reused, unmutated: unmutated}, nil
+	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: reused, unmutated: unmutated, leftOut: leftOut}, nil
 }
 
 // run runs the mutants of plan that were not taken over, and stores a package's

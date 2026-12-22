@@ -144,8 +144,7 @@ func packagesError(failures []report.PackageFailure) error {
 
 // checkTested says when a run tested nothing, so that it is not taken for a
 // pass, and returns an error when that was not for lack of mutants to test.
-// unmutated is the number of files that could not be mutated.
-func checkTested(w io.Writer, summary *report.Summary, unmutated int) error {
+func checkTested(w io.Writer, summary *report.Summary, out *outcome) error {
 	stats := summary.Statistics
 	if stats.Tested() > 0 {
 		return nil
@@ -159,11 +158,13 @@ func checkTested(w io.Writer, summary *report.Summary, unmutated int) error {
 	case stats.Errors > 0:
 		why = fmt.Sprintf("%d of %d mutant(s) ended in an error (-v and --output=json say why)", stats.Errors, summary.TotalMutants)
 		err = fmt.Errorf("%w: %s", ErrNothingTested, why)
-	case unmutated > 0:
-		why = fmt.Sprintf("%d file(s) could not be mutated", unmutated)
+	case out.unmutated > 0:
+		why = fmt.Sprintf("%d file(s) could not be mutated", out.unmutated)
 		err = fmt.Errorf("%w: %s", ErrNothingTested, why)
 	case summary.TotalMutants > 0:
 		why = "no mutant compiles"
+	case out.leftOut > 0:
+		why = fmt.Sprintf("all %d mutant(s) are left out by the skip rules or //gomu:ignore", out.leftOut)
 	default:
 		why = "the files have no code to mutate"
 	}

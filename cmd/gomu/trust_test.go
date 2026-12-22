@@ -371,6 +371,12 @@ func TestRun_NothingTestedHasNoScore(t *testing.T) {
 			code:  0,
 		},
 		{
+			name:  "every mutant ignored",
+			files: map[string]string{"good/good.go": "package good\n\n//gomu:ignore\nfunc Add(a, b int) int { return a + b }\n", "good/good_test.go": goodTest},
+			args:  []string{"--threshold=80"},
+			code:  0,
+		},
+		{
 			name:  "no mutant in ci mode",
 			files: map[string]string{"good/good.go": "package good\n\ntype T struct{}\n"},
 			args:  []string{"--ci-mode"},
