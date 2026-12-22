@@ -131,11 +131,21 @@ changes count, and a base that cannot be used is an error.
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
-| `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results. Exit code: 0 all killed, 1 one was not, 2 they could not be run (see below) |
+| `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results (see [Exit codes](#exit-codes)) |
 | `--output` | `console` | Output format (console, json, html, text) |
 | `--fail-on-gate` | `true` | Fail build when quality gate is not met |
 | `--include-generated` | `false` | Include files marked with the standard Go generated-code comment (`// Code generated ... DO NOT EDIT.`) as mutation targets |
 | `-v, --verbose` | `false` | Verbose output |
+
+### Exit codes
+
+| Exit code | `gomu run` | `gomu run --only` |
+|-----------|------------|-------------------|
+| 0 | the run succeeded and every threshold that applies is met | every given mutant was killed |
+| 1 | the quality gate is not met (unless `--fail-on-gate=false`) | at least one was `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` or `NOT_VIABLE` |
+| 2 | there is no result to trust: invalid flags, the run failed or was interrupted | they could not be run: an unknown ID, no stored results, code that changed since the mutant was recorded, or an `ERROR` |
+
+`gomu survivors` exits 0, or 2 if it could not list them.
 
 ### Examples
 
@@ -638,13 +648,8 @@ a1b2c3d4e5f6 KILLED by TestBelowEqual
 9f8e7d6c5b4a SURVIVED
 ```
 
-The exit code says whether all of them were killed, so a script or an agent can loop on it:
-
-| Exit code | Meaning |
-|-----------|---------|
-| 0 | every given mutant was killed |
-| 1 | at least one was `SURVIVED`, `NOT_COVERED`, `TIMED_OUT`, `NOT_VIABLE` or `ERROR` |
-| 2 | they could not be run: an unknown ID, no stored results, or code that changed since the mutant was recorded |
+The exit code says whether all of them were killed, so a script or an agent can loop on it
+(see [Exit codes](#exit-codes)).
 
 ## Contributing
 

@@ -356,8 +356,8 @@ func TestExitCode(t *testing.T) {
 	}{
 		{"success", nil, 0},
 		{"mutants remain", fmt.Errorf("mutation testing failed: %w", gomu.ErrMutantsRemain), exitMutantsRemain},
-		{"selected mutants could not be run", &runOnlyError{err: errors.New("unknown mutant ID")}, exitFailure},
-		{"any other error", errors.New("quality gate failed"), exitMutantsRemain},
+		{"quality gate not met", fmt.Errorf("mutation testing failed: %w", gomu.ErrQualityGate), exitMutantsRemain},
+		{"any other error", errors.New("unknown mutant ID"), exitFailure},
 	}
 
 	for _, tt := range tests {

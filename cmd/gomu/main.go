@@ -69,6 +69,10 @@ nothing, or there is nothing to compare with, all of them are. --base-branch or
   gomu run
   gomu run ./pkg/parser ./internal/...
 
+The exit code is 0 when the run succeeded, 1 when the quality gate is not met
+(or a mutant of --only was not killed) and 2 when gomu could not tell: it did
+not run, or it could not test the mutants.
+
 Flags placed after -- are forwarded to "go test" verbatim (and, for the
 flags go build also understands such as -tags or -race, to the compile
 check that precedes it):
@@ -85,7 +89,7 @@ This runs only those mutants, whatever is stored for them, prints one line each
 ("a1b2c3d4e5f6 KILLED by TestCount" or "a1b2c3d4e5f6 SURVIVED") and updates only
 their results in .gomu/. The exit code is 0 if all of them were killed, 1 if at
 least one was not, and 2 if they could not be run (unknown ID, no stored
-results, code that changed since).
+results, code that changed since, tests that do not pass).
 
 By default each package is built once, with every mutant it can switch at run
 time compiled in (--engine=schemata). Mutants that cannot be switched, such as
@@ -265,17 +269,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		AllMutants:       allMutants,
 	}
 
-	if err := runWith(cmd, paths, opts); err != nil {
-		// A run of selected mutants is driven by scripts and agents: tell
-		// apart the mutants that survived from a run that did not happen.
-		if len(only) > 0 && !errors.Is(err, gomu.ErrMutantsRemain) {
-			return &runOnlyError{err: err}
-		}
-
-		return err
-	}
-
-	return nil
+	return runWith(cmd, paths, opts)
 }
 
 // runWith runs mutation testing with opts.
@@ -292,34 +286,25 @@ func runWith(cmd *cobra.Command, paths []string, opts *gomu.RunOptions) error {
 	return nil
 }
 
-// Exit codes. gomu run --only uses all three; other commands use only 0 and
-// exitMutantsRemain.
+// Exit codes, the same for every command.
 const (
-	// exitMutantsRemain: a mutant was not killed, or the run failed.
+	// exitMutantsRemain: the run completed and its verdict is negative: the
+	// quality gate is not met, or a mutant of gomu run --only was not killed.
 	exitMutantsRemain = 1
-	// exitFailure: the mutants of gomu run --only could not be run.
+	// exitFailure: there is no verdict to trust: gomu could not run, or it
+	// could not test the mutants.
 	exitFailure = 2
 )
 
-// runOnlyError marks a failure of gomu run --only that is not a mutant that
-// survived, such as an unknown ID.
-type runOnlyError struct{ err error }
-
-func (e *runOnlyError) Error() string { return e.err.Error() }
-
-func (e *runOnlyError) Unwrap() error { return e.err }
-
 // exitCode returns the exit code for the error of a command.
 func exitCode(err error) int {
-	var failure *runOnlyError
-
 	switch {
 	case err == nil:
 		return 0
-	case errors.As(err, &failure):
-		return exitFailure
-	default:
+	case errors.Is(err, gomu.ErrMutantsRemain), errors.Is(err, gomu.ErrQualityGate):
 		return exitMutantsRemain
+	default:
+		return exitFailure
 	}
 }
 
