@@ -51,6 +51,8 @@ type reusePlan struct {
 	// partial is set when the run decides only some mutants of its files, so
 	// that storing its results must not drop the entries of the others.
 	partial bool
+	// allMutants is the mutant set the run generates.
+	allMutants bool
 }
 
 // optionsKey describes the options of a run that can change a verdict, for the
@@ -87,6 +89,8 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
 		partial: len(opts.Only) > 0,
+
+		allMutants: opts.AllMutants,
 	}
 
 	// Saved with the first package: it says which set survivors and run --only
@@ -268,7 +272,9 @@ func (plan *reusePlan) packageEntries(p *packageRun, root string) []results.Entr
 		}
 
 		if r := plan.results[i]; results.Reusable(r.Status) {
-			entries = append(entries, newEntry(root, r, p.inputs))
+			entry := newEntry(root, r, p.inputs)
+			entry.MinimalSet = !plan.allMutants
+			entries = append(entries, entry)
 		}
 	}
 
