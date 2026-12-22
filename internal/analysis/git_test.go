@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -328,14 +329,15 @@ package main
 `,
 	})
 
-	t.Run("returns changed Go source files only", func(t *testing.T) {
+	// util_test.go changed, so the whole package is selected, main.go included.
+	t.Run("returns changed Go source files and the packages of changed tests", func(t *testing.T) {
 		files, err := NewGitIntegration(tmpDir).GetChangedFilesSince(baseSHA)
 		if err != nil {
 			t.Fatalf("GetChangedFilesSince: %v", err)
 		}
 
-		want := []string{filepath.Join(tmpDir, "util.go")}
-		if len(files) != len(want) || files[0] != want[0] {
+		want := []string{filepath.Join(tmpDir, "main.go"), filepath.Join(tmpDir, "util.go")}
+		if !slices.Equal(files, want) {
 			t.Errorf("GetChangedFilesSince = %v, want %v", files, want)
 		}
 	})
@@ -349,8 +351,8 @@ package main
 			t.Fatalf("GetChangedFilesSince: %v", err)
 		}
 
-		if len(files) != 2 {
-			t.Errorf("expected util.go and client.go, got %v", files)
+		if len(files) != 3 {
+			t.Errorf("expected client.go, main.go and util.go, got %v", files)
 		}
 	})
 
@@ -363,8 +365,8 @@ package main
 			t.Fatalf("GetChangedFilesSince: %v", err)
 		}
 
-		if len(files) != 0 {
-			t.Errorf("expected no files, got %v", files)
+		if !slices.Equal(files, []string{filepath.Join(tmpDir, "main.go")}) {
+			t.Errorf("expected main.go only, got %v", files)
 		}
 	})
 

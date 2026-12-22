@@ -119,24 +119,50 @@ func (g *GitIntegration) changedGoFiles(rev string, worktree bool) ([]string, er
 
 	scope := g.targets()
 	goFiles := []string{}
-
-	for _, file := range changed {
-		if !IsGoSourceFile(file) {
-			continue
-		}
-
-		absPath := filepath.Join(g.workDir, file)
-
-		if _, err := os.Stat(absPath); err != nil {
-			continue
-		}
-
-		if scope.Contains(absPath) && g.isMutationTarget(scope, absPath) {
+	add := func(absPath string) {
+		if _, err := os.Stat(absPath); err == nil && scope.Contains(absPath) && g.isMutationTarget(scope, absPath) {
 			goFiles = append(goFiles, absPath)
 		}
 	}
 
-	return goFiles, nil
+	for _, file := range changed {
+		absPath := filepath.Join(g.workDir, file)
+
+		switch {
+		case IsGoTestFile(file):
+			// What the tests of a package catch changed, so all of it counts.
+			for _, source := range packageSources(filepath.Dir(absPath)) {
+				add(source)
+			}
+		case IsGoSourceFile(file):
+			add(absPath)
+		}
+	}
+
+	slices.Sort(goFiles)
+
+	return slices.Compact(goFiles), nil
+}
+
+// packageSources returns the Go source files of the package in dir, none if
+// the directory is gone. Like the go command it passes over names that start
+// with "_" or ".".
+func packageSources(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+
+	var files []string
+
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() && IsGoSourceFile(name) && !strings.HasPrefix(name, "_") && !strings.HasPrefix(name, ".") {
+			files = append(files, filepath.Join(dir, name))
+		}
+	}
+
+	return files
 }
 
 // changedNames returns the names of the files that changed, relative to the
