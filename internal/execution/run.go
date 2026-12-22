@@ -432,7 +432,7 @@ type pkgRun struct {
 	// baselineFailed is set when the tests of g fail with no mutant on.
 	baselineFailed atomic.Bool
 	// goLimit is how long a mutant built on its own may run, from how long
-	// "go test" took on the original package.
+	// "go test" took on the original package. It is zero until that run passed.
 	goLimit time.Duration
 }
 
@@ -480,11 +480,16 @@ func (r *run) limit(baseline time.Duration) time.Duration {
 // on their own. Otherwise every mutant of g still open is reported as an
 // error, since a failure that was there before the mutation kills nothing.
 func (r *run) goBaseline(g *pkgRun) bool {
+	if g.goLimit > 0 {
+		return true
+	}
+
 	base := r.runGoBaseline(g)
 
 	switch {
 	case base.Status == mutation.StatusSurvived:
 		g.goLimit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+		r.e.markPassed(g.dir)
 
 		return true
 	case r.ctx.Err() != nil:
@@ -523,6 +528,10 @@ func (r *run) runGoBaseline(g *pkgRun) mutation.Result {
 // the package's tests do not pass on the original code (base is that run).
 func (r *run) failPackage(g *pkgRun, base mutation.Result, engine string) {
 	r.e.stats.baselineFailures.Add(1)
+
+	if base.Error != errNoTestRan {
+		r.e.markFailed(g.dir, base)
+	}
 
 	reason := "the tests of the package do not pass without any mutation (" + string(base.Status)
 	if base.Error != "" {
@@ -648,47 +657,63 @@ func (r *run) build(g *pkgRun) {
 
 	plan, planErr := r.plan(g, viable)
 
-	if plan != nil && !plan.noTests && r.selecting {
-		r.baselineAndRecord(g, plan, func() { r.dispatch(g, plan, planErr, viable, other, reasons) })
-
-		return
+	// next runs the mutants once the baseline is known. A package whose
+	// rewritten form fails its tests while the original passes them has its
+	// mutants built one by one.
+	next := func(base mutation.Result) {
+		switch {
+		case base.Status == mutation.StatusSurvived:
+			r.dispatch(g, plan, planErr, viable, other, reasons)
+		case r.originalPasses(g, base):
+			r.dispatch(g, nil, "the tests do not pass with the mutants switched in", viable, other, reasons)
+		default:
+			// Every mutant of the package has been reported, and nothing is
+			// left to run.
+			_ = os.RemoveAll(g.stageDir)
+		}
 	}
 
-	if plan != nil && !plan.noTests && !r.baseline(g, plan) {
-		// The tests do not pass on the original code: every mutant of the
-		// package has been reported, and nothing is left to run.
-		_ = os.RemoveAll(g.stageDir)
+	switch {
+	case plan == nil || plan.noTests:
+		r.dispatch(g, plan, planErr, viable, other, reasons)
+	case r.selecting:
+		r.baselineAndRecord(g, plan, next)
+	default:
+		next(r.baseline(g, plan))
+	}
+}
 
-		return
+// originalPasses reports whether the tests of g pass on the original code after
+// base, the run of its rewritten form, did not. Where they do not, every mutant
+// of g still open has been reported as an error.
+func (r *run) originalPasses(g *pkgRun, base mutation.Result) bool {
+	switch {
+	case r.ctx.Err() != nil:
+		return false
+	case base.Status == mutation.StatusTimedOut, base.Error == errNoTestRan:
+		// Running them again would take as long, or select no test again.
+		r.failPackage(g, base, string(ModeSchemata))
+
+		return false
 	}
 
-	r.dispatch(g, plan, planErr, viable, other, reasons)
+	return r.goBaseline(g)
 }
 
 // baselineAndRecord runs the baseline of g while its tests are recorded by
-// other workers, and calls next once both are done, unless the baseline failed.
-func (r *run) baselineAndRecord(g *pkgRun, plan *builtPlan, next func()) {
+// other workers, and calls next with the baseline once both are done.
+func (r *run) baselineAndRecord(g *pkgRun, plan *builtPlan, next func(mutation.Result)) {
 	var (
-		pending    atomic.Int64
-		baselineOK bool
+		pending atomic.Int64
+		base    mutation.Result
 	)
 
 	pending.Store(2)
 
 	join := func() {
-		if pending.Add(-1) != 0 {
-			return
+		if pending.Add(-1) == 0 {
+			next(base)
 		}
-
-		if !baselineOK {
-			// The tests do not pass on the original code: every mutant of
-			// the package has been reported, and nothing is left to run.
-			_ = os.RemoveAll(g.stageDir)
-
-			return
-		}
-
-		next()
 	}
 
 	r.recordThen(g, plan, func(sel *selection) {
@@ -697,8 +722,8 @@ func (r *run) baselineAndRecord(g *pkgRun, plan *builtPlan, next func()) {
 		join()
 	})
 
-	baselineOK = r.baseline(g, plan)
-	if !baselineOK {
+	base = r.baseline(g, plan)
+	if base.Status != mutation.StatusSurvived {
 		g.baselineFailed.Store(true)
 	}
 
@@ -718,6 +743,8 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 	case plan.noTests:
 		// "go test" has nothing to run in such a package, whichever way its
 		// mutants are built.
+		r.e.markPassed(g.dir)
+
 		for _, k := range viable {
 			i := g.members[k]
 
@@ -978,11 +1005,10 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	return bin, nil
 }
 
-// baseline runs the tests of the rewritten package with no mutant on. It
-// returns true when they pass, and sets the time limit of the package's
-// switched mutants from how long they took. Otherwise every mutant of g still
-// open is reported as an error.
-func (r *run) baseline(g *pkgRun, plan *builtPlan) bool {
+// baseline runs the tests of the rewritten package with no mutant on, and
+// returns that run. When they pass it sets the time limit of the package's
+// switched mutants from how long they took.
+func (r *run) baseline(g *pkgRun, plan *builtPlan) mutation.Result {
 	base := r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
 		return r.runBinary(PhaseBaseline, binaryRun{
 			bin:        plan.bin,
@@ -998,17 +1024,10 @@ func (r *run) baseline(g *pkgRun, plan *builtPlan) bool {
 	if base.Status == mutation.StatusSurvived {
 		plan.limit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
 		plan.memory = r.e.memoryBound(g.dir)
-
-		return true
+		r.e.markPassed(g.dir)
 	}
 
-	if r.ctx.Err() != nil {
-		return false
-	}
-
-	r.failPackage(g, base, string(ModeSchemata))
-
-	return false
+	return base
 }
 
 // runSwitched runs the test binary of g with the mutant i, whose ID is id and

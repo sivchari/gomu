@@ -147,7 +147,16 @@ func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) 
 		return runErr
 	}
 
-	return reportOnly(os.Stdout, ids, outcome.results)
+	err = reportOnly(os.Stdout, ids, outcome.results)
+
+	failures := packageFailures(e.executor.Failures(), opts.Timeout)
+	writePackageFailures(os.Stdout, failures)
+
+	if failed := packagesError(failures); failed != nil {
+		return failed
+	}
+
+	return err
 }
 
 // reportOnly writes one line for each of ids, in order. It returns an error

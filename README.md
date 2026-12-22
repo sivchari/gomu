@@ -143,7 +143,7 @@ changes count, and a base that cannot be used is an error.
 |-----------|------------|-------------------|
 | 0 | the run succeeded and every threshold that applies is met | every given mutant was killed |
 | 1 | the quality gate is not met (unless `--fail-on-gate=false`) | at least one was `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` or `NOT_VIABLE` |
-| 2 | there is no result to trust: invalid flags, the run failed or was interrupted | they could not be run: an unknown ID, no stored results, code that changed since the mutant was recorded, or an `ERROR` |
+| 2 | there is no result to trust: the tests of a package do not pass without any mutation, invalid flags, the run failed or was interrupted | they could not be run: an unknown ID, no stored results, code that changed since the mutant was recorded, or an `ERROR` |
 
 `gomu survivors` exits 0, or 2 if it could not list them.
 
@@ -264,8 +264,14 @@ testdata/
   flag leaves the choice of tests to you, and then every test runs for each mutant.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
-  If they fail, every mutant of the package is reported `ERROR`: nothing is counted as killed by a failure that was there
-  before. The baseline's duration sets the time limit of the mutants.
+  If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
+  counted as killed by a failure that was there before. gomu names the package, says why and shows the first lines of the
+  output, still tests the other packages, and exits 2 whatever the score and the threshold. If the tests pass on the
+  original code but not with the mutants switched in, the package's mutants are built one by one instead. A package
+  whose results are all reused is checked with a plain `go test`, so reused results never hide tests that stopped
+  passing; Go's test cache answers when nothing the tests read has changed, so this does not see changes outside what
+  that cache tracks, such as a service the tests call (`--fresh` runs everything). The baseline's duration sets the time
+  limit of the mutants.
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
   SIGINT or SIGTERM the group is killed with `SIGKILL`, children included (on Windows, with `taskkill /T`). A second
   signal ends gomu at once. A process that leaves the group (`setsid`) is not reached.

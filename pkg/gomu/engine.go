@@ -535,20 +535,26 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	summary := e.buildSummary(analysisResults, outcome, start)
+	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
 
 	if err := e.reporter.Generate(summary); err != nil {
 		return fmt.Errorf("failed to generate report: %w", err)
 	}
 
-	if err := e.handleCIWorkflow(ctx, summary, opts); err != nil {
-		return err
-	}
+	writePackageFailures(os.Stdout, summary.PackageFailures)
+
+	gateErr := e.handleCIWorkflow(ctx, summary, opts)
 
 	if opts.Verbose {
 		log.Printf("Mutation testing completed in %v", time.Since(start))
 	}
 
-	return nil
+	// A run that could not test a package fails whatever the gate says.
+	if err := packagesError(summary.PackageFailures); err != nil {
+		return err
+	}
+
+	return gateErr
 }
 
 // fileMutants is the share of a run's mutants that belongs to one file.
@@ -608,6 +614,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	)
 
 	shares := make([]*fileMutants, 0, len(files))
+	// dirs are the packages whose tests have to pass for the run to count.
+	dirs := make(dirSet)
+
+	e.executor.ForgetPackages()
 
 	for i, file := range files {
 		say("[%d/%d] %s ", i+1, totalFiles, filepath.Base(file))
@@ -619,6 +629,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		generation, err := e.mutator.Generate(file)
 		if err != nil {
 			say("(error: %v)\n", err)
+			dirs.add(file)
 
 			if opts.Verbose {
 				log.Printf("Warning: failed to generate mutants for %s: %v", file, err)
@@ -647,6 +658,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			log.Printf("Generated %d mutants for %s", len(generated), file)
 		}
 
+		dirs.add(file)
+
 		share := &fileMutants{file: file, first: len(mutants), count: len(generated)}
 		shares = append(shares, share)
 
@@ -662,12 +675,17 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	if len(mutants) == 0 {
-		return &outcome{}, nil
+		return &outcome{}, e.checkPackages(ctx, dirs.sorted(), opts)
 	}
 
 	plan := e.planReuse(mutants, opts, scope, root)
 
 	e.refreshReused(plan, root, opts.Verbose)
+
+	// Nothing that was reused hides tests that do not pass any more.
+	if err := e.checkPackages(ctx, plan.fullyReused(), opts); err != nil {
+		return &outcome{mutants: len(mutants)}, err
+	}
 
 	for i, r := range plan.results {
 		owner[i].pending.Add(1)
@@ -690,7 +708,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	for _, share := range shares {
-		if share.pending.Load() == 0 && len(opts.Only) == 0 {
+		if share.pending.Load() == 0 && len(opts.Only) == 0 && !e.failedOf(share.file) {
 			fmt.Printf("%s -> %d/%d killed (reused)\n", filepath.Base(share.file), share.killed.Load(), share.count)
 		}
 	}
@@ -701,7 +719,15 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 	}
 
-	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: plan.reused}, nil
+	// A package none of whose mutants got as far as a test run has had no
+	// baseline either.
+	if err := e.checkPackages(ctx, dirs.sorted(), opts); err != nil {
+		return &outcome{mutants: len(mutants)}, err
+	}
+
+	reused := plan.reused - e.discardVerdicts(plan.results)
+
+	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: reused}, nil
 }
 
 // run runs the mutants of plan that were not taken over, and stores a package's
@@ -725,7 +751,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 			share.killed.Add(1)
 		}
 
-		if share.pending.Add(-1) == 0 && len(opts.Only) == 0 {
+		if share.pending.Add(-1) == 0 && len(opts.Only) == 0 && !e.failedOf(share.file) {
 			fmt.Printf("%s -> %d/%d killed\n", filepath.Base(share.file), share.killed.Load(), share.count)
 		}
 
@@ -799,10 +825,6 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 
 	if stats.BuildFailures > 0 {
 		fmt.Printf("Warning: %d package(s) did not build with their mutants switched in; their mutants ran one by one\n", stats.BuildFailures)
-	}
-
-	if stats.BaselineFailures > 0 {
-		fmt.Printf("Warning: the tests of %d package(s) fail without any mutation; their mutants are reported as errors\n", stats.BaselineFailures)
 	}
 
 	if stats.Selected > 0 || stats.SelectionFailures > 0 {
@@ -1132,5 +1154,7 @@ func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
 		KilledMutants: killedMutants,
 		Duration:      summary.Duration,
 		Statistics:    summary.Statistics,
+
+		PackageFailures: summary.PackageFailures,
 	}
 }
