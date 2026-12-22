@@ -24,6 +24,7 @@ const maxHintText = 40
 
 // Mutator types and constants that more than one place refers to.
 const (
+	typeConditional    = "conditional_binary"
 	typeEmptyBlock     = "empty_block"
 	typeSwitchCaseBody = "switch_case_body_removal"
 	boolTrue           = "true"
@@ -135,7 +136,7 @@ func (r *sourceReader) describe(m mutation.Mutant, function string) (hint, bool)
 	}
 
 	switch m.Type {
-	case "conditional_binary":
+	case typeConditional:
 		if e, ok := r.node.(*ast.BinaryExpr); ok {
 			return relationalHint(m, r.text(e.X), r.text(e.Y)), true
 		}
