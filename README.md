@@ -100,7 +100,8 @@ gomu: testing 120/412 (29%), 7 survivors, 1m12s, about 3m left
 ```
 
 The report starts with the score, lists a few of the places the tests did not catch and the
-command to go on with. `-v` adds the per-file results and how the mutants were built and run.
+command to go on with. `-v` adds the per-file results, how the mutants were built and run, and a table of where the time went: each step, when
+it ran, and how long the workers were idle.
 
 ### Choosing packages
 

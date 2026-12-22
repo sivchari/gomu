@@ -23,6 +23,7 @@ import (
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 	"github.com/sivchari/gomu/internal/results"
+	"github.com/sivchari/gomu/internal/timing"
 )
 
 // Engine is the main mutation testing engine.
@@ -49,6 +50,8 @@ type Engine struct {
 	progress *progress
 	// stored counts the verdicts of the current run that are in the store.
 	stored int
+	// timing records where the time of a run goes, with -v.
+	timing *timing.Recorder
 }
 
 // RunOptions contains options for running mutation testing.
@@ -383,7 +386,11 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	e.incrementalAnalyzer.SetBaseSHA(opts.BaseSHA)
 	e.incrementalAnalyzer.SetScope(e.scope)
 
+	done := e.timing.Start("load")
 	buildCtx, err := e.loadBuildContext(dir, opts)
+
+	done()
+
 	if err != nil {
 		return nil, nil, err
 	}
@@ -391,7 +398,11 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 	e.incrementalAnalyzer.SetBuildContext(buildCtx)
 
 	// Perform incremental analysis
+	done = e.timing.Start("analyze")
 	analysisResults, err := e.incrementalAnalyzer.AnalyzeFiles()
+
+	done()
+
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to analyze files: %w", err)
 	}
@@ -530,6 +541,13 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	e.mutator.SetRoot(root)
 
+	e.timing = nil
+	if opts.Verbose && !opts.DryRun {
+		e.timing = timing.New()
+	}
+
+	e.executor.SetTiming(e.timing)
+
 	if !opts.DryRun {
 		e.progress = startProgress(opts.Progress, opts.Verbose)
 		defer e.progress.close()
@@ -588,6 +606,11 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	writePackageFailures(os.Stdout, summary.PackageFailures)
 
 	gateErr := e.handleCIWorkflow(ctx, summary, opts)
+
+	if len(opts.Only) == 0 {
+		e.timing.Write(os.Stdout, opts.Workers)
+	}
+
 	if !opts.CIMode {
 		gateErr = enforceThreshold(os.Stdout, summary, opts)
 	}
@@ -709,7 +732,11 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			log.Printf("Processing file: %s", file)
 		}
 
+		done := e.timing.Start("generate")
 		generation, err := e.mutator.Generate(file)
+
+		done()
+
 		if err != nil {
 			say("(error: %v)\n", err)
 			dirs.add(file)
@@ -765,7 +792,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	e.progress.setPhase("comparing with earlier results")
 
+	done := e.timing.Start("plan reuse")
 	plan := e.planReuse(mutants, opts, scope, root)
+
+	done()
 
 	// Saved before any verdict: it says which mutant set the verdicts that
 	// follow are of, should the run not get to save again.

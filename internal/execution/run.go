@@ -86,6 +86,8 @@ func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
 		b.dir = dir
 
+		defer r.e.timing.Start(phase.String())()
+
 		return runTestBinary(r.ctx, b)
 	})
 
@@ -310,6 +312,8 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 		onResult: onResult,
 		sched:    newScheduler(),
 	}
+
+	r.sched.timing = e.timing
 
 	for i, m := range mutants {
 		r.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
@@ -588,6 +592,8 @@ func (r *run) runGoBaseline(g *pkgRun) mutation.Result {
 	args = append(append(args, r.e.testArgs...), ".")
 
 	return r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+		defer r.e.timing.Start("go test baseline")()
+
 		return r.e.goTest(r.ctx, g.dir, args, time.Duration(r.timeout)*time.Second, memoryEnv+"="+strconv.FormatInt(bound, 10))
 	})
 }
@@ -672,6 +678,8 @@ func (r *run) check(g *pkgRun, k int) {
 
 		return
 	}
+
+	defer r.e.timing.Start("compile check")()
 
 	i := g.members[k]
 	m := r.mutants[i]
@@ -967,7 +975,11 @@ func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 		inputs[n] = schemata.Input{Index: k, Path: g.paths[k], Mutant: r.mutants[g.members[k]]}
 	}
 
+	done := r.e.timing.Start("rewrite")
 	rewritten, err := schemata.Build(pkg, inputs, opts...)
+
+	done()
+
 	if err != nil {
 		return nil, "the package cannot be rewritten: " + strings.TrimPrefix(err.Error(), "schemata: ")
 	}
@@ -1055,7 +1067,11 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 
 	r.e.stats.builds.Add(1)
 
+	done := r.e.timing.Start("build")
 	bin, output, err := r.e.compileTests(r.ctx, g.dir, overlayPath, stage)
+
+	done()
+
 	if err != nil {
 		return "", fmt.Errorf("go test -c failed: %s: %w", firstLine(output), err)
 	}
@@ -1108,7 +1124,10 @@ func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original f
 		defer r.e.gate.acquire(r.e.memoryBound(at))()
 
 		start := time.Now()
+		done := r.e.timing.Start(PhaseCopy.String())
 		res := runTestBinary(r.ctx, run)
+
+		done()
 
 		r.e.stats.phases[PhaseCopy].runs.Add(1)
 		r.e.stats.phases[PhaseCopy].nanos.Add(int64(time.Since(start)))

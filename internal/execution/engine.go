@@ -21,6 +21,7 @@ import (
 	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/timing"
 )
 
 // Engine runs the tests of mutants, either by building each package once with
@@ -49,6 +50,8 @@ type Engine struct {
 	copies  copies
 	// gate bounds the memory of the test processes that run at once.
 	gate *memoryGate
+	// timing records where the time of a run goes; nil records nothing.
+	timing *timing.Recorder
 	// memory maps a package directory to the int64 bound on the memory of the
 	// runs of its mutants, which its baseline finds (see measureMemory).
 	memory sync.Map
@@ -99,6 +102,11 @@ func (e *Engine) SetCompileChecker(c *compilecheck.Checker) {
 func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
 	e.bc = bc
 	e.checker = compilecheck.New(bc)
+}
+
+// SetTiming makes runs record in r what they spend their time on.
+func (e *Engine) SetTiming(r *timing.Recorder) {
+	e.timing = r
 }
 
 // Close cleans up the execution engine.
@@ -223,7 +231,11 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 
 	cmd := e.goCommand(ctx, compileDir, args)
 
+	done := e.timing.Start("go build check")
 	output, err := cmd.CombinedOutput()
+
+	done()
+
 	if err == nil {
 		return nil
 	}
@@ -305,6 +317,7 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 		fallthrough
 	default:
 		defer e.gate.acquire(e.memoryBound(dir))()
+		defer e.timing.Start("go test mutant")()
 
 		result = e.goTest(parent, dir, goTestArgs(overlayPath, e.testArgs), timeout, env...)
 	}
@@ -324,7 +337,11 @@ func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage stri
 	defer cancel()
 
 	start := time.Now()
+	built := e.timing.Start("overlay build")
 	bin, output, err := e.compileTests(ctx, dir, overlayPath, stage)
+
+	built()
+
 	result.ExecutionTime = time.Since(start).Milliseconds()
 
 	switch {
@@ -345,6 +362,8 @@ func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage stri
 		result.Output = "no test files"
 	default:
 		result = e.inPackage(dir, func(at string) mutation.Result {
+			defer e.timing.Start("overlay mutant")()
+
 			return runTestBinary(parent, binaryRun{
 				bin:        bin,
 				dir:        at,
