@@ -73,8 +73,9 @@ func (g *GitIntegration) IsGitRepository() bool {
 	}
 }
 
-// GetChangedFiles returns the changed files compared to the base branch, or to
-// the default branch when baseBranch is empty.
+// GetChangedFiles returns the files changed since HEAD left the base branch, or
+// the default branch when baseBranch is empty, uncommitted and untracked ones
+// included.
 func (g *GitIntegration) GetChangedFiles(baseBranch string) ([]string, error) {
 	if !g.IsGitRepository() {
 		return nil, fmt.Errorf("not a git repository")
@@ -85,7 +86,7 @@ func (g *GitIntegration) GetChangedFiles(baseBranch string) ([]string, error) {
 		return nil, fmt.Errorf("failed to get merge base: %w", err)
 	}
 
-	return g.changedGoFiles(context.Background(), commit)
+	return g.changedGoFiles(commit, true)
 }
 
 // GetChangedFilesSince returns the Go files changed between baseSHA and HEAD.
@@ -104,18 +105,14 @@ func (g *GitIntegration) GetChangedFilesSince(baseSHA string) ([]string, error) 
 		}
 	}
 
-	return g.changedGoFiles(context.Background(), baseSHA)
+	return g.changedGoFiles(baseSHA, false)
 }
 
-// changedGoFiles returns the eligible Go source files changed between rev and HEAD
-// as absolute paths.
-func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]string, error) {
-	// --relative: names relative to the work directory, not to the repository,
-	// and only of what is below it.
-	diffCmd := exec.CommandContext(ctx, "git", "diff", "--name-only", "--relative", "--no-renames", "-z", rev, "HEAD")
-	diffCmd.Dir = g.workDir
-
-	output, err := diffCmd.Output()
+// changedGoFiles returns the eligible Go source files changed since rev, as
+// absolute paths. With worktree it compares rev with the files as they are on
+// disk, untracked ones included, and otherwise with HEAD.
+func (g *GitIntegration) changedGoFiles(rev string, worktree bool) ([]string, error) {
+	changed, err := g.changedNames(rev, worktree)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get changed files: %w", err)
 	}
@@ -123,7 +120,7 @@ func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]stri
 	scope := g.targets()
 	goFiles := []string{}
 
-	for _, file := range strings.Split(string(output), "\x00") {
+	for _, file := range changed {
 		if !IsGoSourceFile(file) {
 			continue
 		}
@@ -140,6 +137,34 @@ func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]stri
 	}
 
 	return goFiles, nil
+}
+
+// changedNames returns the names of the files that changed, relative to the
+// work directory and only of what lies below it.
+func (g *GitIntegration) changedNames(rev string, worktree bool) ([]string, error) {
+	// --relative: git otherwise names files from the root of the repository.
+	diff := []string{"diff", "--name-only", "--relative", "--no-renames", "-z", rev}
+	if !worktree {
+		diff = append(diff, "HEAD")
+	}
+
+	out, err := g.output(append(diff, "--")...)
+	if err != nil {
+		return nil, err
+	}
+
+	names := strings.Split(out, "\x00")
+
+	if worktree {
+		untracked, err := g.output("ls-files", "--others", "--exclude-standard", "-z")
+		if err != nil {
+			return nil, err
+		}
+
+		names = append(names, strings.Split(untracked, "\x00")...)
+	}
+
+	return names, nil
 }
 
 // isMutationTarget reports whether a Go source file passes .gomuignore, the

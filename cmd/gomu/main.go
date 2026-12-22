@@ -102,7 +102,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
 	cmd.Flags().Bool("incremental", true, "only run files changed against the base branch; false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
 	cmd.Flags().String("base-branch", "", "base branch for incremental analysis (default: origin/HEAD, else main, else master)")
-	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, changed files are computed with a tree diff against it, so no git history is needed")
+	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, the files changed between it and HEAD (commits only, not the working tree) are computed with a tree diff, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
 	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")

@@ -107,7 +107,8 @@ modules inside the tree are left out. Naming one of them, or something inside it
 
 ### What a run mutates
 
-`gomu run` mutates the Go files you changed since the default branch. If you changed none, or
+`gomu run` mutates the Go files you changed since the default branch, uncommitted and untracked
+ones included (with `--base-sha`, which is meant for CI, only committed ones). If you changed none, or
 there is nothing to compare with (no Git, no default branch, a shallow clone without it), it
 mutates everything and says so; results of unchanged code are reused, so that costs little
 after the first time. When you name the base with `--base-branch` or `--base-sha`, only the
@@ -126,7 +127,7 @@ changes count, and a base that cannot be used is an error.
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run files changed against the base branch; `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
-| `--base-sha` | | Base commit SHA for incremental analysis. Changed files are computed with a tree diff against it, so no git history is needed; takes precedence over `--base-branch` |
+| `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results. Exit code: 0 all killed, 1 one was not, 2 they could not be run (see below) |
 | `--output` | `console` | Output format (console, json, html, text) |
