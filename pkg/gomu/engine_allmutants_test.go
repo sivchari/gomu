@@ -41,7 +41,7 @@ func TestNewEngine_AllMutants(t *testing.T) {
 		got := 0
 
 		for _, m := range mutants {
-			if m.Type == "conditional_binary" {
+			if m.Type == typeConditional {
 				got++
 			}
 		}
@@ -86,7 +86,7 @@ func Huge(x float64) bool {
 	seen := 0
 
 	for _, r := range run.summary.Results {
-		if r.Mutant.Type != "conditional_binary" || r.Mutant.Mutated != "false" {
+		if r.Mutant.Type != typeConditional || r.Mutant.Mutated != "false" {
 			continue
 		}
 
