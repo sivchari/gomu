@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,9 @@ type Engine struct {
 	// tracked maps a package directory to its test files; the functions of
 	// these packages are recorded.
 	tracked map[string][]string
+	// memory maps a package directory to the int64 bound on the memory of the
+	// runs of its mutants, which its baseline finds (see measureMemory).
+	memory sync.Map
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
@@ -165,7 +169,7 @@ func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeou
 		}
 	}
 
-	// 4. Run tests using overlay
+	// 4. Run tests using overlay, with the memory of the test binary bounded
 	result = e.runTest(ctx, mutCtx, mutant, timeout)
 
 	// go/types accepts a few programs the compiler rejects. When go test then
@@ -251,10 +255,39 @@ func goTestArgs(overlayPath string, extra []string) []string {
 // it starts and that binary's children are killed at the timeout and when
 // parent ends.
 func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout time.Duration) mutation.Result {
-	result := e.goTest(parent, filepath.Dir(mutCtx.OriginalPath), goTestArgs(mutCtx.OverlayPath, e.testArgs), timeout)
+	dir := filepath.Dir(mutCtx.OriginalPath)
+
+	overlayPath, env, err := e.boundOverlay(dir, mutCtx)
+	if err != nil {
+		return mutation.Result{Mutant: mutant, Status: mutation.StatusError, Error: err.Error(), Engine: string(ModeOverlay)}
+	}
+
+	result := e.goTest(parent, dir, goTestArgs(overlayPath, e.testArgs), timeout, env...)
 	result.Mutant = mutant
 
 	return result
+}
+
+// boundOverlay returns the overlay and the environment that run the mutant of
+// mutCtx, a mutant of the package in dir, with its memory bounded. The compile
+// check keeps the overlay of mutCtx, which holds the mutant alone.
+func (e *Engine) boundOverlay(dir string, mutCtx *MutationContext) (string, []string, error) {
+	bound := e.memoryBound(dir)
+	if bound <= 0 {
+		return mutCtx.OverlayPath, nil, nil
+	}
+
+	path, staged, err := memoryOverlay(dir, mutCtx.OriginalPath, mutCtx.MutantDir)
+	if err != nil || path == "" {
+		return mutCtx.OverlayPath, nil, err
+	}
+
+	overlayPath := filepath.Join(mutCtx.MutantDir, "overlay_bounded.json")
+	if err := writeOverlay(overlayPath, map[string]string{mutCtx.OriginalPath: mutCtx.MutatedPath, path: staged}); err != nil {
+		return "", nil, err
+	}
+
+	return overlayPath, []string{memoryEnv + "=" + strconv.FormatInt(bound, 10)}, nil
 }
 
 // goCommand returns the go command that runs args in dir. It is killed with
@@ -279,8 +312,8 @@ func (e *Engine) goCommand(ctx context.Context, dir string, args []string) *exec
 // goTest runs the go command with args in dir and classifies the outcome the
 // way a mutant's run is judged: success is SURVIVED, a failing test KILLED, a
 // run that exceeds timeout TIMED_OUT, and a package whose tests did not build
-// or did not run ERROR.
-func (e *Engine) goTest(parent context.Context, dir string, args []string, timeout time.Duration) mutation.Result {
+// or did not run ERROR. env is added to the environment.
+func (e *Engine) goTest(parent context.Context, dir string, args []string, timeout time.Duration, env ...string) mutation.Result {
 	result := mutation.Result{
 		Status: mutation.StatusError,
 		Engine: string(ModeOverlay),
@@ -296,6 +329,7 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	}
 
 	cmd := e.goCommand(ctx, dir, args)
+	cmd.Env = append(cmd.Env, env...)
 
 	start := time.Now()
 	output, err := cmd.CombinedOutput()
@@ -322,6 +356,10 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	exitedNonZero := cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0
 
 	switch {
+	case exitedNonZero && overMemory(result.Output):
+		result.Status = mutation.StatusTimedOut
+		result.Error = ErrorMemoryLimit
+		result.Output = ""
 	case err == nil && strings.Contains(result.Output, "[no tests to run]"):
 		result.Error = "no test ran"
 	case err == nil:

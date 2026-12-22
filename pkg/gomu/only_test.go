@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/results"
 )
@@ -285,5 +286,12 @@ func TestRunOnly_UpdatedEntryKeepsWhatItsVerdictDependsOn(t *testing.T) {
 		if r.Mutant.ID == survivor.ID && !r.Reused {
 			t.Errorf("the mutant killed by --only was run again: %+v", r)
 		}
+	}
+}
+
+func TestOnlyLine_AMutantStoppedForItsMemorySaysSo(t *testing.T) {
+	line := onlyLine("id", mutation.Result{Status: mutation.StatusTimedOut, Error: execution.ErrorMemoryLimit})
+	if !strings.Contains(line, "TIMED_OUT") || !strings.Contains(line, "memory") || !strings.Contains(line, "no test failed") {
+		t.Errorf("onlyLine = %q", line)
 	}
 }

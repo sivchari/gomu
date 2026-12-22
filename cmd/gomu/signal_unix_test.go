@@ -85,6 +85,7 @@ func interruptRun(t *testing.T, bin, engine string, sig syscall.Signal) {
 	// A timeout this long shows that it is the signal that stops the tests.
 	cmd := exec.Command(bin, "run", ".", "--incremental=false", "--timeout=600", "--workers=1", "--engine="+engine)
 	cmd.Dir = module
+
 	cmd.Env = append(os.Environ(), "GOMU_HANG_DIR="+hangDir, "TMPDIR="+tmp)
 
 	var output strings.Builder
@@ -96,6 +97,7 @@ func interruptRun(t *testing.T, bin, engine string, sig syscall.Signal) {
 	}
 
 	done := make(chan error, 1)
+
 	go func() { done <- cmd.Wait() }()
 
 	t.Cleanup(func() { _ = cmd.Process.Kill() })
