@@ -6,6 +6,9 @@ import (
 	"testing"
 )
 
+// buggyCompiler gives the loops after a line directive per-iteration variables.
+const buggyCompiler = "go1.26.0"
+
 const loopSrc = `package p
 
 func note(string) {}
@@ -29,26 +32,29 @@ func Target() []func() int {
 // TestApplyMutantToSourceKeepingLines_WritesNoDirectiveBeforeALoopOfOneVariable
 // checks that the lines of the original are kept with a directive only where no
 // loop that has one variable for all its iterations follows it, as a directive
-// gives such a loop one for each with some compilers.
+// gives such a loop one for each with compilers before Go 1.26.3.
 func TestApplyMutantToSourceKeepingLines_WritesNoDirectiveBeforeALoopOfOneVariable(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name, goMod, src string
-		directive        bool
+		name, goMod, src, compiler string
+		directive                  bool
 	}{
-		{"go1.12", "module p\n\ngo 1.12\n", loopSrc, false},
-		{"go1.21", "module p\n\ngo 1.21\n", loopSrc, false},
-		{"no directive", "module p\n", loopSrc, false},
-		{"go1.22", "module p\n\ngo 1.22\n", loopSrc, true},
-		{"go1.22 with a file of go1.21", "module p\n\ngo 1.22\n", "//go:build go1.21\n\n" + loopSrc, false},
-		{"go1.12 with a file of go1.22", "module p\n\ngo 1.12\n", "//go:build go1.22\n\n" + loopSrc, true},
+		{"go1.12", "module p\n\ngo 1.12\n", loopSrc, buggyCompiler, false},
+		{"go1.21", "module p\n\ngo 1.21\n", loopSrc, buggyCompiler, false},
+		{"no directive", "module p\n", loopSrc, buggyCompiler, false},
+		{"go1.22", "module p\n\ngo 1.22\n", loopSrc, buggyCompiler, true},
+		{"go1.22 with a file of go1.21", "module p\n\ngo 1.22\n", "//go:build go1.21\n\n" + loopSrc, buggyCompiler, false},
+		{"go1.12 with a file of go1.22", "module p\n\ngo 1.12\n", "//go:build go1.22\n\n" + loopSrc, buggyCompiler, true},
+		{"go1.12 built by a fixed compiler", "module p\n\ngo 1.12\n", loopSrc, "go1.26.3", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
 			dir := t.TempDir()
 			path := filepath.Join(dir, "p.go")
+
+			compilers.Store(dir, tc.compiler)
 
 			for name, content := range map[string]string{"go.mod": tc.goMod, "p.go": tc.src} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {

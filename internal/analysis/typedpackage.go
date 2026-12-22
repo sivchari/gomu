@@ -45,6 +45,9 @@ type TypedPackage struct {
 	// new for this build to read what it compiles: building gomu with that go
 	// command is what would make the package check.
 	OutdatedGo string
+	// Compiler is the version of the go command that builds the package, as
+	// GoCommandVersion gives it.
+	Compiler string
 
 	paths   map[string]int    // file path -> index in Files
 	imports map[string]string // import path in source -> package path
@@ -249,6 +252,8 @@ func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error)
 		paths:   paths,
 		imports: imports,
 		owner:   t,
+		// The go command picks its toolchain by the module it runs in.
+		Compiler: GoCommandVersion(filepath.Dir(root.GoFiles[0]), t.env),
 		Info: &types.Info{
 			Types: make(map[ast.Expr]types.TypeAndValue),
 			Uses:  make(map[*ast.Ident]types.Object),

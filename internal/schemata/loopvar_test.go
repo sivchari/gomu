@@ -76,6 +76,25 @@ func Keep(n int) []func() int {
 // older language even in a module of Go 1.22.
 const constrainedSrc = "//go:build go1.21\n\n" + loopVarSrc
 
+// buggyCompiler gives the loops after a line directive per-iteration variables.
+const buggyCompiler = "go1.26.0"
+
+// buildWithCompiler is buildPlan for a package that the go command of version
+// compiler builds.
+func buildWithCompiler(t *testing.T, compiler string, files map[string]string) (string, []Input, *Plan) {
+	t.Helper()
+
+	pkg, dir, inputs := loadPackage(t, files)
+	pkg.Compiler = compiler
+
+	plan, err := Build(pkg, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return dir, inputs, plan
+}
+
 // TestBuild_NoLoopFollowsALineDirectiveBefore122 checks that no rewritten file
 // has a loop after a line directive where the loop must keep one variable for
 // all iterations. A compiler that has the position of the loop only as one
@@ -95,7 +114,7 @@ func TestBuild_NoLoopFollowsALineDirectiveBefore122(t *testing.T) {
 		{"go1.22", testGoMod, "a.go", loopVarSrc, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, dir, _, plan := buildPlan(t, map[string]string{tc.file: tc.src, "go.mod": tc.goMod})
+			dir, _, plan := buildWithCompiler(t, buggyCompiler, map[string]string{tc.file: tc.src, "go.mod": tc.goMod})
 
 			out, ok := plan.Files[filepath.Join(dir, tc.file)]
 			if !ok {
@@ -167,6 +186,8 @@ func TestBuild_OldModuleFileWithNoRoomForTheHeader(t *testing.T) {
 	pkg, dir, inputs := loadPackage(t, map[string]string{
 		loopFile: withLoop, noLoopFile: noLoop, "go.mod": "module example.com/m\n\ngo 1.12\n",
 	})
+
+	pkg.Compiler = buggyCompiler
 
 	plan, err := Build(pkg, inputs)
 	if err != nil {
@@ -245,4 +266,48 @@ func TestBuild_LoopsOfAnOldModuleKeepTheirVariables(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestBuild_AFixedCompilerNeedsNoRuleForLoops checks that no mutant of an old
+// module is left out for its loops where the compiler reads the version of a
+// loop from its file, even in a file that has no line for the header.
+// TestBuild_LoopsOfAnOldModuleKeepTheirVariables runs such a rewrite.
+func TestBuild_AFixedCompilerNeedsNoRuleForLoops(t *testing.T) {
+	const src = "package m // no room for a header\n" +
+		"func Sum(a, b int) int {\n\tfor i := 0; i < 2; i++ {\n\t\ta += b\n\t}\n\n\treturn a + b\n}\n"
+
+	_, _, plan := buildWithCompiler(t, "go1.26.3", map[string]string{loopFile: src, "go.mod": "module example.com/m\n\ngo 1.12\n"})
+
+	if len(plan.ID) == 0 {
+		t.Fatal("no mutant is switched")
+	}
+
+	for _, reason := range plan.Fallback {
+		if reason == lineDirectiveReason {
+			t.Errorf("a mutant is left out for a compiler bug that is fixed: %q", reason)
+		}
+	}
+}
+
+// TestBuild_OldModuleHeaderTakesACommentLine checks that a file with no two
+// newlines to spare after its package clause, and loops that must keep their
+// variables, is switched by giving a comment line of its header to the build
+// line, which moves nothing.
+func TestBuild_OldModuleHeaderTakesACommentLine(t *testing.T) {
+	const src = "/*\nA block comment is left alone.\n// this line is inside it\n*/\n\n" +
+		"package m // old\nfunc Sum(a, b int) int {\n\tfor i := 0; i < 2; i++ {\n\t\ta += b\n\t}\n\n\treturn a + b\n}\n"
+
+	dir, _, plan := buildWithCompiler(t, buggyCompiler, map[string]string{loopFile: src, "go.mod": "module example.com/m\n\ngo 1.12\n"})
+
+	out := string(plan.Files[filepath.Join(dir, loopFile)])
+	if !strings.HasPrefix(out, "/*\nA block comment is left alone.\n// this line is inside it\n*/\n//go:build go1.18\npackage m;") {
+		t.Errorf("the build line takes the place of the blank line:\n%s", out)
+	}
+
+	if directives, _ := loopsAfterADirective(t, loopFile, []byte(out)); directives != 0 {
+		t.Errorf("the header needs no line directive:\n%s", out)
+	}
+
+	install(t, plan)
+	compileTests(t, dir)
 }

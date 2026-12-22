@@ -29,6 +29,9 @@ type renderer struct {
 	// where dropped is set, in place of the line directive of the header.
 	drop    [2]int
 	dropped bool
+	// inPlace is the line of the file header that the build line replaces, or
+	// the zero span.
+	inPlace span
 	// guard is set for a file whose loops must have one variable for all
 	// iterations. directives are the sites that have written a line directive,
 	// and culprits those of them in front of the first loop that follows one.
@@ -85,10 +88,15 @@ func (b *builder) renderOnce(fi *fileInfo) bool {
 	if b.upgrade && fi.constraint == (span{}) && len(live) > 0 {
 		r.drop, r.dropped = newlinesAfter(fi.src, clauseEnd)
 
-		if !r.dropped && r.guard {
-			demote(live, lineDirectiveReason)
+		if !r.dropped {
+			at, ok := freeHeaderLine(fi.src, fi.tok.Offset(fi.ast.Package))
+			if !ok && r.guard {
+				demote(live, lineDirectiveReason)
 
-			return false
+				return false
+			}
+
+			r.inPlace = at
 		}
 	}
 
