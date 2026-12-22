@@ -14,44 +14,26 @@ const (
 	noLoopFile = "b.go"
 )
 
-// loopsAfterADirective counts the line directives of src and the loops that
-// follow the first of them.
-func loopsAfterADirective(t *testing.T, name string, src []byte) (directives, tainted int) {
+// lineDirectives counts the line directives of the rewritten file src.
+func lineDirectives(t *testing.T, src []byte) int {
 	t.Helper()
 
-	fset := token.NewFileSet()
-
-	f, err := parser.ParseFile(fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
+	f, err := parser.ParseFile(token.NewFileSet(), loopFile, src, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("the rewritten file does not parse: %v\n%s", err, src)
 	}
 
-	first := -1
+	directives := 0
 
 	for _, cg := range f.Comments {
 		for _, c := range cg.List {
 			if strings.HasPrefix(c.Text, "//line ") || strings.HasPrefix(c.Text, "/*line ") {
 				directives++
-
-				if off := fset.Position(c.Pos()).Offset; first < 0 {
-					first = off
-				}
 			}
 		}
 	}
 
-	ast.Inspect(f, func(n ast.Node) bool {
-		switch n.(type) {
-		case *ast.ForStmt, *ast.RangeStmt:
-			if first >= 0 && fset.Position(n.Pos()).Offset > first {
-				tainted++
-			}
-		}
-
-		return true
-	})
-
-	return directives, tainted
+	return directives
 }
 
 // loopVarSrc has sites that span several lines, and loops after them.
@@ -120,7 +102,7 @@ func TestBuild_NoLoopFollowsALineDirectiveBefore122(t *testing.T) {
 				t.Fatal("the file was not rewritten")
 			}
 
-			if directives, _ := loopsAfterADirective(t, loopFile, out); directives != 0 {
+			if directives := lineDirectives(t, out); directives != 0 {
 				t.Errorf("%d line directives, want none:\n%s", directives, out)
 			}
 
@@ -148,7 +130,7 @@ func TestBuild_OldModuleHeaderNeedsNoLineDirective(t *testing.T) {
 
 	out := string(plan.Files[filepath.Join(dir, "a.go")])
 
-	if directives, _ := loopsAfterADirective(t, "a.go", []byte(out)); directives != 0 {
+	if directives := lineDirectives(t, []byte(out)); directives != 0 {
 		t.Errorf("the header needs no line directive:\n%s", out)
 	}
 
@@ -308,7 +290,7 @@ func TestBuild_OldModuleHeaderTakesACommentLine(t *testing.T) {
 		t.Errorf("the build line takes the place of the blank line:\n%s", out)
 	}
 
-	if directives, _ := loopsAfterADirective(t, loopFile, []byte(out)); directives != 0 {
+	if directives := lineDirectives(t, []byte(out)); directives != 0 {
 		t.Errorf("the header needs no line directive:\n%s", out)
 	}
 
@@ -411,7 +393,7 @@ func TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds(t *testing.T
 		t.Errorf("the rewrite has %d lines, want %d:\n%s", got, want, out)
 	}
 
-	if directives, _ := loopsAfterADirective(t, loopFile, []byte(out)); directives != 0 {
+	if directives := lineDirectives(t, []byte(out)); directives != 0 {
 		t.Errorf("%d line directives, want none:\n%s", directives, out)
 	}
 
