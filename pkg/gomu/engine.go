@@ -379,6 +379,10 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 		return nil, nil, fmt.Errorf("failed to get files needing update: %w", err)
 	}
 
+	if len(files) == 0 && !opts.Incremental && e.scope.OnlyPackages() {
+		fmt.Println("No Go files in the named directories; \"./...\" also names the packages below")
+	}
+
 	if opts.Verbose {
 		log.Printf("Processing %d files", len(files))
 	}

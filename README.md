@@ -105,6 +105,14 @@ As with `go test ./...`, directories starting with `_` or `.`, `testdata`, `vend
 modules inside the tree are left out. Naming one of them, or something inside it, includes it:
 `gomu run ./_examples/...`. All packages of one run must belong to the same module.
 
+### What a run mutates
+
+`gomu run` mutates the Go files you changed since the default branch. If you changed none, or
+there is nothing to compare with (no Git, no default branch, a shallow clone without it), it
+mutates everything and says so; results of unchanged code are reused, so that costs little
+after the first time. When you name the base with `--base-branch` or `--base-sha`, only the
+changes count, and a base that cannot be used is an error.
+
 ### Run Command Options
 
 | Flag | Default | Description |
