@@ -48,8 +48,9 @@ type IgnoreParser interface {
 //
 // When incremental is false every existing Go file is in scope. An empty
 // baseBranch means the default branch of the repository, and then, when there
-// is nothing to compare with, every file is in scope. A base that was named,
-// here or with SetBaseSHA, and cannot be used is an error.
+// is nothing to compare with or nothing has changed, every file is in scope. A
+// base that was named, here or with SetBaseSHA, limits the run to the changes,
+// even to none, and one that cannot be used is an error.
 func NewIncrementalAnalyzer(workDir string, incremental bool, baseBranch string) (*IncrementalAnalyzer, error) {
 	// Validate that the workDir exists
 	if _, err := os.Stat(workDir); err != nil {
@@ -146,6 +147,15 @@ func (a *IncrementalAnalyzer) getFilesToAnalyze() ([]string, error) {
 		}
 
 		a.selection.Note = "Mutating everything: " + cannot.reason
+
+		return a.git.GetAllGoFiles()
+	}
+
+	// Without a base that was named, a run with no change to go by is a first
+	// look at the code, not a check of a change. Results are reused, so that
+	// is cheap for code that has not changed since it was last run.
+	if len(files) == 0 && a.baseBranch == "" && a.baseSHA == "" {
+		a.selection.Note = "Mutating everything: no Go files changed since " + base
 
 		return a.git.GetAllGoFiles()
 	}
