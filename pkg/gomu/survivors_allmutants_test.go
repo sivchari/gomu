@@ -65,7 +65,7 @@ func TestSurvivors_FollowTheMutantSetOfTheLastRun(t *testing.T) {
 		t.Fatalf("the != mutant of Less does not survive: %+v", storedEntries(t, root))
 	}
 
-	text, err := survivorsOf(t, root, ".", "text")
+	text, err := survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestSurvivors_FollowTheMutantSetOfTheLastRun(t *testing.T) {
 		t.Fatal("the entry of the untouched file is gone, so nothing is filtered")
 	}
 
-	text, err = survivorsOf(t, root, ".", "text")
+	text, err = survivorsOf(t, root, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}
