@@ -57,7 +57,9 @@ const (
 // unit is one test of a package's test binary.
 type unit struct {
 	name string
-	// took is how long it ran alone, with recording on.
+	// took is how long it ran alone, with recording on, which includes what
+	// the first test of a process pays for all. In a selection recorded from
+	// one run of all tests it is what -test.v says the test took in it.
 	took time.Duration
 }
 
@@ -79,6 +81,9 @@ type selection struct {
 	// recordedTogether is set when the units ran in one process, so that it is
 	// not known that each of them passes alone.
 	recordedTogether bool
+	// ran is what -test.v says each unit took in the baseline, without
+	// recording; it is set where the units were recorded one by one.
+	ran map[string]time.Duration
 	// funcs says which functions of the package each unit entered, when the
 	// package was rewritten to record that.
 	funcs *unitFuncs
@@ -301,6 +306,33 @@ func (s *selection) functionsFor(own string, passes []pass, everyone bool) []str
 	return out
 }
 
+// expected returns how long one process that runs the units of passes should
+// take without a mutant. Where every unit was recorded alone, that is what each
+// took in the baseline and, once, the longest any of them took alone, which
+// holds whatever the first test of a process pays for all.
+func (s *selection) expected(passes []pass) time.Duration {
+	var sum, alone, ran time.Duration
+
+	known := true
+
+	for _, p := range passes {
+		u := s.units[p.unit]
+		sum += u.took
+		alone = max(alone, u.took)
+
+		// -test.v rounds to a hundredth of a second.
+		took, ok := s.ran[u.name]
+		ran += took + 5*time.Millisecond
+		known = known && ok
+	}
+
+	if s.recordedTogether || !known {
+		return sum
+	}
+
+	return alone + ran
+}
+
 // names returns the names of the units in ps.
 func (s *selection) names(ps []pass) []string {
 	out := make([]string, len(ps))
@@ -365,7 +397,7 @@ type recorder struct {
 func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
 	rc := &recorder{r: r, g: g, plan: plan, done: done}
 
-	r.sched.submit(prioRun, func() {
+	r.sched.submitCost(prioRun, costFirst, func() {
 		if r.ctx.Err() != nil || g.baselineFailed.Load() {
 			done(nil)
 
@@ -403,7 +435,7 @@ func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
 		for i, name := range names {
 			rc.units[i].name = name
 
-			r.sched.submit(prioRun, func() { rc.record(i) })
+			r.sched.submitCost(prioRun, costFirst, func() { rc.record(i) })
 		}
 	})
 }
@@ -599,6 +631,7 @@ func (rc *recorder) finish() {
 	rc.r.e.stats.selected.Add(1)
 
 	sel := newSelection(rc.units, rc.records)
+	sel.ran = rc.plan.ran
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
 
 	rc.done(sel)
@@ -610,12 +643,10 @@ func (rc *recorder) giveUp(reason string) {
 	rc.r.e.warnf("Warning: every test runs for each mutant of %s: %s\n", rc.g.dir, reason)
 }
 
-// selectedLimit returns how long a run of selected tests may take, which took
-// when they were recorded. The time of each test was measured in a process of
-// its own, with the recording on, so the sum over many tests is far more than
-// the tests take in one process: a package whose tests took one second ran its
-// mutants for half a minute. A part of the tests cannot need more than all of
-// them, whose time without a mutant is known, so that bounds the limit.
+// selectedLimit returns how long a run of selected tests may take, which should
+// take took without a mutant (see selection.expected). A part of the tests
+// cannot need more than all of them, whose time without a mutant is known, so
+// that bounds the limit.
 func (r *run) selectedLimit(plan *builtPlan, took time.Duration) time.Duration {
 	limit := r.limit(took)
 	if plan.limit > 0 {
@@ -654,14 +685,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		return result
 	}
 
-	var took time.Duration
-
-	names := make([]string, len(passes))
-
-	for n, p := range passes {
-		took += sel.units[p.unit].took
-		names[n] = sel.units[p.unit].name
-	}
+	names := sel.names(passes)
 
 	if decided, ok := r.killerFirst(g, plan, id, key, result, names); ok {
 		return decided
@@ -679,7 +703,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		dir:        g.dir,
 		args:       args,
 		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-		timeout:    r.selectedLimit(plan, took),
+		timeout:    r.selectedLimit(plan, sel.expected(passes)),
 		ownTimeout: r.ownTimeout,
 		memory:     plan.memory,
 	})

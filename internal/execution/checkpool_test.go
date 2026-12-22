@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -186,5 +187,32 @@ func TestScheduler_HoldKeepsRunWaiting(t *testing.T) {
 
 	if !ran.Load() {
 		t.Error("the job submitted before the release did not run")
+	}
+}
+
+// TestScheduler_RunsTheCostliestJobOfAPriorityFirst queues jobs before one
+// worker starts, which runs them by priority, then cost, then order.
+func TestScheduler_RunsTheCostliestJobOfAPriorityFirst(t *testing.T) {
+	t.Parallel()
+
+	s := newScheduler()
+
+	var got []string
+
+	add := func(prio int, cost int64, name string) {
+		s.submitCost(prio, cost, func() { got = append(got, name) })
+	}
+
+	add(prioBuild, 100, "build")
+	add(prioRun, 1, "short")
+	add(prioRun, 9, "long")
+	add(prioRun, 1, "short again")
+	add(prioRun, costFirst, "first")
+	add(prioRun, 5, "middle")
+	s.run(1)
+
+	want := []string{"first", "long", "middle", "short", "short again", "build"}
+	if !slices.Equal(got, want) {
+		t.Errorf("ran %v, want %v", got, want)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -410,7 +411,7 @@ func (r *run) scheduleOverlayBecause(reason string) {
 // per mutant.
 func (r *run) scheduleOverlay() {
 	for _, g := range r.groups() {
-		r.sched.submit(prioBuild, func() {
+		r.sched.submitCost(prioBuild, int64(len(g.members)), func() {
 			if r.ctx.Err() != nil || !r.goBaseline(g) {
 				return
 			}
@@ -592,6 +593,11 @@ func (r *run) runGoBaseline(g *pkgRun) mutation.Result {
 	args = append(append(args, r.e.testArgs...), ".")
 
 	return r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+		// Tests that run one process at a time do so here too.
+		if s := r.e.isolationOf(g.dir); s != nil {
+			defer s.acquire()()
+		}
+
 		defer r.e.timing.Start("go test baseline")()
 
 		return r.e.goTest(r.ctx, g.dir, args, time.Duration(r.timeout)*time.Second, memoryEnv+"="+strconv.FormatInt(bound, 10))
@@ -668,7 +674,7 @@ func (r *run) scheduleSchemata() {
 func (r *run) check(g *pkgRun, k int) {
 	defer func() {
 		if g.checks.Add(-1) == 0 {
-			r.sched.submit(prioBuild, func() { r.build(g) })
+			r.sched.submitCost(prioBuild, int64(len(g.members)), func() { r.build(g) })
 			r.sched.release()
 		}
 	}()
@@ -873,7 +879,8 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 	for _, k := range other {
 		i := g.members[k]
 
-		r.sched.submit(prioRun, func() {
+		// Building one takes longer than all but a mutant that hangs.
+		r.sched.submitCost(prioRun, buildCost+g.goLimit.Milliseconds()/10, func() {
 			defer release()
 
 			if r.ctx.Err() != nil {
@@ -903,7 +910,7 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		i := g.members[k]
 		key := plan.rewritten.Key[k]
 
-		r.sched.submit(prioRun, func() {
+		r.sched.submitCost(prioRun, r.expectedCost(plan, i, key), func() {
 			defer release()
 
 			if r.ctx.Err() != nil {
@@ -914,6 +921,41 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 			r.finish(i, r.runSwitched(g, plan, i, id, key))
 		})
 	}
+}
+
+// buildCost is what the build of a mutant on its own is expected to take, in
+// milliseconds, before its tests.
+const buildCost = 1500
+
+// expectedCost returns how long the run of the switched mutant i, whose site is
+// recorded as key, is expected to take, in milliseconds. It only orders the
+// runs.
+func (r *run) expectedCost(plan *builtPlan, i, key int) int64 {
+	var cost time.Duration
+
+	if plan.sel != nil {
+		passes := plan.sel.passes[key]
+		if len(passes) == 0 {
+			return 0
+		}
+
+		cost = plan.sel.expected(passes)
+	}
+
+	// One that takes away a release is likely to hang until its limit.
+	if releases(r.mutants[i]) {
+		cost += plan.limit
+	}
+
+	return cost.Milliseconds()
+}
+
+// release matches code whose absence is likely to make another wait for ever.
+var release = regexp.MustCompile(`\.(R?Unlock|Done)\(|\bclose\(|<-`)
+
+// releases reports whether m takes code away that others wait for.
+func releases(m mutation.Mutant) bool {
+	return release.MatchString(m.Original) && !release.MatchString(m.Mutated)
 }
 
 // builtPlan is a package built once.
@@ -933,6 +975,8 @@ type builtPlan struct {
 	// memory bounds the memory of a run with a mutant, in bytes; zero sets no
 	// bound.
 	memory int64
+	// ran is what -test.v says each test took in the baseline.
+	ran map[string]time.Duration
 }
 
 // mutantLimit returns how long the tests may run with a mutant switched on,
@@ -1106,6 +1150,8 @@ func (r *run) baseline(g *pkgRun, plan *builtPlan) mutation.Result {
 	if base.Status == mutation.StatusSurvived {
 		plan.limit = r.limit(time.Duration(max(base.ExecutionTime, slowest.Load())) * time.Millisecond)
 		plan.memory = r.e.memoryBound(g.dir)
+		plan.ran = durations(base.Output)
+
 		r.e.markPassed(g.dir)
 	}
 
