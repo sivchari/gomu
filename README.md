@@ -109,7 +109,7 @@ modules inside the tree are left out. Naming one of them, or something inside it
 
 `gomu run` mutates the Go files you changed since the default branch, uncommitted and untracked
 ones included (with `--base-sha`, which is meant for CI, only committed ones); changing a `_test.go`
-file selects its whole package. If you changed none, or
+file selects its whole package. If that selects nothing, or
 there is nothing to compare with (no Git, no default branch, a shallow clone without it), it
 mutates everything and says so; results of unchanged code are reused, so that costs little
 after the first time. When you name the base with `--base-branch` or `--base-sha`, only the
