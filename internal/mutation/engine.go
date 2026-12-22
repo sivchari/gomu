@@ -7,6 +7,7 @@ import (
 	"go/ast"
 	"go/token"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/sivchari/gomu/internal/analysis"
@@ -216,7 +217,7 @@ func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
 // logical mutators use every replacement operator instead of the minimal set
 // that no test can tell apart from them (a < b becomes <=, >, >=, ==, != and
 // not <=, != and false, and && and || are only swapped), and no skip rule
-// applies.
+// applies. //gomu:ignore comments still do.
 func (e *Engine) SetAllMutants(on bool) {
 	e.allMutants = on
 
@@ -235,6 +236,10 @@ type Generation struct {
 	Mutants []Mutant
 	// Skipped are the mutants a skip rule leaves out (see Mutant.SkippedBy).
 	Skipped []Mutant
+	// Ignored are the mutants a //gomu:ignore comment leaves out.
+	Ignored []Mutant
+	// Warnings are about //gomu:ignore comments that name no mutator.
+	Warnings []string
 }
 
 // GenerateMutants returns the mutants of a given file that are to be tested.
@@ -330,18 +335,27 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 	// so that leaving one out does not rename another.
 	assignIDs(e.moduleRelative(filePath), functionSpans(fileInfo.FileSet, fileInfo.FileAST), allMutants)
 
-	return sortOut(allMutants), nil
+	return e.sortOut(fileInfo, src, allMutants), nil
 }
 
-// sortOut separates the mutants to test from those that a skip rule leaves
-// out.
-func sortOut(mutants []Mutant) Generation {
-	var generation Generation
+// sortOut separates the mutants to test from those that a skip rule or a
+// //gomu:ignore comment leaves out.
+func (e *Engine) sortOut(fileInfo *analysis.FileInfo, src []byte, mutants []Mutant) Generation {
+	names := make([]string, len(e.mutators))
+	for i, m := range e.mutators {
+		names[i] = m.Name()
+	}
+
+	scopes, warnings := ignoreScopes(fileInfo.FileSet, fileInfo.FileAST, src, names)
+	generation := Generation{Warnings: warnings}
 
 	for _, m := range mutants {
-		if m.skippedBy != "" {
+		switch {
+		case m.skippedBy != "":
 			generation.Skipped = append(generation.Skipped, m)
-		} else {
+		case slices.ContainsFunc(scopes, func(s ignoreScope) bool { return s.covers(m) }):
+			generation.Ignored = append(generation.Ignored, m)
+		default:
 			generation.Mutants = append(generation.Mutants, m)
 		}
 	}

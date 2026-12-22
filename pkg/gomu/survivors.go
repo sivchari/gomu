@@ -277,7 +277,7 @@ func (g *survivorGenerator) generate(path string, allMutants bool) (byID map[str
 		byID[m.ID] = m
 	}
 
-	for _, m := range generation.Skipped {
+	for _, m := range append(generation.Skipped, generation.Ignored...) {
 		leftOut[m.ID] = true
 	}
 
@@ -313,7 +313,7 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 			CoveredBy: append([]string{}, e.CoveredBy...),
 		}
 
-		// A skip rule has silenced it since.
+		// A //gomu:ignore comment or a skip rule has silenced it since.
 		if leftOut[e.ID] {
 			continue
 		}

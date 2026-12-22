@@ -374,6 +374,29 @@ One rule is a judgement, not a proof:
 |------|-------------|
 | `repeated_table_value` | A number that appears four times or more in one array or slice literal is mutated at its first place only. The other places can be killed, by the same kind of test: one that reads every entry of the table |
 
+## Ignoring Mutants
+
+A `//gomu:ignore` comment silences the mutants you have decided not to test:
+
+```go
+n := make([]byte, 0, 64) //gomu:ignore:boundary_value the capacity is only a hint
+
+//gomu:ignore the next line
+debug = false
+
+// dump writes the state for a person to read.
+//
+//gomu:ignore
+func dump() { ... }
+```
+
+The form is `//gomu:ignore[:mutator,...] [reason]`, with the mutator names of `gomu run --list`. At the
+end of a line it covers the mutants that begin on that line, on a line of its own those that begin on
+the line after the comment, and in the doc comment of a function all of that function's. A change
+that several mutators produce is ignored only when all of them are named. Ignored mutants are not
+run or counted, `gomu survivors` no longer lists them, and `--dry-run` says how many there are. A
+name that no mutator has is warned about.
+
 ## CI/CD Integration
 
 ### GitHub Actions
