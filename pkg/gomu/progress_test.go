@@ -99,6 +99,27 @@ func TestProgress_EstimateWaitsForEnoughVerdicts(t *testing.T) {
 	}
 }
 
+func TestProgress_NoEstimateEarlyInTheRun(t *testing.T) {
+	var b strings.Builder
+
+	p, clock := testProgress(&b, true)
+
+	// The reused verdicts say nothing about how far the run is.
+	p.testing(1000, 500, 0)
+
+	for range 100 {
+		clock.advance(time.Second)
+		p.decided(mutation.StatusKilled)
+	}
+
+	p.tick()
+	p.close()
+
+	if strings.Contains(b.String(), "left") {
+		t.Errorf("an estimate with a fifth of the run decided: %q", b.String())
+	}
+}
+
 func TestIsTerminal(t *testing.T) {
 	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
 	if err != nil {
