@@ -590,8 +590,10 @@ func TestBuild_KeepsLineNumbers(t *testing.T) {
 		t.Errorf("positions moved:\nwant %v\n got %v\n%s", want, got, rewritten)
 	}
 
-	if !bytes.Contains(rewritten, []byte("/*line :")) {
-		t.Errorf("a rewrite that changes the line count must say where the original continues:\n%s", rewritten)
+	// Nothing here needs a line directive, which a compiler before go1.26.3
+	// cannot take in front of a loop.
+	if want, got := strings.Count(linesSrc, "\n"), bytes.Count(rewritten, []byte("\n")); want != got {
+		t.Errorf("the rewrite has %d lines, want %d:\n%s", got, want, rewritten)
 	}
 
 	_ = pkg

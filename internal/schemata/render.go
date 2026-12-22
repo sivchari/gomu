@@ -352,6 +352,7 @@ func (s *site) writeForm(r *renderer) {
 		r.lit("(%s.Is(%d) %s ((", rtAlias, s.lo(), cmp)
 		r.node(n.X, s.kids)
 		r.lit(") %s %s && (", cmp, f)
+		r.gap(n.X, n.Y)
 		r.node(n.Y, s.kids)
 		r.lit(") %s %s))", cmp, f)
 	case formNot:
@@ -372,7 +373,7 @@ func (s *site) writeForm(r *renderer) {
 		n, _ := s.node.(*ast.IncDecStmt)
 
 		r.lit("if gomuRT.Active == %d { ", s.lo())
-		r.node(n.X, s.kids)
+		r.copyOf(n.X, s.kids)
 		r.lit("%s } else { ", s.vars[0].text)
 		r.node(n.X, s.kids)
 		r.lit("%s }", s.orig)
@@ -413,7 +414,7 @@ func (s *site) writeForm(r *renderer) {
 		r.text(s.start, s.end, s.kids)
 
 		for i := len(s.vars) - 1; i >= 0; i-- {
-			r.lit(", %s)", s.vars[i].text)
+			r.lit(", %s)", oneLine([]byte(s.vars[i].text)))
 		}
 	}
 }
@@ -435,14 +436,8 @@ func (s *site) writeSwitchEmpty(r *renderer) {
 	open := r.fi.tok.Offset(body.Lbrace)
 
 	r.lit("if gomuRT.Active == %d { ", s.lo())
-	r.text(s.start, open, s.kids)
+	r.copyText(s.start, open, s.kids)
 	r.lit("{} } else { ")
-
-	// What follows is the original again, wherever the text before it ended.
-	if bytes.IndexByte(r.fi.src[s.start:open], '\n') >= 0 {
-		r.lineDirective(s, s.start)
-	}
-
 	r.text(s.start, s.end, s.kids)
 	r.lit(" }")
 }
@@ -456,6 +451,7 @@ func (s *site) writeTable(r *renderer, lookup string) {
 	r.lit("%s(gomuRT.%s(%d, %d, %s), ", s.fn, lookup, s.lo(), s.hi(), name)
 	r.node(n.X, s.kids)
 	r.lit(", ")
+	r.gap(n.X, n.Y)
 	r.node(n.Y, s.kids)
 	r.lit(")")
 }
@@ -526,6 +522,7 @@ func (s *site) writeLogic(r *renderer) {
 	r.lit("(")
 	s.writeGuarded(r, n.X, xGuards)
 	r.lit(" %s ", n.Op)
+	r.gap(n.X, n.Y)
 	s.writeGuarded(r, n.Y, yGuards)
 	r.lit(")")
 
@@ -537,9 +534,9 @@ func (s *site) writeLogic(r *renderer) {
 
 		r.lit(") || (gomuRT.Active == %d && (", cmp)
 		r.lit("(")
-		r.node(n.X, nil)
+		r.copyOf(n.X, nil)
 		r.lit(") %s (", op)
-		r.node(n.Y, nil)
+		r.copyOf(n.Y, nil)
 		r.lit("))")
 		r.lit(")")
 	}
@@ -621,15 +618,16 @@ func (s *site) writeAssign(r *renderer) {
 		}
 
 		r.lit("if gomuRT.Active == %d { ", v.id)
-		r.node(n.Lhs[0], s.kids)
+		r.copyOf(n.Lhs[0], s.kids)
 		r.lit(" %s ", v.text)
-		r.node(n.Rhs[0], s.kids)
+		r.copyOf(n.Rhs[0], s.kids)
 		r.lit(" }")
 	}
 
 	r.lit(" else { ")
 	r.node(n.Lhs[0], s.kids)
 	r.lit(" %s ", s.orig)
+	r.gap(n.Lhs[0], n.Rhs[0])
 	r.node(n.Rhs[0], s.kids)
 	r.lit(" }")
 }
@@ -695,7 +693,7 @@ func (s *site) writeReturn(r *renderer) {
 		case typeReturnZero:
 			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
 			r.text(start, end, s.kids)
-			r.lit(", %s)", v.text)
+			r.lit(", %s)", oneLine([]byte(v.text)))
 		case typeReturnBool:
 			// true while the variant is off, false while it is on, and the
 			// other way round for false: no helper, no type.
@@ -704,7 +702,9 @@ func (s *site) writeReturn(r *renderer) {
 				not = "!"
 			}
 
-			r.lit("%s%s.Is(%d)", not, rtAlias, v.id)
+			r.lit("%s%s.Is(", not, rtAlias)
+			r.newlines(start, end)
+			r.lit("%d)", v.id)
 		}
 
 		cur = end
