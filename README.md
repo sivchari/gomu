@@ -89,6 +89,19 @@ gomu run --threshold 85.0 --workers 8
 - `gomu survivors [packages]` - List the mutants the last run did not catch, with the change each makes (see [Working with a coding agent](#working-with-a-coding-agent))
 - `gomu version` - Show version information
 
+### While it runs, and afterwards
+
+Progress goes to standard error: on a terminal one line that is rewritten (phase, mutants
+done, survivors so far, elapsed time and, once it can be estimated, the time left), elsewhere
+a line every 30 seconds. It uses no color and no escape codes.
+
+```
+gomu: testing 120/412 (29%), 7 survivors, 1m12s, about 3m left
+```
+
+The report starts with the score, lists a few of the places the tests did not catch and the
+command to go on with. `-v` adds the per-file results and how the mutants were built and run.
+
 ### Choosing packages
 
 Packages are written as for the go command, and several may be given:
@@ -579,9 +592,13 @@ files it reads from outside the module or the package's `testdata`. Run with `--
 changing those.
 
 When a mutant has to run again, the test that killed it last time runs first, alone; if it
-fails again the mutant is killed without running the others. Results are written after each
-package finishes, so an interrupted run (Ctrl+C) keeps the packages that were done and the
-next run continues from there.
+fails again the mutant is killed without running the others.
+
+Every verdict is written as soon as it is reached, so a run that is interrupted (Ctrl+C, a
+CI timeout, a crash) keeps what it had decided, and the next run continues from there and
+says how many results it took over. Verdicts are appended to `.gomu/results.journal`, which
+is folded into `results.json` after each package. A lock (`.gomu/results.lock`) lets several
+gomu processes work in one module without losing each other's results.
 
 The report covers every file of the run, reused results included. They are marked
 `"reused": true` in the JSON report, and the console says how many were taken over.

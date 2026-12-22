@@ -228,7 +228,7 @@ func TestRun_PackagesThatDoNotPassFailTheRun(t *testing.T) {
 			wantRun(t, code, out, exitFailure, tt.want...)
 
 			// The other package is still tested.
-			if !regexp.MustCompile(`good\.go -> [1-9][0-9]*/`).MatchString(out) {
+			if !regexp.MustCompile(`(?m)^  [1-9][0-9]* killed`).MatchString(out) {
 				t.Errorf("the passing package was not reported\n%s", out)
 			}
 		})
@@ -419,7 +419,7 @@ func TestAdd(t *testing.T) {
 	start := time.Now()
 	code, out := gomuRun(t, dir, "--timeout=300", "--output=console")
 
-	wantRun(t, code, out, 0, "Timed out:")
+	wantRun(t, code, out, 0, " timed out")
 
 	if took := time.Since(start); took > 2*time.Minute {
 		t.Errorf("took %v: a hanging mutant waited for --timeout\n%s", took, out)

@@ -295,6 +295,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Fresh:            fresh,
 		Only:             only,
 		AllMutants:       allMutants,
+		Progress:         cmd.ErrOrStderr(),
 	}
 
 	return runWith(cmd, paths, opts)

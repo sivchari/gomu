@@ -1310,34 +1310,95 @@ const htmlTemplate = `<!DOCTYPE html>
 </html>`
 
 func (g *Generator) generateConsole(summary *Summary) error {
-	stats := summary.Statistics
-
-	fmt.Println()
-	fmt.Println("Mutation Testing Results")
-	fmt.Println("========================")
-	fmt.Printf("Files: %d/%d processed\n", summary.ProcessedFiles, summary.TotalFiles)
-	fmt.Printf("Mutants: %d total\n", summary.TotalMutants)
-
-	if summary.ReusedMutants > 0 {
-		fmt.Printf("Reused: %d results from the last run\n", summary.ReusedMutants)
-	}
-
-	fmt.Printf("Duration: %v\n", summary.Duration)
-	fmt.Println()
-	fmt.Printf("Killed:     %d (%.1f%%)\n", stats.Killed, percentage(stats.Killed, summary.TotalMutants))
-	fmt.Printf("Survived:   %d (%.1f%%)\n", stats.Survived, percentage(stats.Survived, summary.TotalMutants))
-	fmt.Print(notCoveredLine(stats.NotCovered, summary.TotalMutants))
-	fmt.Printf("Timed out:  %d (%.1f%%)\n", stats.TimedOut, percentage(stats.TimedOut, summary.TotalMutants))
-	fmt.Printf("Errors:     %d (%.1f%%)\n", stats.Errors, percentage(stats.Errors, summary.TotalMutants))
-	fmt.Printf("Not viable: %d (%.1f%%)\n", stats.NotViable, percentage(stats.NotViable, summary.TotalMutants))
-	fmt.Println()
-	fmt.Printf("Mutation Score: %s\n", stats.ScoreText())
-
-	if n := len(summary.PackageFailures); n > 0 {
-		fmt.Printf("The score leaves out %d package(s) whose tests do not pass.\n", n)
-	}
+	fmt.Print(consoleSummary(summary))
 
 	return nil
+}
+
+// consoleSummary is the report of a run for its reader at the terminal: the
+// score first, then only the counts that are not zero.
+func consoleSummary(summary *Summary) string {
+	stats := summary.Statistics
+
+	var b strings.Builder
+
+	b.WriteString("\nMutation Score: ")
+
+	if stats.Tested() == 0 {
+		b.WriteString(NoScoreText + "\n")
+	} else {
+		scored := stats.Tested()
+		fmt.Fprintf(&b, "%.1f%% (%d of %s detected by the tests)\n", stats.Score, stats.Killed+stats.TimedOut, plural(scored, "mutant"))
+	}
+
+	counts := nonZero([]counted{
+		{stats.Killed, "killed"},
+		{stats.TimedOut, "timed out"},
+		{stats.Survived, "survived"},
+		{stats.NotCovered, "not covered by any test"},
+	})
+	if counts != "" {
+		fmt.Fprintf(&b, "  %s\n", counts)
+	}
+
+	errorNoun := "errors"
+	if stats.Errors == 1 {
+		errorNoun = "error"
+	}
+
+	unscored := nonZero([]counted{{stats.NotViable, "that do not compile"}, {stats.Errors, errorNoun}})
+	if unscored != "" {
+		if stats.Errors > 0 {
+			unscored += " (--output=json says why)"
+		}
+
+		fmt.Fprintf(&b, "  Not scored: %s\n", unscored)
+	}
+
+	fmt.Fprintf(&b, "  %s in %s", plural(summary.TotalMutants, "mutant"), plural(summary.ProcessedFiles, "file"))
+
+	if summary.ReusedMutants > 0 {
+		fmt.Fprintf(&b, ", %d reused from earlier runs", summary.ReusedMutants)
+	}
+
+	precision := time.Second
+	if summary.Duration < 10*time.Second {
+		precision = 100 * time.Millisecond
+	}
+
+	fmt.Fprintf(&b, ", took %v\n", summary.Duration.Round(precision))
+
+	if n := len(summary.PackageFailures); n > 0 {
+		fmt.Fprintf(&b, "  The score leaves out %d package(s) whose tests do not pass.\n", n)
+	}
+
+	return b.String()
+}
+
+type counted struct {
+	n    int
+	what string
+}
+
+// nonZero lists the counts that are not zero.
+func nonZero(counts []counted) string {
+	var parts []string
+
+	for _, c := range counts {
+		if c.n > 0 {
+			parts = append(parts, fmt.Sprintf("%d %s", c.n, c.what))
+		}
+	}
+
+	return strings.Join(parts, ", ")
+}
+
+func plural(n int, noun string) string {
+	if n != 1 {
+		noun += "s"
+	}
+
+	return fmt.Sprintf("%d %s", n, noun)
 }
 
 func percentage(part, total int) float64 {
