@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +46,9 @@ type Engine struct {
 	// tracked maps a package directory to its test files; the functions of
 	// these packages are recorded.
 	tracked map[string][]string
+	copies  copies
+	// gate bounds the memory of the test processes that run at once.
+	gate *memoryGate
 	// memory maps a package directory to the int64 bound on the memory of the
 	// runs of its mutants, which its baseline finds (see measureMemory).
 	memory sync.Map
@@ -70,6 +75,7 @@ func New() (*Engine, error) {
 		warn:        os.Stderr,
 		selectTests: true,
 		checked:     make(map[string]*PackageFailure),
+		gate:        newMemoryGate(physicalMemory()),
 	}, nil
 }
 
@@ -97,6 +103,8 @@ func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
 
 // Close cleans up the execution engine.
 func (e *Engine) Close() error {
+	e.removeCopies()
+
 	if e.overlay != nil {
 		return e.overlay.Cleanup()
 	}
@@ -282,10 +290,107 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 		return mutation.Result{Mutant: mutant, Status: mutation.StatusError, Error: err.Error(), Engine: string(ModeOverlay)}
 	}
 
-	result := e.goTest(parent, dir, goTestArgs(overlayPath, e.testArgs), timeout, env...)
+	var result mutation.Result
+
+	s := e.isolationOf(dir)
+	args, ok := buildflags.TestBinary(e.testArgs)
+
+	switch {
+	case s != nil && s.pool != nil && ok:
+		result = e.testInCopy(parent, dir, overlayPath, mutCtx.MutantDir, args, timeout)
+	case s != nil:
+		release := s.acquire()
+		defer release()
+
+		fallthrough
+	default:
+		defer e.gate.acquire(e.memoryBound(dir))()
+
+		result = e.goTest(parent, dir, goTestArgs(overlayPath, e.testArgs), timeout, env...)
+	}
+
 	result.Mutant = mutant
 
 	return result
+}
+
+// testInCopy is goTest for a package whose tests run in copies of the module:
+// the test binary is built with the overlay in the source directory, as go test
+// builds it, and then run in a copy.
+func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage string, args []string, timeout time.Duration) mutation.Result {
+	result := mutation.Result{Status: mutation.StatusError, Engine: string(ModeOverlay)}
+
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+
+	start := time.Now()
+	bin, output, err := e.compileTests(ctx, dir, overlayPath, stage)
+	result.ExecutionTime = time.Since(start).Milliseconds()
+
+	switch {
+	case parent.Err() != nil:
+		result.Error = errInterrupted
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		result.Status = mutation.StatusTimedOut
+		result.Error = errTimedOut
+	case err != nil && killedToolSignal(output) != "":
+		result.Error = killedFromOutside(killedToolSignal(output))
+		result.Output = output
+	case err != nil:
+		// The mark go test puts on a package whose test binary did not build.
+		result.Error = err.Error()
+		result.Output = output + "[build failed]\n"
+	case bin == "":
+		result.Status = mutation.StatusSurvived
+		result.Output = "no test files"
+	default:
+		result = e.inPackage(dir, func(at string) mutation.Result {
+			return runTestBinary(parent, binaryRun{
+				bin:        bin,
+				dir:        at,
+				args:       args,
+				timeout:    timeout,
+				ownTimeout: buildflags.HasTestFlag(e.testArgs, "timeout"),
+				memory:     e.memoryBound(dir),
+			})
+		})
+		result.Engine = string(ModeOverlay)
+	}
+
+	return result
+}
+
+// compileTests builds in stage, with the overlay at overlayPath if there is
+// one, the test binary of the package in dir. It returns an empty path for a
+// package without tests, and the output of the go command when it fails.
+func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage string) (bin, output string, err error) {
+	bin = filepath.Join(stage, "package.test")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+
+	args := []string{"test", "-c", "-o", bin, "-vet=off"}
+	if overlayPath != "" {
+		args = append(args, "-overlay="+overlayPath)
+	}
+
+	args = append(append(args, buildflags.Build(e.testArgs)...), ".")
+
+	if out, err := e.goCommand(ctx, dir, args).CombinedOutput(); err != nil {
+		return "", string(out), fmt.Errorf("failed to build the tests: %w", err)
+	}
+
+	if _, err := os.Stat(bin); err != nil {
+		// "go test -c" writes no binary for a package without tests; any
+		// other error means the build's outcome is unknown.
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", "", nil
+		}
+
+		return "", "", fmt.Errorf("failed to find the test binary: %w", err)
+	}
+
+	return bin, "", nil
 }
 
 // boundOverlay returns the overlay and the environment that run the mutant of

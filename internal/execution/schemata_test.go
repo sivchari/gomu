@@ -239,18 +239,21 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 	stats := schemata.Stats()
 	testC, testRun, _ := goCalls(t, log)
 
-	// One go test -c per package that has mutants, however many mutants it has.
+	// One go test -c per package that has mutants, however many mutants it has,
+	// and one per mutant that could not be switched, whose binary runs in a
+	// copy of the module.
 	packages := map[string]bool{}
 	for _, m := range mutants {
 		packages[filepath.Dir(m.FilePath)] = true
 	}
 
-	if testC != len(packages) || stats.Builds != len(packages) {
-		t.Errorf("go test -c ran %d times (stats: %d builds), want once for each of %d packages", testC, stats.Builds, len(packages))
+	if want := len(packages) + stats.Overlaid; testC != want || stats.Builds != len(packages) {
+		t.Errorf("go test -c ran %d times (stats: %d builds), want %d: once for each of %d packages and %d mutants built on their own",
+			testC, stats.Builds, want, len(packages), stats.Overlaid)
 	}
 
-	// Every other go test is a mutant that could not be switched, or the
-	// baseline run that precedes the mutants of such a package.
+	// go test runs only as the baseline that precedes the mutants built on
+	// their own.
 	withOverlaid := map[string]bool{}
 
 	for i, m := range mutants {
@@ -259,8 +262,8 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		}
 	}
 
-	if want := stats.Overlaid + len(withOverlaid); testRun != want {
-		t.Errorf("go test ran %d times, want %d: %d mutants built on their own and a baseline for each of %d packages", testRun, want, stats.Overlaid, len(withOverlaid))
+	if testRun != len(withOverlaid) {
+		t.Errorf("go test ran %d times, want a baseline for each of %d packages", testRun, len(withOverlaid))
 	}
 
 	overlay, err := New()

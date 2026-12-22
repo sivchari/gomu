@@ -290,6 +290,17 @@ testdata/
   passing; Go's test cache answers when nothing the tests read has changed, so this does not see changes outside what
   that cache tracks, such as a service the tests call (`--fresh` runs everything). The baseline's duration sets the time
   limit of the mutants.
+- **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
+  makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
+  module (of the `go.work` directory, if one applies), made with `clonefile` or `FICLONE` where the file system has it
+  and file by file otherwise, without `.git` and `.gomu`, and what a test writes there is undone before the next run.
+  The test binary is still built from your sources, so `runtime.Caller` leads to the source directory, not the copy.
+  With the baseline gomu checks that the tests pass, and skip the same tests, in a copy and with several copies running
+  at once, and says so in one line where they do not: tests that need what a copy leaves out run in the source
+  directory (at most four at a time), and tests that share a port, a `/tmp` path or `$HOME`, or that change files of the
+  source directory by their full paths, run one process at a time. A copy separates none of those, and what a test does
+  only when the code is mutated is not foreseen: what it then writes through such a path goes to your tree, as with
+  `go test`.
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
   SIGINT or SIGTERM the group is killed with `SIGKILL`, children included (on Windows, with `taskkill /T`). A second
   signal ends gomu at once. A process that leaves the group (`setsid`) is not reached.
