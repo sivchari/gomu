@@ -105,7 +105,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().BoolP("list", "l", false, "list supported mutators and exit")
 	cmd.Flags().Bool("dry-run", false, "show which mutations would run per file, without executing them")
 	cmd.Flags().Bool("ci-mode", false, "enable CI mode with quality gates and reporting")
-	cmd.Flags().Float64("threshold", 80.0, "minimum mutation score, from 0 to 100")
+	cmd.Flags().Float64("threshold", 80.0, "minimum mutation score, from 0 to 100; enforced when set, and with --ci-mode also at its default")
 	cmd.Flags().String("output", "console", "output format: console, json, html or text")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", 4, "number of parallel workers, at least 1")
@@ -265,7 +265,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 			fmt.Printf("  Base SHA: %s\n", baseSHA)
 		}
 
-		if ciMode {
+		if ciMode || cmd.Flags().Changed("threshold") {
 			fmt.Printf("  Threshold: %.1f%%\n", threshold)
 			fmt.Printf("  Fail on Gate: %t\n", failOnGate)
 		}
@@ -283,6 +283,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		BaseBranch:       baseBranch,
 		BaseSHA:          baseSHA,
 		Threshold:        threshold,
+		ThresholdSet:     cmd.Flags().Changed("threshold"),
 		FailOnGate:       failOnGate,
 		Verbose:          verbose,
 		CIMode:           ciMode,

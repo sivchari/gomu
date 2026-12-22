@@ -289,6 +289,30 @@ func TestRun_OnlyWithFailingTestsCouldNotRun(t *testing.T) {
 	wantRun(t, code, out, exitFailure, "./good: tests fail")
 }
 
+func TestRun_Threshold(t *testing.T) {
+	dir := writeModule(t, map[string]string{"good/good.go": goodSource, "good/good_test.go": weakTest})
+
+	tests := []struct {
+		name string
+		args []string
+		code int
+		want []string
+	}{
+		{name: "default is not enforced", code: 0},
+		{name: "default is enforced in ci mode", args: []string{"--ci-mode"}, code: exitMutantsRemain, want: []string{"threshold of 80.0%"}},
+		{name: "explicit", args: []string{"--threshold=99"}, code: exitMutantsRemain, want: []string{"Quality Gate: FAILED", "threshold of 99.0%"}},
+		{name: "explicit, met", args: []string{"--threshold=0"}, code: 0, want: []string{"Quality Gate: PASSED"}},
+		{name: "explicit, not failing on it", args: []string{"--threshold=99", "--fail-on-gate=false"}, code: 0, want: []string{"Quality Gate: FAILED"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out := gomuRun(t, dir, tt.args...)
+			wantRun(t, code, out, tt.code, tt.want...)
+		})
+	}
+}
+
 func TestRun_RejectsInvalidFlags(t *testing.T) {
 	tests := []struct {
 		flag string

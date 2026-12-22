@@ -199,8 +199,9 @@ func TestRunOnly_RejectsAMutantThatNoLongerExists(t *testing.T) {
 
 func TestValidateOnly_RejectsOptionsThatContradictIt(t *testing.T) {
 	for name, opts := range map[string]*RunOptions{
-		"dry run": {Only: []string{"a"}, DryRun: true},
-		"ci mode": {Only: []string{"a"}, CIMode: true},
+		"dry run":   {Only: []string{"a"}, DryRun: true},
+		"ci mode":   {Only: []string{"a"}, CIMode: true},
+		"threshold": {Only: []string{"a"}, ThresholdSet: true},
 	} {
 		if err := ValidateOnly(opts); err == nil {
 			t.Errorf("%s: want an error", name)
