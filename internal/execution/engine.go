@@ -168,7 +168,7 @@ func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeou
 
 	if verdict.Verdict == compilecheck.Unknown {
 		if err := e.checkCompilation(ctx, mutCtx); err != nil {
-			return notViable(result, err.Error())
+			return compileFailed(result, err)
 		}
 	}
 
@@ -180,7 +180,7 @@ func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeou
 	// such a mutant from a test package that is broken for its own reasons.
 	if verdict.Verdict == compilecheck.Compiles && result.Status == mutation.StatusError && isTestBinaryFailure(result.Output) {
 		if err := e.checkCompilation(ctx, mutCtx); err != nil {
-			return notViable(result, err.Error())
+			return compileFailed(result, err)
 		}
 	}
 
@@ -203,6 +203,9 @@ func (e *Engine) checkCompilationWithOverlay(mutCtx *MutationContext) error {
 }
 
 // checkCompilation is checkCompilationWithOverlay that gives up when ctx ends.
+// Its error wraps errCheckUndecided when the go command did not run to its end,
+// because ctx ended, because it could not start or because it or one of its
+// tools was killed from outside, by the OOM killer for example.
 func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) error {
 	compileDir := filepath.Dir(mutCtx.OriginalPath)
 
@@ -213,11 +216,25 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 	cmd := e.goCommand(ctx, compileDir, args)
 
 	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("compilation error: %s", string(output))
+	if err == nil {
+		return nil
 	}
 
-	return nil
+	signal := endingSignal(cmd.ProcessState)
+	if signal == "" {
+		signal = killedToolSignal(string(output))
+	}
+
+	switch {
+	case ctx.Err() != nil:
+		return fmt.Errorf("%w: %s", errCheckUndecided, errInterrupted)
+	case fromOutside(signal):
+		return fmt.Errorf("%w: the compiler was ended from outside (signal: %s)", errCheckUndecided, signal)
+	case cmd.ProcessState == nil:
+		return fmt.Errorf("%w: %w", errCheckUndecided, err)
+	}
+
+	return fmt.Errorf("compilation error: %s", string(output))
 }
 
 const (

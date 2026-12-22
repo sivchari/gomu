@@ -1,6 +1,11 @@
 package execution
 
-import "regexp"
+import (
+	"errors"
+	"regexp"
+
+	"github.com/sivchari/gomu/internal/mutation"
+)
 
 // A test process that ends by SIGKILL, SIGTERM, SIGINT or SIGHUP that gomu did
 // not send was stopped from outside, by the OOM killer, a user or a CI runner:
@@ -36,4 +41,39 @@ func reportedSignal(output string) string {
 // killedFromOutside is the Error of a result whose run was ended by signal.
 func killedFromOutside(signal string) string {
 	return "the tests were ended from outside, so they decide nothing (signal: " + signal + ")"
+}
+
+// toolSignal matches the line with which the go command says that a tool it
+// ran, such as the compiler or the linker, was ended by a signal: the package,
+// then the tool. A diagnostic of the compiler has no such space after the first
+// colon, since a line number follows its file name.
+var toolSignal = regexp.MustCompile(`(?m)^[^:\s]+(?: \[[^\]\n]*\])?: [^:\n]+: signal: ([a-z]+)$`)
+
+// killedToolSignal returns the signal from outside that the go command says
+// ended one of its tools, or "".
+func killedToolSignal(output string) string {
+	for _, m := range toolSignal.FindAllStringSubmatch(output, -1) {
+		if fromOutside(m[1]) {
+			return m[1]
+		}
+	}
+
+	return ""
+}
+
+// errCheckUndecided is wrapped by the error of a compile check that says nothing
+// about whether the code compiles: the go command did not run to its end.
+var errCheckUndecided = errors.New("execution: the compile check decides nothing")
+
+// compileFailed is the result of a mutant whose compile check failed with err:
+// one that does not compile, unless the check decides nothing.
+func compileFailed(result mutation.Result, err error) mutation.Result {
+	if errors.Is(err, errCheckUndecided) {
+		result.Status = mutation.StatusError
+		result.Error = err.Error()
+
+		return result
+	}
+
+	return notViable(result, err.Error())
 }

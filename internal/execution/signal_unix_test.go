@@ -4,9 +4,13 @@ package execution
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -112,5 +116,43 @@ func TestReportedSignal(t *testing.T) {
 				t.Errorf("reportedSignal(%q) = %q, want %q", tt.output, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestRunMutation_CompileCheckKilledFromOutsideIsNoVerdict kills the compiler
+// of the compile check, as the OOM killer would: the mutant is not one that
+// does not compile, so it must not be stored as such.
+func TestRunMutation_CompileCheckKilledFromOutsideIsNoVerdict(t *testing.T) {
+	// The tool wrapper kills itself in place of compiling the package.
+	wrapper := filepath.Join(t.TempDir(), "kill-compile.sh")
+	script := "#!/bin/sh\ncase \"$1\" in *compile)\n" +
+		"\tcase \"$2\" in -V=full) ;; *) case \"$*\" in *\"-p example.com/m \"*) kill -KILL $$ ;; esac ;; esac ;;\nesac\nexec \"$@\"\n"
+
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil { //nolint:gosec // The test runs it.
+		t.Fatal(err)
+	}
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
+	e := engineFor(t, bc, ModeOverlay, "-toolexec="+wrapper)
+
+	unknown := compilecheck.Result{Verdict: compilecheck.Unknown}
+	result := e.runMutation(context.Background(), mutants[0], time.Minute, &unknown)
+
+	if result.Status != mutation.StatusError || !strings.Contains(result.Error, "signal: killed") {
+		t.Errorf("status %s, error %q; want %s naming the signal", result.Status, result.Error, mutation.StatusError)
+	}
+}
+
+func TestKilledToolSignal(t *testing.T) {
+	for _, tt := range []struct{ output, want string }{
+		{"example.com/m: /go/pkg/tool/linux_amd64/compile: signal: killed\n", "killed"},
+		{"# example.com/m\nexample.com/m [example.com/m.test]: /go/pkg/tool/linux_amd64/link: signal: terminated\n", "terminated"},
+		{"example.com/m: /go/pkg/tool/linux_amd64/compile: signal: segmentation fault\n", ""},
+		{"# example.com/m\n./a.go:3:5: undefined: x: signal: killed\n", ""},
+		{"# example.com/m\n./a.go:3:5: cannot use \"signal: killed\" as int\n", ""},
+	} {
+		if got := killedToolSignal(tt.output); got != tt.want {
+			t.Errorf("killedToolSignal(%q) = %q, want %q", tt.output, got, tt.want)
+		}
 	}
 }
