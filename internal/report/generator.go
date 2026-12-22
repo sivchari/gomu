@@ -72,6 +72,47 @@ type Statistics struct {
 	MutationTypes map[string]TypeStatistics `json:"mutationTypes,omitempty"`
 }
 
+// Tested returns the number of mutants whose tests gave a verdict. When it is
+// zero there is no mutation score: Score says nothing about the tests.
+func (s Statistics) Tested() int {
+	return s.Killed + s.Survived + s.NotCovered + s.TimedOut
+}
+
+// NoScoreText stands where a mutation score would when nothing was tested.
+const NoScoreText = "none (nothing was tested)"
+
+// ScoreText returns the score as it is displayed, with its formula.
+func (s Statistics) ScoreText() string {
+	if s.Tested() == 0 {
+		return NoScoreText
+	}
+
+	return fmt.Sprintf("%.1f%% (%s)", s.Score, ScoreFormula)
+}
+
+// MarshalJSON writes mutationScore as null when nothing was tested, so that it
+// is not read as a score of zero.
+func (s Statistics) MarshalJSON() ([]byte, error) {
+	type plain Statistics
+
+	out := struct {
+		plain
+
+		Score *float64 `json:"mutationScore"`
+	}{plain: plain(s)}
+
+	if s.Tested() > 0 {
+		out.Score = &s.Score
+	}
+
+	data, err := json.Marshal(out)
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal statistics: %w", err)
+	}
+
+	return data, nil
+}
+
 // TypeStatistics contains statistics for a specific mutation type.
 type TypeStatistics struct {
 	Total    int `json:"total"`
@@ -249,7 +290,7 @@ Results:
   Errors:     %d (%.1f%%)
   Not viable: %d (%.1f%%)
 
-Mutation Score: %.1f%% (%s)
+Mutation Score: %s
 
 `,
 		summary.ProcessedFiles, summary.TotalFiles,
@@ -262,7 +303,7 @@ Mutation Score: %.1f%% (%s)
 		stats.TimedOut, percentage(stats.TimedOut, summary.TotalMutants),
 		stats.Errors, percentage(stats.Errors, summary.TotalMutants),
 		stats.NotViable, percentage(stats.NotViable, summary.TotalMutants),
-		stats.Score, ScoreFormula,
+		stats.ScoreText(),
 	)
 
 	if len(summary.PackageFailures) > 0 {
@@ -1043,6 +1084,10 @@ const htmlTemplate = `<!DOCTYPE html>
             const scoreIndicator = document.createElement('span');
             scoreIndicator.className = 'score-indicator';
             
+            if (isNaN(scoreValue)) {
+                return;
+            }
+
             if (scoreValue >= 80) {
                 scoreIndicator.classList.add('score-excellent');
             } else if (scoreValue >= 60) {
@@ -1096,7 +1141,7 @@ const htmlTemplate = `<!DOCTYPE html>
 
             <div class="mutation-score">
                 <h2>🎯 Mutation Score</h2>
-                <div class="score-value">{{printf "%.1f" .Statistics.Score}}%</div>
+                <div class="score-value">{{if .Statistics.Tested}}{{printf "%.1f" .Statistics.Score}}%{{else}}none (nothing was tested){{end}}</div>
                 <p class="score-formula">{{scoreFormula}}</p>
             </div>
             
@@ -1286,7 +1331,7 @@ func (g *Generator) generateConsole(summary *Summary) error {
 	fmt.Printf("Errors:     %d (%.1f%%)\n", stats.Errors, percentage(stats.Errors, summary.TotalMutants))
 	fmt.Printf("Not viable: %d (%.1f%%)\n", stats.NotViable, percentage(stats.NotViable, summary.TotalMutants))
 	fmt.Println()
-	fmt.Printf("Mutation Score: %.1f%% (%s)\n", stats.Score, ScoreFormula)
+	fmt.Printf("Mutation Score: %s\n", stats.ScoreText())
 
 	if n := len(summary.PackageFailures); n > 0 {
 		fmt.Printf("The score leaves out %d package(s) whose tests do not pass.\n", n)
