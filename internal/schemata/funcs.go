@@ -28,8 +28,9 @@ type Option func(*builder)
 // WithFunctions makes Build also record the entry into each function of the
 // package. testFiles are the test files of the package that the build includes,
 // which are rewritten as well; they are not otherwise touched. The functions are
-// recorded for all files or for none: when any file cannot be handled, the plan
-// has no functions.
+// recorded for all files or for none, as a verdict that left out the functions
+// of one file would be kept after they changed: when any file cannot be read,
+// the plan has no functions and says why in Untracked.
 func WithFunctions(testFiles []string) Option {
 	return func(b *builder) {
 		b.track = true
@@ -92,6 +93,7 @@ func entries(f *ast.File, tok *token.File) []entry {
 func (b *builder) trackFunctions() {
 	if err := b.collectFunctions(); err != nil {
 		b.untrack()
+		b.plan.Untracked = err.Error()
 	}
 }
 

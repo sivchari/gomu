@@ -916,6 +916,11 @@ func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 		return nil, "no mutant of the package can be switched at run time"
 	}
 
+	if rewritten.Untracked != "" {
+		r.e.warnf("Note: results of %s are reused only while the whole package is unchanged, not per function: %s\n",
+			g.dir, rewritten.Untracked)
+	}
+
 	stage := filepath.Join(r.e.overlay.baseDir, "pkg_"+strconv.FormatInt(r.nextStage.Add(1), 10))
 
 	bin, err := r.compile(g, stage, rewritten)
