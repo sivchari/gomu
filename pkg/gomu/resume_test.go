@@ -2,6 +2,7 @@ package gomu
 
 import (
 	"context"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -59,5 +60,54 @@ func TestRun_InterruptKeepsTheDecidedVerdicts(t *testing.T) {
 
 	if got := resumed.summary.ReusedMutants; got != len(decided) {
 		t.Errorf("the resumed run reused %d verdicts, want %d\n%s", got, len(decided), resumed.output)
+	}
+}
+
+// TestRun_MutantKilledFromOutsideRunsAgain checks that a test process that
+// ends by SIGKILL decides nothing: the mutant is an error that is not stored.
+func TestRun_MutantKilledFromOutsideRunsAgain(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no signals")
+	}
+
+	project := reuseProject(t)
+	writeProjectFile(t, project, "lib/lib_test.go", `package lib
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(2, 3) != 5 {
+		p, _ := os.FindProcess(os.Getpid())
+		_ = p.Kill()
+		time.Sleep(time.Minute)
+	}
+}
+`)
+
+	for _, run := range []string{"first", "second"} {
+		r := runProject(t, project, &RunOptions{})
+		requireOK(t, r)
+
+		errors := 0
+
+		for _, res := range r.summary.Results {
+			if res.Status != mutation.StatusError {
+				continue
+			}
+
+			errors++
+
+			if res.Reused {
+				t.Errorf("%s run: %s is reused", run, res.Mutant.ID)
+			}
+		}
+
+		if errors == 0 {
+			t.Errorf("%s run: no mutant is an error\n%s", run, r.output)
+		}
 	}
 }

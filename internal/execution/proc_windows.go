@@ -30,3 +30,7 @@ func isolate(cmd *exec.Cmd) {
 // killGroup does nothing: taskkill finds descendants only while their parent
 // still runs, so there is nothing to sweep after cmd has exited.
 func killGroup(_ *exec.Cmd) error { return nil }
+
+// endingSignal returns "": a process that was ended from outside cannot be told
+// apart from one that exited.
+func endingSignal(_ *os.ProcessState) string { return "" }
