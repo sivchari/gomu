@@ -36,6 +36,7 @@ type Engine struct {
 	qualityGate         *ci.QualityGateEvaluator
 	ciReporter          *ci.Reporter
 	github              *ci.GitHubIntegration
+	scope               *analysis.Scope // what the current run mutates
 
 	// afterPackage, if set, is called once the results of a package are stored.
 	// Tests use it to interrupt a run between packages.
@@ -330,21 +331,13 @@ func (e *Engine) logStartupInfo(path string, opts *RunOptions) {
 	}
 }
 
-// getAbsolutePath gets the absolute path for the working directory.
-func (e *Engine) getAbsolutePath(path string) (string, error) {
-	absPath, err := filepath.Abs(path)
-	if err != nil {
-		return "", fmt.Errorf("failed to get absolute path: %w", err)
-	}
-
-	return absPath, nil
-}
-
 // performIncrementalAnalysis performs incremental analysis and returns results and files to process.
 func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ignoreParser analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, error) {
 	var err error
 
-	e.incrementalAnalyzer, err = analysis.NewIncrementalAnalyzer(absPath, opts.Incremental, opts.BaseBranch)
+	dir := scopeDir(absPath)
+
+	e.incrementalAnalyzer, err = analysis.NewIncrementalAnalyzer(dir, opts.Incremental, opts.BaseBranch)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create incremental analyzer: %w", err)
 	}
@@ -356,8 +349,9 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 
 	e.incrementalAnalyzer.SetIncludeGenerated(opts.IncludeGenerated)
 	e.incrementalAnalyzer.SetBaseSHA(opts.BaseSHA)
+	e.incrementalAnalyzer.SetScope(e.scope)
 
-	buildCtx, err := e.loadBuildContext(absPath, opts)
+	buildCtx, err := e.loadBuildContext(dir, opts)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -407,8 +401,22 @@ func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.Build
 	return buildCtx, nil
 }
 
-// Run executes mutation testing on the specified path.
+// Run executes mutation testing on what the package pattern path names (see
+// RunPatterns). An empty path is the whole module.
 func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
+	var patterns []string
+	if path != "" {
+		patterns = []string{path}
+	}
+
+	return e.RunPatterns(ctx, patterns, opts)
+}
+
+// RunPatterns executes mutation testing on the packages and files that
+// patterns name, as analysis.ResolveScope reads them: "." is one package,
+// "./..." every package below it, and without patterns the whole module.
+// All of them must belong to one module.
+func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOptions) error {
 	opts = e.setDefaultOptions(opts)
 
 	if err := ValidateTestArgs(opts.TestArgs); err != nil {
@@ -425,12 +433,15 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 
 	start := time.Now()
 
-	e.logStartupInfo(path, opts)
+	e.logStartupInfo(strings.Join(patterns, " "), opts)
 
-	absPath, err := e.getAbsolutePath(path)
+	scope, err := analysis.ResolveScope(patterns, buildflags.Discovery(opts.TestArgs), os.Environ())
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to resolve the target: %w", err)
 	}
+
+	e.scope = scope
+	absPath := scope.Path()
 
 	if len(opts.Only) > 0 {
 		return e.runOnly(ctx, absPath, opts)

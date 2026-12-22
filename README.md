@@ -56,7 +56,7 @@ go build -o gomu ./cmd/gomu
 
 ## Quick Start
 
-1. **Run on current directory:**
+1. **Run on the whole module:**
 ```bash
 gomu run
 ```
@@ -66,9 +66,9 @@ gomu run
 gomu run --ci-mode
 ```
 
-3. **Run on specific directory:**
+3. **Run on specific packages:**
 ```bash
-gomu run ./pkg/mypackage
+gomu run ./pkg/mypackage ./internal/...
 ```
 
 4. **Verbose output:**
@@ -85,9 +85,25 @@ gomu run --threshold 85.0 --workers 8
 
 ### Basic Usage
 
-- `gomu run [path]` - Run mutation testing on the specified path (default: current directory)
-- `gomu survivors [path]` - List the mutants the last run did not catch, with the change each makes (see [Working with a coding agent](#working-with-a-coding-agent))
+- `gomu run [packages]` - Run mutation testing on packages (default: the whole module)
+- `gomu survivors [packages]` - List the mutants the last run did not catch, with the change each makes (see [Working with a coding agent](#working-with-a-coding-agent))
 - `gomu version` - Show version information
+
+### Choosing packages
+
+Packages are written as for the go command, and several may be given:
+
+| Argument | What it names |
+|----------|---------------|
+| (none) | the whole module that holds the current directory |
+| `.`, `./pkg` | that one package |
+| `./...`, `./pkg/...` | that package and every package below it |
+| `example.com/m/pkg` | an import path of the module |
+| `pkg/file.go` | one file |
+
+As with `go test ./...`, hidden directories, `testdata` and `vendor` inside the tree are left
+out. Naming one of them, or something inside it, includes it:
+`gomu run ./testdata/demo`. All packages of one run must belong to the same module.
 
 ### Run Command Options
 

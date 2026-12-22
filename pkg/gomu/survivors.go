@@ -95,15 +95,27 @@ type numberedLine struct {
 	text   string
 }
 
-// Survivors writes the mutants that the last run of gomu did not catch (the
-// ones that survived and the ones no test runs) for the module that holds
-// path, read from its stored results. It runs no tests. Where path names a
-// directory or a file inside the module, only the mutants below it are listed.
+// Survivors is SurvivorsPatterns with one pattern. An empty path lists every
+// stored mutant of the module of the working directory.
+func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
+	var patterns []string
+	if path != "" {
+		patterns = []string{path}
+	}
+
+	return SurvivorsPatterns(w, patterns, opts)
+}
+
+// SurvivorsPatterns writes the mutants that the last run of gomu did not catch
+// (the ones that survived and the ones no test runs), read from the stored
+// results of the module. It runs no tests. Patterns limit the list to the
+// packages and files they name, as for gomu run; without any, everything
+// stored for the module of the working directory is listed.
 //
 // Each mutant is shown with the line it changes, so that a test can be written
 // for it without reading anything else. A mutant whose code has changed since
 // it was recorded is marked stale rather than dropped.
-func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
+func SurvivorsPatterns(w io.Writer, patterns []string, opts *SurvivorsOptions) error {
 	format := FormatText
 	if opts != nil && opts.Format != "" {
 		format = opts.Format
@@ -113,20 +125,12 @@ func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
 		return fmt.Errorf("unknown format %q: use %q or %q", format, FormatText, FormatJSON)
 	}
 
-	// "./pkg/..." names the same files as "./pkg": a directory is taken with
-	// everything below it.
-	target, _ := strings.CutSuffix(filepath.ToSlash(path), "/...")
-
-	abs, err := filepath.Abs(filepath.FromSlash(target))
+	scope, err := analysis.ResolveScope(patterns, nil, nil)
 	if err != nil {
-		return fmt.Errorf("failed to get absolute path: %w", err)
+		return fmt.Errorf("failed to resolve the target: %w", err)
 	}
 
-	if _, err := os.Stat(abs); err != nil {
-		return fmt.Errorf("cannot read %s: %w", path, err)
-	}
-
-	root := moduleRoot(abs)
+	root := scope.Root()
 	storePath := filepath.Join(root, results.Dir, results.FileName)
 
 	store, err := results.Open(storePath)
@@ -138,7 +142,14 @@ func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
 		return fmt.Errorf("%w: %s has none; run `gomu run` first to record them", ErrNoResults, results.Relative(root, storePath))
 	}
 
-	survivors, err := listSurvivors(root, abs, store.Entries(), store.AllMutants())
+	entries := store.Entries()
+	if len(patterns) > 0 {
+		entries = slices.DeleteFunc(entries, func(e results.Entry) bool {
+			return !scope.Contains(filepath.Join(root, filepath.FromSlash(e.File)))
+		})
+	}
+
+	survivors, err := listSurvivors(root, entries, store.AllMutants())
 	if err != nil {
 		return err
 	}
@@ -152,12 +163,18 @@ func Survivors(w io.Writer, path string, opts *SurvivorsOptions) error {
 		switch {
 		case !s.Stale:
 			// --only takes the mutant set from the results.
-			s.Command += " --only " + s.ID
-		case store.AllMutants():
-			s.Command += " --all-mutants"
-		}
+			s.Command += " --only " + s.ID + suffix
+		default:
+			if store.AllMutants() {
+				s.Command += " --all-mutants"
+			}
 
-		s.Command += suffix
+			// A run of the whole module needs a pattern when it is named from
+			// outside.
+			if suffix != "" {
+				s.Command += suffix + "/..."
+			}
+		}
 	}
 
 	if format == FormatJSON {
@@ -182,22 +199,16 @@ func moduleSuffix(root string) string {
 	return " " + root
 }
 
-// listSurvivors returns the entries that were not caught and lie at or below
-// abs, each with the change it makes in the current source. allMutants is the
-// mutant set of the last run; entries of the other set are left out.
-func listSurvivors(root, abs string, entries []results.Entry, allMutants bool) ([]Survivor, error) {
-	scope := results.Relative(root, abs)
-
+// listSurvivors returns the entries that were not caught, each with the change
+// it makes in the current source. allMutants is the mutant set of the last run;
+// entries of the other set are left out.
+func listSurvivors(root string, entries []results.Entry, allMutants bool) ([]Survivor, error) {
 	byFile := make(map[string][]results.Entry)
 
 	var files []string
 
 	for _, e := range entries {
 		if e.Status != mutation.StatusSurvived && e.Status != mutation.StatusNotCovered {
-			continue
-		}
-
-		if scope != "." && e.File != scope && !strings.HasPrefix(e.File, scope+"/") {
 			continue
 		}
 
