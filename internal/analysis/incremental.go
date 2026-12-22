@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -186,7 +185,7 @@ func (a *IncrementalAnalyzer) changedFiles() (files []string, base string, err e
 		return nil, "", err
 	}
 
-	files, err = a.git.changedGoFiles(context.Background(), commit)
+	files, err = a.git.changedGoFiles(commit, true)
 
 	return files, base, err
 }
