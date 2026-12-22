@@ -2,8 +2,6 @@ package gomu
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 
 	"github.com/sivchari/gomu/internal/analysis"
@@ -13,18 +11,11 @@ import (
 const noChangedLineMutants = "No mutants selected from changed lines; skipped"
 
 func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, map[string][]analysis.LineRange, error) {
-	buildDir, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("resolve changed-lines target: %w", err)
-	}
+	git := analysis.NewGitIntegration(path)
 
-	info, err := os.Stat(buildDir)
+	_, buildDir, err := git.ChangedLinesTarget(opts.WorkingTree)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("stat changed-lines target: %w", err)
-	}
-
-	if !info.IsDir() {
-		buildDir = filepath.Dir(buildDir)
+		return nil, nil, nil, fmt.Errorf("resolve changed-lines build directory: %w", err)
 	}
 
 	buildCtx, err := e.loadBuildContext(buildDir, opts)
@@ -32,19 +23,11 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 		return nil, nil, nil, fmt.Errorf("failed to load build configuration: %w", err)
 	}
 
-	git := analysis.NewGitIntegration(path)
 	git.SetIgnoreParser(ignore)
 	git.SetIncludeGenerated(opts.IncludeGenerated)
 	git.SetBuildContext(buildCtx)
 
-	var ranges map[string][]analysis.LineRange
-
-	if opts.BaseSHA != "" {
-		ranges, err = git.GetChangedLinesSince(opts.BaseSHA)
-	} else {
-		ranges, err = git.GetChangedLines(opts.BaseBranch)
-	}
-
+	ranges, err := git.GetChangedLines(opts.BaseBranch, opts.BaseSHA, opts.WorkingTree)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("discover changed lines: %w", err)
 	}

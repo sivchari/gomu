@@ -3,7 +3,21 @@
 // sees the same Go build configuration.
 package buildflags
 
-import "strings"
+import (
+	"os"
+	"strings"
+)
+
+// GoEnv optionally prevents VCS stamping in a child Go command from refreshing the user's
+// Git index. Git can still read the same status and revision for the build.
+func GoEnv(protectIndex bool) []string {
+	env := os.Environ()
+	if protectIndex {
+		env = append(env, "GIT_OPTIONAL_LOCKS=0")
+	}
+
+	return env
+}
 
 // buildValueFlags are "go build" flags that take a value, either as
 // "-flag=value" or as a separate "-flag value" argument.

@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -66,7 +67,7 @@ func TestGetChangedLines(t *testing.T) {
 
 	g.SetIgnoreParser(parser)
 
-	got, err := g.GetChangedLines("main")
+	got, err := g.GetChangedLines("main", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,7 +87,7 @@ func TestGetChangedLines(t *testing.T) {
 
 	g.SetIncludeGenerated(true)
 
-	got, err = g.GetChangedLines("main")
+	got, err = g.GetChangedLines("main", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +117,7 @@ func TestGetChangedLinesTargetAndWorktree(t *testing.T) {
 	for _, root := range []string{dir, worktree} {
 		for _, target := range []string{filepath.Join(root, "sub"), filepath.Join(root, "sub", "file.go")} {
 			t.Run(target, func(t *testing.T) {
-				got, err := NewGitIntegration(target).GetChangedLines("main")
+				got, err := NewGitIntegration(target).GetChangedLines("main", "", false)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -143,7 +144,7 @@ func TestGetChangedLinesDirtyFiles(t *testing.T) {
 			}
 
 			g := NewGitIntegration(dir)
-			if _, err := g.GetChangedLines("main"); err != nil {
+			if _, err := g.GetChangedLines("main", "", false); err != nil {
 				t.Fatalf("unrelated change rejected: %v", err)
 			}
 
@@ -155,7 +156,7 @@ func TestGetChangedLinesDirtyFiles(t *testing.T) {
 				git("add", "file.go")
 			}
 
-			if _, err := g.GetChangedLines("main"); err == nil || !strings.Contains(err.Error(), "file.go") {
+			if _, err := g.GetChangedLines("main", "", false); err == nil || !strings.Contains(err.Error(), "file.go") {
 				t.Errorf("dirty file error = %v", err)
 			}
 		})
@@ -163,7 +164,7 @@ func TestGetChangedLinesDirtyFiles(t *testing.T) {
 }
 
 func TestGetChangedLinesErrorsAndEmpty(t *testing.T) {
-	if _, err := NewGitIntegration(t.TempDir()).GetChangedLines("main"); err == nil {
+	if _, err := NewGitIntegration(t.TempDir()).GetChangedLines("main", "", false); err == nil {
 		t.Error("non-repository should fail")
 	}
 
@@ -171,11 +172,11 @@ func TestGetChangedLinesErrorsAndEmpty(t *testing.T) {
 	commitFiles(t, dir, git, map[string]string{"file.go": "package example\n"})
 
 	g := NewGitIntegration(dir)
-	if _, err := g.GetChangedLines("missing-ref"); err == nil || !strings.Contains(err.Error(), "missing-ref") {
+	if _, err := g.GetChangedLines("missing-ref", "", false); err == nil || !strings.Contains(err.Error(), "missing-ref") {
 		t.Errorf("missing ref error = %v", err)
 	}
 
-	got, err := g.GetChangedLines("")
+	got, err := g.GetChangedLines("", "", false)
 	if err != nil || len(got) != 0 {
 		t.Errorf("empty selection = %v, %v", got, err)
 	}
@@ -183,14 +184,14 @@ func TestGetChangedLinesErrorsAndEmpty(t *testing.T) {
 	t.Run("missing git", func(t *testing.T) {
 		t.Setenv("PATH", t.TempDir())
 
-		if _, err := g.GetChangedLines("main"); err == nil || !strings.Contains(err.Error(), "git on PATH") {
+		if _, err := g.GetChangedLines("main", "", false); err == nil || !strings.Contains(err.Error(), "git on PATH") {
 			t.Errorf("missing git error = %v", err)
 		}
 	})
 	git("checkout", "--orphan", "unrelated")
 	git("commit", "-m", "unrelated root")
 
-	if _, err := g.GetChangedLines("main"); err == nil || !strings.Contains(err.Error(), "merge base") {
+	if _, err := g.GetChangedLines("main", "", false); err == nil || !strings.Contains(err.Error(), "merge base") {
 		t.Errorf("missing merge base error = %v", err)
 	}
 }
@@ -213,7 +214,7 @@ func TestChangedLinesTypeChange(t *testing.T) {
 
 	commitFiles(t, dir, git, map[string]string{"source.go": "package example\nvar A = 2\n"})
 
-	got, err := NewGitIntegration(dir).GetChangedLines("main")
+	got, err := NewGitIntegration(dir).GetChangedLines("main", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestChangedLinesBatchedGit(t *testing.T) {
 			trace := filepath.Join(t.TempDir(), "trace.json")
 			t.Setenv("GIT_TRACE2_EVENT", trace)
 
-			got, err := NewGitIntegration(dir).GetChangedLines("main")
+			got, err := NewGitIntegration(dir).GetChangedLines("main", "", false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -302,9 +303,203 @@ func TestChangedLinesNestedIgnore(t *testing.T) {
 		g := NewGitIntegration(target)
 		g.SetIgnoreParser(parser)
 
-		got, err := g.GetChangedLines("main")
+		got, err := g.GetChangedLines("main", "", false)
 		if err != nil || len(got) != 0 {
 			t.Fatalf("target %s: %v, %v", target, got, err)
+		}
+	}
+}
+
+func TestWorkingTreeRanges(t *testing.T) {
+	dir, git := changedLinesRepository(t)
+
+	const (
+		base = "package example\n\nvar A = 1\nvar B = 2\nvar C = 3\nvar D = 4\n"
+		body = "package example\nvar X = 1\n"
+	)
+
+	commitFiles(t, dir, git, map[string]string{
+		"sub/edit.go":        base,
+		"sub/cancel.go":      base,
+		"sub/restored.go":    base,
+		"sub/staged.go":      base,
+		"sub/unstaged.go":    base,
+		"sub/old.go":         body,
+		"sub/deleted.go":     body,
+		"sub/.gitignore":     "ignored.go\n",
+		"sub/crlf.go":        base,
+		"sub/.gitattributes": "crlf.go text eol=crlf\n",
+	})
+	git("checkout", "-b", "feature")
+
+	committed := strings.Replace(base, "A = 1", "A = 10", 1)
+	commitFiles(t, dir, git, map[string]string{"sub/edit.go": committed, "sub/cancel.go": committed})
+
+	linked := filepath.Join(t.TempDir(), "linked")
+	git("worktree", "add", "--detach", linked)
+
+	// Exercise the same transitions in a normal checkout and a linked worktree,
+	// starting in a subdirectory with a literal pathspec.
+	for _, root := range []string{dir, linked} {
+		t.Run(filepath.Base(root), func(t *testing.T) {
+			sub, err := filepath.EvalSymlinks(filepath.Join(root, "sub"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Chdir(sub)
+			git := newTestGitRunner(t, sub)
+			write := func(name, src string) { writeTestFile(t, filepath.Join(sub, name), src) }
+
+			staged := strings.Replace(committed, "C = 3", "C = 30", 1)
+			write("edit.go", staged)
+			write("staged.go", committed)
+			git("add", "edit.go", "staged.go")
+			write("edit.go", "// local insertion\n"+staged)
+			write("unstaged.go", committed)
+			write("cancel.go", base)
+			git("rm", "restored.go", "deleted.go")
+			write("restored.go", committed)
+			git("mv", "old.go", "renamed.go")
+			write("new [1]\tline\n.go", strings.TrimSuffix(body, "\n"))
+			write("ignored.go", body)
+			write("source_test.go", body)
+			write("generated.go", "// Code generated by test. DO NOT EDIT.\n"+body)
+			write("skip.go", body)
+			write("crlf.go", strings.ReplaceAll(committed, "\n", "\r\n"))
+			writeTestFile(t, filepath.Join(root, "outside.go"), body)
+
+			idx, err := changedLinesGit(sub, "rev-parse", "--git-path", "index")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			indexPath := strings.TrimSuffix(string(idx), "\n")
+
+			before, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			parser := ignore.New()
+			if err := parser.LoadFromReader(strings.NewReader("skip.go\n")); err != nil {
+				t.Fatal(err)
+			}
+
+			g := NewGitIntegration(".")
+			g.SetIgnoreParser(parser)
+
+			got, err := g.GetChangedLines("main", "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := map[string][]LineRange{
+				filepath.Join(sub, "edit.go"):            {{1, 1}, {4, 4}, {6, 6}},
+				filepath.Join(sub, "restored.go"):        {{3, 3}},
+				filepath.Join(sub, "staged.go"):          {{3, 3}},
+				filepath.Join(sub, "unstaged.go"):        {{3, 3}},
+				filepath.Join(sub, "crlf.go"):            {{3, 3}},
+				filepath.Join(sub, "renamed.go"):         {{1, 2}},
+				filepath.Join(sub, "new [1]\tline\n.go"): {{1, 2}},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("ranges = %#v, want %#v", got, want)
+			}
+
+			after, err := os.ReadFile(indexPath)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("index changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkingTreeIgnoresRetiredPaths(t *testing.T) {
+	const source = "package example\nvar A = 1\n"
+
+	t.Run("ignored after staged deletion", func(t *testing.T) {
+		dir, git := changedLinesRepository(t)
+		commitFiles(t, dir, git, map[string]string{"old.go": source})
+		git("rm", "--cached", "old.go")
+		writeTestFile(t, filepath.Join(dir, ".gitignore"), "old.go\n")
+		writeTestFile(t, filepath.Join(dir, "old.go"), source+"var B = 2\n")
+
+		got, err := NewGitIntegration(dir).GetChangedLines("", "HEAD", true)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("ignored untracked file selected: %v, %v", got, err)
+		}
+	})
+	t.Run("cached path below replaced directory", func(t *testing.T) {
+		dir, git := changedLinesRepository(t)
+		commitFiles(t, dir, git, map[string]string{"pkg/value.go": source})
+		pkg := filepath.Join(dir, "pkg")
+		moved := filepath.Join(t.TempDir(), "moved")
+
+		if err := os.Rename(pkg, moved); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.Symlink(moved, pkg); err != nil {
+			t.Skip(err)
+		}
+
+		writeTestFile(t, filepath.Join(moved, "value.go"), source+"var B = 2\n")
+
+		got, err := NewGitIntegration(dir).GetChangedLines("", "HEAD", true)
+		if err != nil || len(got) != 0 {
+			t.Fatalf("selected source below directory symlink: %v, %v", got, err)
+		}
+	})
+}
+
+func TestWorkingSourceDiffUsesPhysicalLines(t *testing.T) {
+	before := []byte("package p\n\n\nvar A = 1\nvar B = 2\n")
+	after := []byte("package p\n\n\nvar A = 1\nvar B = 3\n")
+	check := func(t *testing.T) {
+		t.Helper()
+
+		got, err := diffWorkingSource(before, after)
+		if err != nil || !reflect.DeepEqual(got, []LineRange{{Start: 5, End: 5}}) {
+			t.Fatalf("physical ranges = %v, %v; want only line 5", got, err)
+		}
+	}
+
+	t.Run("ambient context", func(t *testing.T) {
+		t.Setenv("GIT_DIFF_OPTS", "--unified=3")
+		check(t)
+	})
+	t.Run("global attributes", func(t *testing.T) {
+		attrs := filepath.Join(t.TempDir(), "attributes")
+		writeTestFile(t, attrs, "* filter=compact\n")
+		t.Setenv("GIT_CONFIG_COUNT", "2")
+		t.Setenv("GIT_CONFIG_KEY_0", "core.attributesFile")
+		t.Setenv("GIT_CONFIG_VALUE_0", attrs)
+		t.Setenv("GIT_CONFIG_KEY_1", "filter.compact.clean")
+		t.Setenv("GIT_CONFIG_VALUE_1", "git stripspace")
+		check(t)
+	})
+}
+
+func TestWorkingTreeLinkedGoSource(t *testing.T) {
+	dir, git := changedLinesRepository(t)
+	writeTestFile(t, filepath.Join(dir, "implementation"), "package p\n\nvar A = 1\n")
+
+	source := filepath.Join(dir, "source.go")
+	if err := os.Symlink("implementation", source); err != nil {
+		t.Skip(err)
+	}
+
+	git("add", ".")
+	git("commit", "-m", "linked source")
+	writeTestFile(t, filepath.Join(dir, "implementation"), "package p\n\nvar A = 2\n")
+
+	want := map[string][]LineRange{source: {{Start: 3, End: 3}}}
+
+	for _, target := range []string{dir, source} {
+		got, err := NewGitIntegration(target).GetChangedLines("", "HEAD", true)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("target %s: ranges = %v, %v; want %v", target, got, err, want)
 		}
 	}
 }

@@ -92,7 +92,8 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Int("workers", 4, "number of parallel workers")
 	cmd.Flags().Int("timeout", 30, "upper limit in seconds for one test run; unless set, a package's mutants get ten times as long as its tests take without a mutant (at least 2s)")
 	cmd.Flags().Bool("incremental", true, "only run files changed against the base branch; false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
-	cmd.Flags().Bool("changed-lines", false, "restrict mutations to committed changed lines (requires incremental analysis)")
+	cmd.Flags().Bool("changed-lines", false, "restrict mutations to changed lines (committed by default, requires incremental analysis)")
+	cmd.Flags().Bool("working-tree", false, "compare the base with files on disk, including staged, unstaged and untracked changes (requires --changed-lines)")
 	cmd.Flags().String("base-branch", "main", "base branch for incremental analysis")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, changed files are computed with a tree diff against it, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
@@ -219,6 +220,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 	incremental, _ := cmd.Flags().GetBool("incremental")
 	changedLines, _ := cmd.Flags().GetBool("changed-lines")
+	workingTree, _ := cmd.Flags().GetBool("working-tree")
 	baseBranch, _ := cmd.Flags().GetString("base-branch")
 	baseSHA, _ := cmd.Flags().GetString("base-sha")
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
@@ -261,6 +263,7 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Output:           output,
 		Incremental:      incremental,
 		ChangedLines:     changedLines,
+		WorkingTree:      workingTree,
 		BaseBranch:       baseBranch,
 		BaseSHA:          baseSHA,
 		Threshold:        threshold,
@@ -338,7 +341,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "working-tree", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only"}
 
 	var ignored []string
 

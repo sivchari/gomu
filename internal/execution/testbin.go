@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/schemata"
 )
@@ -32,7 +33,8 @@ type binaryRun struct {
 	// timeout limits the run; zero means no limit.
 	timeout time.Duration
 	// ownTimeout is set when the user's flags already carry -timeout.
-	ownTimeout bool
+	ownTimeout      bool
+	protectGitIndex bool
 }
 
 // runTestBinary executes the test binary and reports how the mutant fared the
@@ -61,7 +63,7 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 
 	cmd := exec.CommandContext(runCtx, run.bin, args...)
 	cmd.Dir = run.dir
-	cmd.Env = testEnv(run.dir, run.active, run.record)
+	cmd.Env = testEnv(run.dir, run.active, run.record, run.protectGitIndex)
 	isolate(cmd)
 
 	start := time.Now()
@@ -124,8 +126,8 @@ const noTestsWarning = "testing: warning: no tests to run"
 // directory as PWD, the go command's own directory first in PATH, and
 // GOMU_ACTIVE and GOMU_RECORD set to active and record, or removed. Neither
 // variable inherited from an outer gomu run must reach a test.
-func testEnv(dir, active, record string) []string {
-	env := withoutEnv(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), schemata.EnvRecord), "PWD")
+func testEnv(dir, active, record string, protectGitIndex bool) []string {
+	env := withoutEnv(withoutEnv(withoutEnv(buildflags.GoEnv(protectGitIndex), schemata.EnvVar), schemata.EnvRecord), "PWD")
 	env = append(env, "PWD="+dir)
 
 	if bin := goBinDir(); bin != "" {
@@ -152,8 +154,8 @@ func testEnv(dir, active, record string) []string {
 // dir: it must not see an outer GOMU_ACTIVE either. PWD is set because the go
 // command trusts it to name the working directory, and the paths of an overlay
 // must be spelled the way the caller spelled dir.
-func cleanEnv(dir string) []string {
-	env := withoutEnv(withoutEnv(withoutEnv(os.Environ(), schemata.EnvVar), schemata.EnvRecord), "PWD")
+func cleanEnv(dir string, protectGitIndex bool) []string {
+	env := withoutEnv(withoutEnv(withoutEnv(buildflags.GoEnv(protectGitIndex), schemata.EnvVar), schemata.EnvRecord), "PWD")
 
 	return append(env, "PWD="+dir)
 }

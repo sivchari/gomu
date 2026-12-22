@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,32 +26,52 @@ const defaultBaseBranch = "main"
 
 var changedLineHunk = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
-// GetChangedLines selects committed additions and modifications since the
-// merge base with baseBranch. Renames are treated as deletion plus addition.
-// Selected source files must have no staged or unstaged changes.
-func (g *GitIntegration) GetChangedLines(baseBranch string) (map[string][]LineRange, error) {
-	if baseBranch == "" {
-		baseBranch = defaultBaseBranch
-	}
-
-	return g.getChangedLines(baseBranch, true)
-}
-
-// GetChangedLinesSince selects committed line ranges by comparing baseSHA
-// directly with HEAD, without requiring a merge base.
-func (g *GitIntegration) GetChangedLinesSince(baseSHA string) (map[string][]LineRange, error) {
-	return g.getChangedLines(baseSHA, false)
-}
-
-func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (map[string][]LineRange, error) {
-	gitDir := g.workDir
-
-	info, err := os.Stat(gitDir)
+// ChangedLinesTarget returns the canonical target and its package directory.
+// In working-tree mode a linked source belongs to the package containing the
+// link; its destination can have another name or reside in another package.
+func (g *GitIntegration) ChangedLinesTarget(workingTree bool) (target, dir string, err error) {
+	target, err = filepath.Abs(g.workDir)
 	if err != nil {
-		return nil, fmt.Errorf("resolve changed-lines target: %w", err)
+		return "", "", fmt.Errorf("resolve changed-lines target: %w", err)
 	}
 
+	info, err := os.Stat(target)
+	if err != nil {
+		return "", "", fmt.Errorf("stat changed-lines target: %w", err)
+	}
+
+	if workingTree && !info.IsDir() {
+		dir, err = filepath.EvalSymlinks(filepath.Dir(target))
+		if err != nil {
+			return "", "", fmt.Errorf("resolve changed-lines directory: %w", err)
+		}
+
+		return filepath.Join(dir, filepath.Base(target)), dir, nil
+	}
+
+	target, err = filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve changed-lines target: %w", err)
+	}
+
+	dir = target
 	if !info.IsDir() {
+		dir = filepath.Dir(target)
+	}
+
+	return target, dir, nil
+}
+
+// GetChangedLines compares the merge base (or an explicit base commit) with
+// HEAD or the working tree. Renames are treated as deletion plus addition.
+func (g *GitIntegration) GetChangedLines(baseBranch, baseSHA string, workingTree bool) (map[string][]LineRange, error) {
+	target, dir, err := g.ChangedLinesTarget(workingTree)
+	if err != nil {
+		return nil, err
+	}
+
+	gitDir := g.workDir
+	if target != dir {
 		gitDir = filepath.Dir(gitDir)
 	}
 
@@ -61,17 +82,6 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 
 	root := strings.TrimSuffix(string(rootOutput), "\n")
 
-	target, err := filepath.Abs(g.workDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolve changed-lines target: %w", err)
-	}
-	// Resolve symlinks so Git's repository root and the requested target use
-	// the same coordinates (notably /var versus /private/var on macOS).
-	target, err = filepath.EvalSymlinks(target)
-	if err != nil {
-		return nil, fmt.Errorf("resolve changed-lines target: %w", err)
-	}
-
 	relTarget, err := filepath.Rel(root, target)
 	if err != nil {
 		return nil, fmt.Errorf("resolve changed-lines target relative to Git root: %w", err)
@@ -79,24 +89,25 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 
 	var baseOutput []byte
 
-	if findMergeBase {
-		baseOutput, err = changedLinesGit(root, "merge-base", "--", "HEAD", baseRef)
+	if baseSHA == "" {
+		if baseBranch == "" {
+			baseBranch = defaultBaseBranch
+		}
+
+		baseOutput, err = changedLinesGit(root, "merge-base", "--", "HEAD", baseBranch)
 		if err != nil {
-			return nil, fmt.Errorf("find merge base of HEAD and %q; ensure the base ref is available: %w", baseRef, err)
+			return nil, fmt.Errorf("find merge base of HEAD and %q; ensure the base ref is available: %w", baseBranch, err)
 		}
 	} else {
-		baseOutput, err = changedLinesGit(root, "rev-parse", "--verify", "--end-of-options", baseRef+"^{commit}")
+		baseOutput, err = changedLinesGit(root, "rev-parse", "--verify", "--end-of-options", baseSHA+"^{commit}")
 		if err != nil {
-			return nil, fmt.Errorf("resolve base commit %q: %w", baseRef, err)
+			return nil, fmt.Errorf("resolve base commit %q: %w", baseSHA, err)
 		}
 	}
 
 	base := strings.TrimSpace(string(baseOutput))
 
-	ignoreBase := target
-	if !info.IsDir() {
-		ignoreBase = filepath.Dir(target)
-	}
+	ignoreBase := dir
 
 	if g.ignoreParser != nil {
 		ignoreFile, err := ignore.FindIgnoreFile(target)
@@ -109,11 +120,20 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 		}
 	}
 
+	relTarget = filepath.ToSlash(relTarget)
+	if workingTree {
+		return g.workingTreeLines(root, base, relTarget, ignoreBase)
+	}
+
+	return g.committedLines(root, base, relTarget, ignoreBase)
+}
+
+func (g *GitIntegration) committedLines(root, base, relTarget, ignoreBase string) (map[string][]LineRange, error) {
 	patch, err := changedLinesGit(root, "diff",
 		"--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text",
 		"--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
 		"--unified=0", "--inter-hunk-context=0", "--diff-filter=AMT",
-		base, "HEAD", "--", filepath.ToSlash(relTarget))
+		base, "HEAD", "--", relTarget)
 	if err != nil {
 		return nil, fmt.Errorf("read changed lines: %w", err)
 	}
@@ -123,7 +143,7 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 		return nil, err
 	}
 
-	status, err := changedLinesGit(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--", filepath.ToSlash(relTarget))
+	status, err := changedLinesGit(root, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=no", "--", relTarget)
 	if err != nil {
 		return nil, fmt.Errorf("check changed source files: %w", err)
 	}
@@ -163,18 +183,24 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 }
 
 func changedLinesGit(dir string, args ...string) ([]byte, error) {
-	args = append([]string{"--literal-pathspecs"}, args...)
+	return changedLinesGitInput(dir, nil, args...)
+}
+
+func changedLinesGitInput(dir string, input io.Reader, args ...string) ([]byte, error) {
+	gitCommand := args[0]
+	args = append([]string{"--literal-pathspecs", "--no-optional-locks"}, args...)
 	cmd := exec.CommandContext(context.Background(), "git", args...)
 	cmd.Dir = dir
+	cmd.Stdin = input
 
 	output, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			return nil, fmt.Errorf("git %s: %w: %s", args[1], err, strings.TrimSpace(string(exitErr.Stderr)))
+			return nil, fmt.Errorf("git %s: %w: %s", gitCommand, err, strings.TrimSpace(string(exitErr.Stderr)))
 		}
 
-		return nil, fmt.Errorf("git %s: %w", args[1], err)
+		return nil, fmt.Errorf("git %s: %w", gitCommand, err)
 	}
 
 	return output, nil

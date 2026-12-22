@@ -124,15 +124,12 @@ func (g *GitIntegration) changedGoFiles(ctx context.Context, rev string) ([]stri
 // generated-file exclusion and the active build configuration. relPath is
 // relative to the work directory; absPath is the same file's absolute path.
 func (g *GitIntegration) isMutationTarget(relPath, absPath string) bool {
-	if g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(relPath) {
-		return false
-	}
+	return g.includesSourcePath(relPath, absPath) && (g.includeGenerated || !IsGeneratedFile(absPath))
+}
 
-	if !g.includeGenerated && IsGeneratedFile(absPath) {
-		return false
-	}
-
-	return g.buildContext.IsActive(absPath)
+// includesSourcePath applies filters that do not require opening the source.
+func (g *GitIntegration) includesSourcePath(relPath, absPath string) bool {
+	return (g.ignoreParser == nil || !g.ignoreParser.ShouldIgnore(relPath)) && g.buildContext.IsActive(absPath)
 }
 
 // GetCurrentBranch returns the current Git branch name.

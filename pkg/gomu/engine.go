@@ -57,8 +57,10 @@ type RunOptions struct {
 	DryRun      bool     // Discover mutants per file without executing any mutation
 	TestArgs    []string // Flags forwarded to go test (and, where applicable, go build)
 
-	// ChangedLines restricts mutation testing to committed changed-line ranges.
+	// ChangedLines restricts mutation testing to changed-line ranges.
 	ChangedLines bool
+	// WorkingTree compares the base to on-disk sources in changed-lines mode.
+	WorkingTree bool
 
 	// Engine selects how mutants are built and run: "schemata" (the default)
 	// builds each package once with its mutants switchable at run time, and
@@ -389,7 +391,7 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 // type-checked once and reused for mutant generation and for deciding whether
 // a mutant compiles.
 func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.BuildContext, error) {
-	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), os.Environ())
+	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.WorkingTree))
 	if err != nil {
 		return nil, fmt.Errorf("failed to load build configuration: %w", err)
 	}
@@ -398,6 +400,7 @@ func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.Build
 
 	if e.executor != nil {
 		e.executor.SetBuildContext(buildCtx)
+		e.executor.SetProtectGitIndex(opts.WorkingTree)
 	}
 
 	return buildCtx, nil
@@ -406,6 +409,10 @@ func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.Build
 // Run executes mutation testing on the specified path.
 func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 	opts = e.setDefaultOptions(opts)
+	if opts.WorkingTree && !opts.ChangedLines {
+		return fmt.Errorf("--working-tree requires --changed-lines")
+	}
+
 	if opts.ChangedLines {
 		if len(opts.Only) > 0 {
 			return fmt.Errorf("--changed-lines cannot be combined with --only")

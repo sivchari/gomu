@@ -84,6 +84,7 @@ type phaseCounter struct{ runs, nanos atomic.Int64 }
 // runBinary runs a test binary and counts the process in phase.
 func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	start := time.Now()
+	b.protectGitIndex = r.e.protectGitIndex
 	res := runTestBinary(r.ctx, b)
 
 	r.e.stats.phases[phase].runs.Add(1)
@@ -930,7 +931,7 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 
 	cmd := exec.CommandContext(r.ctx, "go", args...)
 	cmd.Dir = g.dir
-	cmd.Env = cleanEnv(g.dir)
+	cmd.Env = cleanEnv(g.dir, r.e.protectGitIndex)
 	isolate(cmd)
 
 	r.e.stats.builds.Add(1)

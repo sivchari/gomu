@@ -1,6 +1,7 @@
 package gomu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,8 +10,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 )
@@ -284,17 +287,20 @@ func TestChangedLinesUsesBaseSHAAndBuildTags(t *testing.T) {
 	runChangedLinesGit(t, dir, "commit", "-m", "add tagged source")
 
 	for _, tt := range []struct {
-		name     string
-		testArgs []string
-		want     string
+		name        string
+		testArgs    []string
+		workingTree bool
+		want        string
 	}{
+		{name: "working tree inactive", workingTree: true, want: noChangedLineMutants},
+		{name: "working tree active", workingTree: true, testArgs: []string{"-tags=changedlines"}, want: "tagged.go ("},
 		{name: "inactive", want: noChangedLineMutants},
 		{name: "active", testArgs: []string{"-tags=changedlines"}, want: "tagged.go ("},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			opts := &RunOptions{
 				ChangedLines: true, Incremental: true, DryRun: true,
-				BaseBranch: "missing-branch", BaseSHA: base, TestArgs: tt.testArgs,
+				BaseBranch: "missing-branch", BaseSHA: base, TestArgs: tt.testArgs, WorkingTree: tt.workingTree,
 			}
 
 			out, err := runChangedLinesEngine(t, opts)
@@ -447,5 +453,118 @@ func TestChangedLinesMergedSpan(t *testing.T) {
 	if !selectChangedSpan(&m, analysis.LineRange{Start: 8, End: 8}) ||
 		m.ID != "stable" || m.SelectionStartLine != 7 || m.SelectionEndLine != 8 {
 		t.Fatalf("lost alternate generating span or identity: %+v", m)
+	}
+}
+
+func TestWorkingTreeRun(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	for _, engine := range []string{"schemata", "overlay"} {
+		t.Run(engine, func(t *testing.T) {
+			dir := setupChangedLinesRun(t, "return x + 3")
+			path := filepath.Join(dir, "source.go")
+
+			source, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			writeFile(t, path, "// On disk only.\n"+strings.Replace(string(source), "return x + 3", "return x + 2", 1))
+
+			history := filepath.Join(dir, ".gomu", "results.json")
+			if err := os.Mkdir(filepath.Dir(history), 0700); err != nil {
+				t.Fatal(err)
+			}
+
+			writeFile(t, history, "existing results\n")
+
+			opts := &RunOptions{
+				Engine: engine, ChangedLines: true, WorkingTree: true, Incremental: true, DryRun: true,
+				BaseSHA: "HEAD^", BaseBranch: "unused", TestArgs: []string{"-short", "-count=1"},
+				NoTestSelection: engine == "overlay", Workers: 1, Timeout: 10,
+				CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
+			}
+			if engine == string(execution.ModeSchemata) {
+				opts.Verify = 1
+			}
+
+			dry, err := runChangedLinesEngine(t, opts)
+			if err != nil || !strings.Contains(dry, "L9-9") {
+				t.Fatalf("dry-run: %v\n%s", err, dry)
+			}
+
+			opts.DryRun = false
+
+			out, err := runChangedLinesEngine(t, opts)
+			if err != nil || !strings.Contains(out, "Quality Gate: PASSED (Score: 100.0%") {
+				t.Fatalf("CI run: %v\n%s", err, out)
+			}
+
+			summary := readChangedLinesSummary(t, dir)
+			if summary.TotalMutants == 0 || summary.KilledMutants != summary.TotalMutants ||
+				!strings.Contains(dry, fmt.Sprintf("Total: %d mutant(s)", summary.TotalMutants)) {
+				t.Fatalf("unexpected CI totals: %+v\n%s", summary, dry)
+			}
+
+			got, err := os.ReadFile(history)
+			if err != nil || string(got) != "existing results\n" {
+				t.Errorf("stored results changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestWorkingTreeOnlyTestsChanged(t *testing.T) {
+	dir := setupChangedLinesRun(t, "return x + 2")
+	writeFile(t, filepath.Join(dir, "source_test.go"), "package example\n")
+
+	out, err := runChangedLinesEngine(t, &RunOptions{
+		ChangedLines: true, WorkingTree: true, Incremental: true, BaseSHA: "HEAD",
+		CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
+	})
+	if err != nil || !strings.Contains(out, "Quality Gate: SKIPPED") || strings.Contains(out, "PASSED") {
+		t.Fatalf("empty gate: %v\n%s", err, out)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "mutation-report.json")); !os.IsNotExist(err) {
+		t.Errorf("unexpected score report: %v", err)
+	}
+}
+
+func TestWorkingTreeGoBuildPreservesIndex(t *testing.T) {
+	dir := setupChangedLinesRun(t, "return x + 2")
+	writeFile(t, filepath.Join(dir, "source.go"), "package main\nfunc main() { println(2 + 2) }\n")
+	writeFile(t, filepath.Join(dir, "source_test.go"), "package main\n")
+	runChangedLinesGit(t, dir, "add", "source.go", "source_test.go")
+
+	// VCS stamping runs git status for a main package. Leave a clean tracked
+	// file with stale stat data so an optional refresh would rewrite the index.
+	t.Setenv("GOFLAGS", "-buildvcs=true")
+	t.Setenv("GIT_OPTIONAL_LOCKS", "1")
+
+	mod := filepath.Join(dir, "go.mod")
+	old := time.Unix(1000000000, 0)
+
+	if err := os.Chtimes(mod, old, old); err != nil {
+		t.Fatal(err)
+	}
+
+	index := filepath.Join(dir, ".git", "index")
+
+	before, err := os.ReadFile(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = runChangedLinesEngine(t, &RunOptions{ChangedLines: true, WorkingTree: true, Incremental: true, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	after, err := os.ReadFile(index)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("Go build changed the Git index: %v", err)
 	}
 }

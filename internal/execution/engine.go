@@ -32,11 +32,12 @@ type Engine struct {
 	verify int
 	// fixedTimeout makes the configured timeout the limit of every run, where
 	// by default the limit follows how long the package's tests take.
-	fixedTimeout bool
-	warn         io.Writer
-	note         io.Writer
-	warnMu       sync.Mutex
-	stats        statsCounters
+	fixedTimeout    bool
+	protectGitIndex bool
+	warn            io.Writer
+	note            io.Writer
+	warnMu          sync.Mutex
+	stats           statsCounters
 	// selectTests makes a mutant run only against the tests that run its code.
 	selectTests bool
 	// priorKillers maps the ID of a mutant to the test that killed it in an
@@ -70,6 +71,11 @@ func New() (*Engine, error) {
 // before RunMutations or RunMutationsWithOptions.
 func (e *Engine) SetTestArgs(args []string) {
 	e.testArgs = args
+}
+
+// SetProtectGitIndex suppresses optional Git index refreshes in child processes.
+func (e *Engine) SetProtectGitIndex(protect bool) {
+	e.protectGitIndex = protect
 }
 
 // SetCompileChecker lets the engine reject a mutant that does not compile
@@ -204,7 +210,7 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = compileDir
-	cmd.Env = cleanEnv(compileDir)
+	cmd.Env = cleanEnv(compileDir, e.protectGitIndex)
 	isolate(cmd)
 
 	output, err := cmd.CombinedOutput()
@@ -263,7 +269,7 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
-	cmd.Env = cleanEnv(dir)
+	cmd.Env = cleanEnv(dir, e.protectGitIndex)
 	isolate(cmd)
 
 	start := time.Now()
