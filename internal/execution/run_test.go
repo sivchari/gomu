@@ -34,6 +34,10 @@ func module(t *testing.T, files map[string]string, mutate ...string) (*analysis.
 	files["go.mod"] = "module example.com/m\n\ngo 1.22\n"
 
 	for name, content := range files {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
