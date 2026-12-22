@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +30,7 @@ func TestMain(m *testing.M) {
 var buildGomu = sync.OnceValues(func() (string, error) {
 	dir, err := os.MkdirTemp("", "gomu-cmd-test")
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to create a directory for gomu: %w", err)
 	}
 
 	binDir = dir
