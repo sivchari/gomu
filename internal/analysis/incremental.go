@@ -154,7 +154,7 @@ func (a *IncrementalAnalyzer) getFilesToAnalyze() ([]string, error) {
 	// look at the code, not a check of a change. Results are reused, so that
 	// is cheap for code that has not changed since it was last run.
 	if len(files) == 0 && a.baseBranch == "" && a.baseSHA == "" {
-		a.selection.Note = "Mutating everything: no Go files changed since " + base
+		a.selection.Note = "Mutating everything: nothing to mutate has changed since " + base
 
 		return a.git.GetAllGoFiles()
 	}
