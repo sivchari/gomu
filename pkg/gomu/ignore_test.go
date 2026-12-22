@@ -27,7 +27,7 @@ func TestSurvivors_LeavesOutAMutantThatIsIgnoredSince(t *testing.T) {
 
 	writeFile(t, filepath.Join(root, "limit", "limit.go"), ignoredAgentSource)
 
-	out, err := survivorsOf(t, root, ".", "json")
+	out, err := survivorsOf(t, root, "./...", "json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func Set(s string) bool {
 
 	var runErr error
 
-	out := captureStdout(t, func() { runErr = engine.Run(context.Background(), ".", opts) })
+	out := captureStdout(t, func() { runErr = engine.Run(context.Background(), "./...", opts) })
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
