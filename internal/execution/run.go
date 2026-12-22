@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -343,6 +342,10 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 
 	if e.mode == ModeSchemata && e.verify > 0 {
 		r.verifySample(workers)
+
+		if err := ctx.Err(); err != nil {
+			return r.results, fmt.Errorf("interrupted: %w", err)
+		}
 	}
 
 	return r.results, nil
@@ -928,10 +931,7 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	args = append(args, buildflags.Build(r.e.testArgs)...)
 	args = append(args, ".")
 
-	cmd := exec.CommandContext(r.ctx, "go", args...)
-	cmd.Dir = g.dir
-	cmd.Env = cleanEnv(g.dir)
-	isolate(cmd)
+	cmd := r.e.goCommand(r.ctx, g.dir, args)
 
 	r.e.stats.builds.Add(1)
 
@@ -1053,6 +1053,11 @@ func (r *run) verifySample(workers int) {
 
 			mine := r.results[i]
 			theirs := r.e.runOverlay(r.ctx, r.mutants[i], time.Duration(r.timeout)*time.Second)
+
+			// A run cut short says nothing about the mutant.
+			if r.ctx.Err() != nil {
+				return
+			}
 
 			r.e.stats.verified.Add(1)
 
