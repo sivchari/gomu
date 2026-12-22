@@ -3,6 +3,8 @@ package execution
 import (
 	"fmt"
 	"sync"
+
+	"github.com/sivchari/gomu/internal/timing"
 )
 
 // Job priorities: work that finishes a mutant goes before work that only
@@ -22,6 +24,8 @@ type scheduler struct {
 	cond    *sync.Cond
 	queues  [numPrios][]func()
 	pending int // jobs queued or running
+	// timing records when a worker has a job.
+	timing *timing.Recorder
 }
 
 func newScheduler() *scheduler {
@@ -60,7 +64,10 @@ func (s *scheduler) work() {
 			return
 		}
 
+		done := s.timing.Start(timing.Job)
+
 		s.execute(job)
+		done()
 		s.release()
 	}
 }
