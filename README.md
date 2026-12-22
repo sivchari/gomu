@@ -276,7 +276,8 @@ testdata/
   check, so the score is what it was without selection; the reports only show the two apart. A run that passes the
   site of its mutant a hundred times as often as the whole suite did (and at least a million times) ends by itself and
   is `TIMED_OUT`, so a mutant that loops does not wait for the timeout, and the time limit of a mutant follows from
-  how long the selected tests took. A test that kills a mutant is run once alone with no mutant on; if it fails, it
+  how long the selected tests take without one (ten times that, at least 2s). The mutants expected to take longest,
+  such as one that takes away an `Unlock`, run first, so that the run does not end waiting for one of them. A test that kills a mutant is run once alone with no mutant on; if it fails, it
   needed another test, and the mutant is run against every test instead. A mutant that only the leftover state of a
   test that does not reach it exposes (a global one test sets and another reads) survives with selection and is killed
   without it; `--verify` reports such mutants as disagreements. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test
