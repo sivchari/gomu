@@ -674,3 +674,22 @@ func TestRunPatternOf(t *testing.T) {
 		t.Errorf("two names: %q, want %q", got, want)
 	}
 }
+func TestSelectedLimit_IsNeverMoreThanTheWholePackage(t *testing.T) {
+	r := &run{e: &Engine{}, timeout: 30}
+
+	// 285 tests recorded one by one, each in a process of its own, add up to
+	// far more than they take in one.
+	plan := &builtPlan{limit: r.limit(time.Second)}
+
+	if got, want := r.selectedLimit(plan, 12*time.Second), 10*time.Second; got != want {
+		t.Errorf("selectedLimit(12s) = %v, want the package's %v", got, want)
+	}
+
+	if got, want := r.selectedLimit(plan, 300*time.Millisecond), 3*time.Second; got != want {
+		t.Errorf("selectedLimit(300ms) = %v, want %v", got, want)
+	}
+
+	if got := r.selectedLimit(&builtPlan{}, 12*time.Second); got != 30*time.Second {
+		t.Errorf("with no baseline limit, selectedLimit = %v, want the timeout", got)
+	}
+}

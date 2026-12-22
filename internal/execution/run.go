@@ -3,14 +3,12 @@ package execution
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"math/rand/v2"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -344,6 +342,10 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 
 	if e.mode == ModeSchemata && e.verify > 0 {
 		r.verifySample(workers)
+
+		if err := ctx.Err(); err != nil {
+			return r.results, fmt.Errorf("interrupted: %w", err)
+		}
 	}
 
 	return r.results, nil
@@ -479,10 +481,7 @@ func (r *run) limit(baseline time.Duration) time.Duration {
 // on their own. Otherwise every mutant of g still open is reported as an
 // error, since a failure that was there before the mutation kills nothing.
 func (r *run) goBaseline(g *pkgRun) bool {
-	args := append([]string{"test", "-vet=off", "-failfast"}, r.e.testArgs...)
-	args = append(args, ".")
-
-	base := r.e.goTest(r.ctx, g.dir, args, time.Duration(r.timeout)*time.Second)
+	base := r.runGoBaseline(g)
 
 	switch {
 	case base.Status == mutation.StatusSurvived:
@@ -496,6 +495,29 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	r.failPackage(g, base, string(ModeOverlay))
 
 	return false
+}
+
+// runGoBaseline is the "go test" of goBaseline, with the memory watcher of the
+// mutants' runs, which finds the bound their memory gets.
+func (r *run) runGoBaseline(g *pkgRun) mutation.Result {
+	// -count=1: a cached result says neither how long the tests take nor how
+	// much memory they hold.
+	args := []string{"test", "-vet=off", "-failfast", "-count=1"}
+
+	overlayPath, err := r.e.baselineOverlay(g.dir, g.paths[0])
+	if err != nil {
+		return mutation.Result{Status: mutation.StatusError, Error: err.Error()}
+	}
+
+	if overlayPath != "" {
+		args = append(args, "-overlay="+overlayPath)
+	}
+
+	args = append(append(args, r.e.testArgs...), ".")
+
+	return r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+		return r.e.goTest(r.ctx, g.dir, args, time.Duration(r.timeout)*time.Second, memoryEnv+"="+strconv.FormatInt(bound, 10))
+	})
 }
 
 // failPackage reports every mutant of g that is still open as an error, because
@@ -801,6 +823,9 @@ type builtPlan struct {
 	// limit is how long a run with a mutant may take, from the time the
 	// package's tests take without one.
 	limit time.Duration
+	// memory bounds the memory of a run with a mutant, in bytes; zero sets no
+	// bound.
+	memory int64
 }
 
 // mutantLimit returns how long the tests may run with a mutant switched on,
@@ -910,14 +935,18 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	// A package that exists only in the overlay: the rewritten files import it.
 	replace[rewritten.RuntimePath] = runtimeFile
 
-	config, err := json.Marshal(OverlayConfig{Replace: replace})
+	watcher, staged, err := memoryOverlay(g.dir, g.paths[0], stage)
 	if err != nil {
-		return "", fmt.Errorf("failed to marshal the overlay: %w", err)
+		return "", err
+	}
+
+	if watcher != "" {
+		replace[watcher] = staged
 	}
 
 	overlayPath := filepath.Join(stage, "overlay.json")
-	if err := os.WriteFile(overlayPath, config, 0o600); err != nil {
-		return "", fmt.Errorf("failed to write the overlay: %w", err)
+	if err := writeOverlay(overlayPath, replace); err != nil {
+		return "", err
 	}
 
 	bin := filepath.Join(stage, "package.test")
@@ -929,10 +958,7 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	args = append(args, buildflags.Build(r.e.testArgs)...)
 	args = append(args, ".")
 
-	cmd := exec.CommandContext(r.ctx, "go", args...)
-	cmd.Dir = g.dir
-	cmd.Env = cleanEnv(g.dir, r.e.protectGitIndex)
-	isolate(cmd)
+	cmd := r.e.goCommand(r.ctx, g.dir, args)
 
 	r.e.stats.builds.Add(1)
 
@@ -958,17 +984,21 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 // switched mutants from how long they took. Otherwise every mutant of g still
 // open is reported as an error.
 func (r *run) baseline(g *pkgRun, plan *builtPlan) bool {
-	base := r.runBinary(PhaseBaseline, binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       r.testBinArgs,
-		active:     plan.rewritten.ActiveValue(0),
-		timeout:    time.Duration(r.timeout) * time.Second,
-		ownTimeout: r.ownTimeout,
+	base := r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+		return r.runBinary(PhaseBaseline, binaryRun{
+			bin:        plan.bin,
+			dir:        g.dir,
+			args:       r.testBinArgs,
+			active:     plan.rewritten.ActiveValue(0),
+			timeout:    time.Duration(r.timeout) * time.Second,
+			ownTimeout: r.ownTimeout,
+			memory:     bound,
+		})
 	})
 
 	if base.Status == mutation.StatusSurvived {
 		plan.limit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+		plan.memory = r.e.memoryBound(g.dir)
 
 		return true
 	}
@@ -1007,6 +1037,7 @@ func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		active:     plan.rewritten.ActiveValue(id),
 		timeout:    plan.limit,
 		ownTimeout: r.ownTimeout,
+		memory:     plan.memory,
 	})
 
 	result.Mutant = m
@@ -1054,6 +1085,11 @@ func (r *run) verifySample(workers int) {
 
 			mine := r.results[i]
 			theirs := r.e.runOverlay(r.ctx, r.mutants[i], time.Duration(r.timeout)*time.Second)
+
+			// A run cut short says nothing about the mutant.
+			if r.ctx.Err() != nil {
+				return
+			}
 
 			r.e.stats.verified.Add(1)
 

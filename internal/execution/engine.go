@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +48,9 @@ type Engine struct {
 	// tracked maps a package directory to its test files; the functions of
 	// these packages are recorded.
 	tracked map[string][]string
+	// memory maps a package directory to the int64 bound on the memory of the
+	// runs of its mutants, which its baseline finds (see measureMemory).
+	memory sync.Map
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
@@ -170,7 +175,7 @@ func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeou
 		}
 	}
 
-	// 4. Run tests using overlay
+	// 4. Run tests using overlay, with the memory of the test binary bounded
 	result = e.runTest(ctx, mutCtx, mutant, timeout)
 
 	// go/types accepts a few programs the compiler rejects. When go test then
@@ -208,10 +213,7 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 	args := append([]string{"build", "-o", os.DevNull, "-overlay=" + mutCtx.OverlayPath}, buildflags.Build(e.testArgs)...)
 	args = append(args, ".")
 
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = compileDir
-	cmd.Env = cleanEnv(compileDir, e.protectGitIndex)
-	isolate(cmd)
+	cmd := e.goCommand(ctx, compileDir, args)
 
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -220,6 +222,17 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 
 	return nil
 }
+
+const (
+	// killDelay bounds how long Wait lingers on a pipe that a surviving
+	// descendant still holds open after a command was killed.
+	killDelay = 5 * time.Second
+
+	// testTimeoutMargin is added to the limit of a "go test" run to form the
+	// -timeout of its test binary. The run is killed at the limit, so the flag
+	// only matters when gomu dies before it can do that.
+	testTimeoutMargin = 10 * time.Second
+)
 
 // errInterrupted is the Error of a result whose run was cut short because the
 // run as a whole was cancelled.
@@ -248,17 +261,65 @@ func goTestArgs(overlayPath string, extra []string) []string {
 // it starts and that binary's children are killed at the timeout and when
 // parent ends.
 func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout time.Duration) mutation.Result {
-	result := e.goTest(parent, filepath.Dir(mutCtx.OriginalPath), goTestArgs(mutCtx.OverlayPath, e.testArgs), timeout)
+	dir := filepath.Dir(mutCtx.OriginalPath)
+
+	overlayPath, env, err := e.boundOverlay(dir, mutCtx)
+	if err != nil {
+		return mutation.Result{Mutant: mutant, Status: mutation.StatusError, Error: err.Error(), Engine: string(ModeOverlay)}
+	}
+
+	result := e.goTest(parent, dir, goTestArgs(overlayPath, e.testArgs), timeout, env...)
 	result.Mutant = mutant
 
 	return result
 }
 
+// boundOverlay returns the overlay and the environment that run the mutant of
+// mutCtx, a mutant of the package in dir, with its memory bounded. The compile
+// check keeps the overlay of mutCtx, which holds the mutant alone.
+func (e *Engine) boundOverlay(dir string, mutCtx *MutationContext) (string, []string, error) {
+	bound := e.memoryBound(dir)
+	if bound <= 0 {
+		return mutCtx.OverlayPath, nil, nil
+	}
+
+	path, staged, err := memoryOverlay(dir, mutCtx.OriginalPath, mutCtx.MutantDir)
+	if err != nil || path == "" {
+		return mutCtx.OverlayPath, nil, err
+	}
+
+	overlayPath := filepath.Join(mutCtx.MutantDir, "overlay_bounded.json")
+	if err := writeOverlay(overlayPath, map[string]string{mutCtx.OriginalPath: mutCtx.MutatedPath, path: staged}); err != nil {
+		return "", nil, err
+	}
+
+	return overlayPath, []string{memoryEnv + "=" + strconv.FormatInt(bound, 10)}, nil
+}
+
+// goCommand returns the go command that runs args in dir. It is killed with
+// everything it started when ctx ends. Its scratch space is kept under the
+// engine's directory, since a killed go command cannot remove its own.
+func (e *Engine) goCommand(ctx context.Context, dir string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir = dir
+	cmd.Env = cleanEnv(dir, e.protectGitIndex)
+
+	// The go command does not create GOTMPDIR, and an engine that was closed
+	// is still usable.
+	if tmp := e.overlay.goTmpDir(); os.MkdirAll(tmp, 0o750) == nil {
+		cmd.Env = append(cmd.Env, "GOTMPDIR="+tmp)
+	}
+
+	isolate(cmd)
+
+	return cmd
+}
+
 // goTest runs the go command with args in dir and classifies the outcome the
 // way a mutant's run is judged: success is SURVIVED, a failing test KILLED, a
 // run that exceeds timeout TIMED_OUT, and a package whose tests did not build
-// or did not run ERROR.
-func (e *Engine) goTest(parent context.Context, dir string, args []string, timeout time.Duration) mutation.Result {
+// or did not run ERROR. env is added to the environment.
+func (e *Engine) goTest(parent context.Context, dir string, args []string, timeout time.Duration, env ...string) mutation.Result {
 	result := mutation.Result{
 		Status: mutation.StatusError,
 		Engine: string(ModeOverlay),
@@ -267,10 +328,14 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = dir
-	cmd.Env = cleanEnv(dir, e.protectGitIndex)
-	isolate(cmd)
+	// Go's own default of ten minutes would let a test binary that outlives
+	// gomu run far longer than it is given here.
+	if len(args) > 0 && args[0] == "test" && !buildflags.HasTestFlag(e.testArgs, "timeout") {
+		args = slices.Insert(slices.Clone(args), 1, "-timeout="+(timeout+testTimeoutMargin).String())
+	}
+
+	cmd := e.goCommand(ctx, dir, args)
+	cmd.Env = append(cmd.Env, env...)
 
 	start := time.Now()
 	output, err := cmd.CombinedOutput()
@@ -297,6 +362,10 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	exitedNonZero := cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0
 
 	switch {
+	case exitedNonZero && overMemory(result.Output):
+		result.Status = mutation.StatusTimedOut
+		result.Error = ErrorMemoryLimit
+		result.Output = ""
 	case err == nil && strings.Contains(result.Output, "[no tests to run]"):
 		result.Error = "no test ran"
 	case err == nil:

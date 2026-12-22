@@ -1,0 +1,168 @@
+//go:build unix
+
+package main
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// hangFiles is a module whose only mutants make its test start a child and
+// then block for ever.
+var hangFiles = map[string]string{
+	"go.mod": "module hang\n\ngo 1.21\n",
+	"add.go": `package hang
+
+func Add(a, b int) int { return a + b }
+`,
+	"add_test.go": `package hang
+
+import (
+	"os"
+	"os/exec"
+	"strconv"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(5, 3) == 8 {
+		return
+	}
+
+	child := exec.Command("sleep", "300")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	dir := os.Getenv("GOMU_HANG_DIR")
+	_ = os.WriteFile(dir+"/test.pid", []byte(strconv.Itoa(os.Getpid())), 0o600)
+	_ = os.WriteFile(dir+"/child.pid", []byte(strconv.Itoa(child.Process.Pid)), 0o600)
+
+	_ = child.Wait()
+}
+`,
+}
+
+func TestRun_SignalLeavesNoTestProcess(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds gomu and runs the Go toolchain")
+	}
+
+	bin := filepath.Join(t.TempDir(), "gomu")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+
+	for _, engine := range []string{"schemata", "overlay"} {
+		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+			t.Run(engine+"/"+sig.String(), func(t *testing.T) {
+				interruptRun(t, bin, engine, sig)
+			})
+		}
+	}
+}
+
+// interruptRun sends sig to a gomu whose mutant hangs, and checks that gomu
+// ends and leaves no process and no temporary directory behind.
+func interruptRun(t *testing.T, bin, engine string, sig syscall.Signal) {
+	t.Helper()
+
+	module, hangDir, tmp := t.TempDir(), t.TempDir(), t.TempDir()
+
+	for name, content := range hangFiles {
+		if err := os.WriteFile(filepath.Join(module, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A timeout this long shows that it is the signal that stops the tests.
+	cmd := exec.Command(bin, "run", ".", "--incremental=false", "--timeout=600", "--workers=1", "--engine="+engine)
+	cmd.Dir = module
+
+	cmd.Env = append(os.Environ(), "GOMU_HANG_DIR="+hangDir, "TMPDIR="+tmp)
+
+	var output strings.Builder
+
+	cmd.Stdout, cmd.Stderr = &output, &output
+
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+
+	go func() { done <- cmd.Wait() }()
+
+	t.Cleanup(func() { _ = cmd.Process.Kill() })
+
+	var pids []int
+
+	poll(t, 2*time.Minute, "the test to hang", func() bool {
+		pids = pids[:0]
+
+		for _, name := range []string{"test.pid", "child.pid"} {
+			data, err := os.ReadFile(filepath.Join(hangDir, name))
+			if err != nil {
+				return false
+			}
+
+			pid, err := strconv.Atoi(string(data))
+			if err != nil {
+				return false
+			}
+
+			pids = append(pids, pid)
+		}
+
+		return true
+	})
+
+	t.Cleanup(func() {
+		for _, pid := range pids {
+			if !gone(pid) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
+	if err := cmd.Process.Signal(sig); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(output.String(), "interrupted") {
+			t.Errorf("gomu ended with %v, want an interrupted run:\n%s", err, output.String())
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatalf("gomu did not end after %v:\n%s", sig, output.String())
+	}
+
+	for _, pid := range pids {
+		poll(t, 10*time.Second, "process "+strconv.Itoa(pid)+" to die", func() bool { return gone(pid) })
+	}
+
+	if left, _ := filepath.Glob(filepath.Join(tmp, "gomu_*")); len(left) != 0 {
+		t.Errorf("temporary directories remain: %v", left)
+	}
+}
+
+func gone(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
+
+// poll waits until cond holds, or fails the test.
+func poll(t *testing.T, limit time.Duration, what string, cond func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(limit); !cond(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
