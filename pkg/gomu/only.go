@@ -87,7 +87,8 @@ func cleanIDs(ids []string) []string {
 
 // runOnly runs the mutants of opts.Only afresh, without looking at the stored
 // verdicts, stores only their new verdicts, and prints one line for each. The
-// returned error wraps ErrMutantsRemain when one of them was not killed.
+// returned error wraps ErrMutantsRemain when one of them was not killed, and
+// does not when one could not be tested.
 //
 // The files to analyze are the ones the store names for the IDs.
 func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) error {
@@ -149,23 +150,33 @@ func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) 
 	return reportOnly(os.Stdout, ids, outcome.results)
 }
 
-// reportOnly writes one line for each of ids, in order, and returns an error
-// wrapping ErrMutantsRemain unless all of them were killed.
+// reportOnly writes one line for each of ids, in order. It returns an error
+// unless all of them were killed: one wrapping ErrMutantsRemain when every one
+// got a verdict.
 func reportOnly(w io.Writer, ids []string, decided []mutation.Result) error {
 	byID := make(map[string]mutation.Result, len(decided))
 	for _, r := range decided {
 		byID[r.Mutant.ID] = r
 	}
 
-	killed := 0
+	killed, failed := 0, 0
 
 	for _, id := range ids {
 		r := byID[id]
-		if r.Status == mutation.StatusKilled {
+
+		switch r.Status {
+		case mutation.StatusKilled:
 			killed++
+		case mutation.StatusError:
+			failed++
+		case mutation.StatusSurvived, mutation.StatusNotCovered, mutation.StatusTimedOut, mutation.StatusNotViable:
 		}
 
 		fmt.Fprintln(w, onlyLine(id, r))
+	}
+
+	if failed > 0 {
+		return fmt.Errorf("%d of %d mutant(s) could not be tested", failed, len(ids))
 	}
 
 	if killed == len(ids) {

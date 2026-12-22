@@ -156,6 +156,10 @@ func ValidateEngineOptions(opts *RunOptions) error {
 // at least one of them was not killed.
 var ErrMutantsRemain = errors.New("gomu: not all mutants were killed")
 
+// ErrQualityGate is wrapped by the error of a run whose mutation score is below
+// the threshold it has to meet.
+var ErrQualityGate = errors.New("quality gate failed")
+
 // ValidateOnly rejects options that make no sense for a run of selected
 // mutants, which has neither a dry run nor a quality gate.
 func ValidateOnly(opts *RunOptions) error {
@@ -1058,7 +1062,7 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 	}
 
 	if qualityResult != nil && !qualityResult.Pass && opts.FailOnGate {
-		return fmt.Errorf("quality gate failed: %s", qualityResult.Reason)
+		return fmt.Errorf("%w: %s", ErrQualityGate, qualityResult.Reason)
 	}
 
 	return nil
