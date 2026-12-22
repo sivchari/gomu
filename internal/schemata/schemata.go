@@ -91,6 +91,9 @@ type Plan struct {
 	// WithFunctions was given.
 	Funcs     []string
 	FuncFirst int
+	// Untracked says why no function is recorded although WithFunctions was
+	// given, and is empty otherwise.
+	Untracked string
 }
 
 // switchable lists the mutant types Build can rewrite.
@@ -187,6 +190,9 @@ type fileInfo struct {
 	sites []*site
 	// constraint is the build constraint the file already has, if any.
 	constraint span
+	// unswitchable says why no site of the file can be switched; the entry into
+	// its functions can still be recorded.
+	unswitchable string
 	// loops are the offsets of the loops of the file, once they are looked up.
 	loops []int
 	// out is the current rewritten content.
@@ -311,6 +317,10 @@ func (b *builder) collect(inputs []Input) {
 		ins := perFile[path]
 
 		fi, err := b.openFile(path)
+		if err == nil && fi.unswitchable != "" {
+			err = errors.New(fi.unswitchable)
+		}
+
 		if err != nil {
 			for _, in := range ins {
 				b.plan.Fallback[in.Index] = err.Error()
@@ -462,9 +472,11 @@ func (b *builder) openFile(path string) (*fileInfo, error) {
 	fi := &fileInfo{path: path, index: i, ast: f, tok: tok, src: src}
 
 	if b.upgrade {
+		// A file with no site needs no build line, so it is rewritten to record
+		// its functions whatever its constraint looks like.
 		fi.constraint, err = findConstraint(src, tok.Offset(f.Package))
 		if err != nil {
-			return nil, err
+			fi.unswitchable = err.Error()
 		}
 	}
 

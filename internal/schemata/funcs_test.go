@@ -240,10 +240,42 @@ func TestBuild_GivesUpOnFunctionsWhenATestFileCannotBeRewritten(t *testing.T) {
 		t.Errorf("functions are recorded for some files only: %v", plan.Funcs)
 	}
 
+	if !strings.Contains(plan.Untracked, "cannot read the test file") {
+		t.Errorf("the plan does not say why: %q", plan.Untracked)
+	}
+
 	for path, content := range plan.Files {
 		if strings.HasSuffix(path, "_test.go") || bytes.Contains(content, []byte(".Fn(")) {
 			t.Errorf("%s still records functions", path)
 		}
+	}
+
+	install(t, plan)
+	compileTests(t, dir)
+}
+
+// TestBuild_RecordsTheFunctionsOfAFileItCannotSwitch checks that a file that
+// is constrained by a // +build line only, in a module that predates generics,
+// does not stop the functions of the package from being recorded, its own
+// included.
+func TestBuild_RecordsTheFunctionsOfAFileItCannotSwitch(t *testing.T) {
+	dir, plan := buildTracked(t, map[string]string{
+		"a.go":      "package m\n\nfunc Sum(a, b int) int { return a + b }\n",
+		"b.go":      "// +build !ignore_me\n\npackage m\n\nfunc Diff(a, b int) int {\n\treturn a - b\n}\n",
+		"a_test.go": "package m\n\nimport \"testing\"\n\nfunc TestDiff(t *testing.T) {\n\tif Diff(3, Sum(0, 1)) != 2 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n",
+		"go.mod":    "module example.com/m\n",
+	})
+
+	if plan.Untracked != "" {
+		t.Errorf("the functions are not recorded: %s", plan.Untracked)
+	}
+
+	funcKey(t, plan, "Sum")
+	funcKey(t, plan, "Diff")
+
+	out := string(plan.Files[filepath.Join(dir, "b.go")])
+	if !strings.Contains(out, ".Fn(") || strings.Contains(out, "go:build") {
+		t.Errorf("the file records its functions and keeps its constraint:\n%s", out)
 	}
 
 	install(t, plan)
