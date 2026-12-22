@@ -260,7 +260,10 @@ func (s *Scope) Contains(file string) bool {
 	return slices.ContainsFunc(s.trees, func(tree string) bool { return s.reaches(tree, dir) })
 }
 
-// reaches reports whether the pattern tree/... includes the package in dir.
+// reaches reports whether the pattern tree/... includes the package in dir. As
+// for the go command, "..." leaves out testdata, vendor, directories starting
+// with "_" or ".", and other modules; only what lies below tree counts, so a
+// pattern that names one of them includes it.
 func (s *Scope) reaches(tree, dir string) bool {
 	if !isWithin(tree, dir) {
 		return false
@@ -271,8 +274,16 @@ func (s *Scope) reaches(tree, dir string) bool {
 		return true
 	}
 
+	below := tree
+
 	for _, segment := range strings.Split(filepath.ToSlash(rel), "/") {
-		if strings.HasPrefix(segment, ".") || IsExcludedPath(segment) {
+		if strings.HasPrefix(segment, ".") || strings.HasPrefix(segment, "_") || IsExcludedPath(segment) {
+			return false
+		}
+
+		below = filepath.Join(below, segment)
+
+		if _, err := os.Stat(filepath.Join(below, "go.mod")); err == nil && s.module {
 			return false
 		}
 	}
