@@ -451,6 +451,7 @@ func (e *Engine) goCommand(ctx context.Context, dir string, args []string) *exec
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	cmd.Env = cleanEnv(dir)
+
 	if e.protectGitIndex {
 		cmd.Env = append(cmd.Env, buildflags.ProtectGitIndexEnv)
 	}

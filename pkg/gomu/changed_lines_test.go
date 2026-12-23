@@ -16,6 +16,7 @@ import (
 	"github.com/sivchari/gomu/internal/execution"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
+	"github.com/sivchari/gomu/internal/results"
 )
 
 func runChangedLinesGit(t *testing.T, dir string, args ...string) string {
@@ -150,9 +151,12 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 		t.Errorf("dry-run selection differs from execution: %s", dry)
 	}
 
-	if _, err := os.Stat(historyPath); !os.IsNotExist(err) {
-		t.Errorf("partial run created history: %v", err)
+	// A partial run stores what it decided, and only that.
+	if got := storedIDs(t, dir); len(got) != len(summary.Results) {
+		t.Errorf("stored %d results, want %d", len(got), len(summary.Results))
 	}
+
+	selected := summary.Results
 
 	// The ordinary run must still mutate Legacy. Reuse its history for the CI run.
 	_, err = runChangedLinesEngine(t, &RunOptions{Engine: engine, Output: "json", Workers: 1, Timeout: 10})
@@ -169,6 +173,10 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 
 	if !foundLegacy {
 		t.Error("partial run suppressed later ordinary analysis")
+	}
+
+	if summary.ReusedMutants != len(selected) {
+		t.Errorf("full run reused %d results of the partial one, want %d", summary.ReusedMutants, len(selected))
 	}
 
 	before, err := os.ReadFile(historyPath)
@@ -480,13 +488,6 @@ func TestWorkingTreeRun(t *testing.T) {
 
 			writeFile(t, path, "// On disk only.\n"+strings.Replace(string(source), "return x + 3", "return x + 2", 1))
 
-			history := filepath.Join(dir, ".gomu", "results.json")
-			if err := os.Mkdir(filepath.Dir(history), 0700); err != nil {
-				t.Fatal(err)
-			}
-
-			writeFile(t, history, "existing results\n")
-
 			opts := &RunOptions{
 				Engine: engine, ChangedLines: true, Incremental: true, DryRun: true,
 				BaseBranch: "HEAD^", TestArgs: []string{"-short", "-count=1"},
@@ -515,9 +516,8 @@ func TestWorkingTreeRun(t *testing.T) {
 				t.Fatalf("unexpected CI totals: %+v\n%s", summary, dry)
 			}
 
-			got, err := os.ReadFile(history)
-			if err != nil || string(got) != "existing results\n" {
-				t.Errorf("stored results changed: %v", err)
+			if got := storedIDs(t, dir); len(got) != summary.TotalMutants {
+				t.Errorf("stored %d results, want %d", len(got), summary.TotalMutants)
 			}
 		})
 	}
@@ -574,5 +574,126 @@ func TestWorkingTreeGoBuildPreservesIndex(t *testing.T) {
 	after, err := os.ReadFile(index)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("Go build changed the Git index: %v", err)
+	}
+}
+
+// storedIDs returns the IDs of the stored results, with the line of each.
+func storedIDs(t *testing.T, dir string) map[string]int {
+	t.Helper()
+
+	store, err := results.Open(filepath.Join(dir, results.Dir, results.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ids := make(map[string]int)
+	for _, e := range store.Entries() {
+		ids[e.ID] = e.Line
+	}
+
+	return ids
+}
+
+func TestRun_ChangedLinesKeepsStoredResults(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	dir := setupChangedLinesRun(t, "return x + 2")
+	full := &RunOptions{Output: "json", Workers: 1, Timeout: 10}
+
+	if out, err := runChangedLinesEngine(t, full); err != nil {
+		t.Fatalf("full run: %v\n%s", err, out)
+	}
+
+	before := storedIDs(t, dir)
+	path := filepath.Join(dir, "source.go")
+
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Uncommitted, and the mutants of the old line are gone with it.
+	writeFile(t, path, strings.Replace(string(source), "return x + 2", "return x - -2", 1))
+
+	opts := &RunOptions{ChangedLines: true, Incremental: true, BaseBranch: "HEAD", Output: "json", Workers: 1, Timeout: 10}
+	if out, err := runChangedLinesEngine(t, opts); err != nil {
+		t.Fatalf("changed-lines run: %v\n%s", err, out)
+	}
+
+	selected := readChangedLinesSummary(t, dir)
+	after := storedIDs(t, dir)
+
+	// The results of Legacy, above line 7, stay as they were.
+	want := len(selected.Results)
+
+	for id, line := range before {
+		if line < 7 {
+			want++
+
+			if _, ok := after[id]; !ok {
+				t.Errorf("result %s of an untouched function was dropped", id)
+			}
+		}
+	}
+
+	if len(after) != want {
+		t.Errorf("stored %d results, want %d: the outdated ones have to go", len(after), want)
+	}
+
+	var list bytes.Buffer
+	if err := Survivors(&list, "", &SurvivorsOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(list.String(), "stale") {
+		t.Errorf("survivors lists stale results:\n%s", list.String())
+	}
+
+	// The IDs are those of a full run, which takes the verdicts over.
+	if out, err := runChangedLinesEngine(t, full); err != nil {
+		t.Fatalf("full run: %v\n%s", err, out)
+	}
+
+	summary := readChangedLinesSummary(t, dir)
+
+	ids := make(map[string]bool)
+	for _, r := range summary.Results {
+		ids[r.Mutant.ID] = r.Reused
+	}
+
+	for _, r := range selected.Results {
+		if !ids[r.Mutant.ID] {
+			t.Errorf("full run did not take over the verdict of %s", r.Mutant.ID)
+		}
+	}
+}
+
+func TestRun_ChangedLinesKeepsToThePatterns(t *testing.T) {
+	dir := setupChangedLinesRun(t, "return x + 2")
+
+	for _, name := range []string{"a", "b"} {
+		if err := os.MkdirAll(filepath.Join(dir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+
+		writeFile(t, filepath.Join(dir, name, name+".go"), "package "+name+"\n\nfunc F(x int) int { return x + 1 }\n")
+	}
+
+	opts := &RunOptions{ChangedLines: true, Incremental: true, DryRun: true}
+
+	engine, err := NewEngine(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := captureStdout(t, func() { err = engine.RunPatterns(t.Context(), []string{"./a"}, opts) })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(out, "a.go (") || strings.Contains(out, "b.go") || strings.Contains(out, "source.go") {
+		t.Errorf("selection is not that of ./a:\n%s", out)
 	}
 }

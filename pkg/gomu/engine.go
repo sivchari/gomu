@@ -186,6 +186,42 @@ func ValidateEngineOptions(opts *RunOptions) error {
 	return nil
 }
 
+// validateRun rejects the options that make no sense, before anything runs.
+func validateRun(opts *RunOptions) error {
+	if err := ValidateTestArgs(opts.TestArgs); err != nil {
+		return err
+	}
+
+	if err := ValidateEngineOptions(opts); err != nil {
+		return err
+	}
+
+	if err := ValidateOnly(opts); err != nil {
+		return err
+	}
+
+	switch {
+	case opts.ChangedLines && len(opts.Only) > 0:
+		return errors.New("--changed-lines cannot be combined with --only")
+	case opts.ChangedLines && !opts.Incremental:
+		return errors.New("--changed-lines cannot be combined with --incremental=false")
+	}
+
+	return nil
+}
+
+// discover returns the files of the run and, for a changed-lines run, the
+// lines of each that are mutated.
+func (e *Engine) discover(path string, opts *RunOptions, ignoreParser analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, map[string][]analysis.LineRange, error) {
+	if opts.ChangedLines {
+		return e.discoverChangedLines(path, opts, ignoreParser)
+	}
+
+	analysisResults, files, err := e.performIncrementalAnalysis(path, opts, ignoreParser)
+
+	return analysisResults, files, nil, err
+}
+
 // ErrMutantsRemain is wrapped by the error of a run of selected mutants when
 // at least one of them was not killed.
 var ErrMutantsRemain = errors.New("gomu: not all mutants were killed")
@@ -490,25 +526,8 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// The run adjusts its own copy of the options.
 	ownOpts := *e.setDefaultOptions(opts)
 	opts = &ownOpts
-	if opts.ChangedLines {
-		if len(opts.Only) > 0 {
-			return errors.New("--changed-lines cannot be combined with --only")
-		}
 
-		if !opts.Incremental {
-			return errors.New("--changed-lines cannot be combined with --incremental=false")
-		}
-	}
-
-	if err := ValidateTestArgs(opts.TestArgs); err != nil {
-		return err
-	}
-
-	if err := ValidateEngineOptions(opts); err != nil {
-		return err
-	}
-
-	if err := ValidateOnly(opts); err != nil {
+	if err := validateRun(opts); err != nil {
 		return err
 	}
 
@@ -579,17 +598,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 		}
 	}
 
-	var (
-		analysisResults []analysis.FileAnalysisResult
-		files           []string
-		ranges          map[string][]analysis.LineRange
-	)
-	if opts.ChangedLines {
-		analysisResults, files, ranges, err = e.discoverChangedLines(absPath, opts, ignoreParser)
-	} else {
-		analysisResults, files, err = e.performIncrementalAnalysis(absPath, opts, ignoreParser)
-	}
-
+	analysisResults, files, ranges, err := e.discover(absPath, opts, ignoreParser)
 	if err != nil {
 		return err
 	}
@@ -601,28 +610,15 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	if len(files) == 0 {
-		if opts.ChangedLines {
-			fmt.Println(e.nothingSelected)
-
-			return e.handleCIWorkflow(ctx, &report.Summary{}, opts)
-		}
-
-		fmt.Println(noFilesMessage(opts))
-
-		return nil
+		return e.noFiles(ctx, opts)
 	}
 
-	e.store = nil
-
-	// A partial run leaves the stored results alone.
-	if !opts.ChangedLines {
-		store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
-		if err != nil {
-			log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
-		}
-
-		e.store = store
+	store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
+	if err != nil {
+		log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
 	}
+
+	e.store = store
 
 	outcome, runErr := e.processFiles(ctx, files, opts, scopeDir(absPath), root, ranges)
 
@@ -723,6 +719,19 @@ type outcome struct {
 	leftOut int
 }
 
+// noFiles ends a run that has no file to mutate.
+func (e *Engine) noFiles(ctx context.Context, opts *RunOptions) error {
+	if opts.ChangedLines {
+		fmt.Println(e.nothingSelected)
+
+		return e.handleCIWorkflow(ctx, &report.Summary{}, opts)
+	}
+
+	fmt.Println(noFilesMessage(opts))
+
+	return nil
+}
+
 // noFilesMessage says why a run has no file to mutate.
 func noFilesMessage(opts *RunOptions) string {
 	if !opts.Incremental {
@@ -769,6 +778,9 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	e.executor.ForgetPackages()
 
 	unmutated, leftOut := 0, 0
+	// current holds, for each file of a changed-lines run, every mutant a full
+	// run would have.
+	current := make(map[string][]mutation.Mutant)
 
 	for i, file := range files {
 		e.progress.setPhase(fmt.Sprintf("generating mutants, file %d/%d", i+1, totalFiles))
@@ -779,7 +791,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 
 		done := e.timing.Start("generate")
-		generation, err := e.generateSelected(file, ranges)
+		generation, all, err := e.generateSelected(file, ranges)
 
 		done()
 
@@ -800,6 +812,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		}
 
 		e.progress.print(func() { warnGeneration(generation) })
+
+		if ranges != nil {
+			current[results.Relative(root, file)] = all
+		}
 
 		leftOut += len(generation.Skipped) + len(generation.Ignored)
 
@@ -836,6 +852,8 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	if err := only.missing(); err != nil {
 		return nil, err
 	}
+
+	e.dropOutdated(current, opts)
 
 	if len(mutants) == 0 {
 		return &outcome{unmutated: unmutated, leftOut: leftOut}, e.checkPackages(ctx, dirs.sorted(), opts)
@@ -1174,7 +1192,7 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges ma
 	skipped, ignored := 0, 0
 
 	for _, file := range files {
-		generation, err := e.generateSelected(file, ranges)
+		generation, _, err := e.generateSelected(file, ranges)
 		mutants := generation.Mutants
 		displayPath := analysis.GetRelativePath(wd, file)
 

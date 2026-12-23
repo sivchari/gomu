@@ -280,3 +280,41 @@ func TestNewEntry_RecordsTheEnclosingFunction(t *testing.T) {
 		t.Errorf("NewEntry() = %+v, want function T.Run in pkg/a.go", got)
 	}
 }
+
+func TestStore_Drop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Dir, FileName)
+
+	first, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first.Put([]Entry{{ID: "a", File: "f.go"}, {ID: "b", File: "f.go"}})
+
+	if err := first.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	second.Drop([]string{"a"})
+
+	// What another process stores before the Save is kept.
+	first.Put([]Entry{{ID: "c", File: "f.go"}})
+
+	if err := first.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := second.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	got := second.Entries()
+	if len(got) != 2 || got[0].ID != "b" || got[1].ID != "c" {
+		t.Errorf("Entries() = %+v, want b and c", got)
+	}
+}

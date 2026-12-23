@@ -39,7 +39,7 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 		// running them, so a change of tests alone selects nothing.
 		testsChanged, err := git.TestsChanged()
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, fmt.Errorf("compare test files: %w", err)
 		}
 
 		if testsChanged {
@@ -65,13 +65,16 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 }
 
 // generateSelected generates the mutants of file, keeping only those that
-// ranges select. A nil ranges keeps them all. Filtering after generation
-// retains the identities and order of a full run.
-func (e *Engine) generateSelected(file string, ranges map[string][]analysis.LineRange) (mutation.Generation, error) {
+// ranges select, and also returns the mutants a run of the whole file would
+// have. A nil ranges keeps them all. Filtering after generation retains the
+// identities and order of a full run.
+func (e *Engine) generateSelected(file string, ranges map[string][]analysis.LineRange) (mutation.Generation, []mutation.Mutant, error) {
 	generation, err := e.mutator.Generate(file)
 	if err != nil {
-		return generation, fmt.Errorf("generate mutants: %w", err)
+		return generation, nil, fmt.Errorf("generate mutants: %w", err)
 	}
+
+	all := generation.Mutants
 
 	if ranges != nil {
 		generation.Mutants = selectLines(generation.Mutants, ranges[file])
@@ -79,7 +82,38 @@ func (e *Engine) generateSelected(file string, ranges map[string][]analysis.Line
 		generation.Ignored = selectLines(generation.Ignored, ranges[file])
 	}
 
-	return generation, nil
+	return generation, all, nil
+}
+
+// dropOutdated removes the stored results of the files in current whose mutants
+// a run of the whole file would not have any more. A run of whole files drops
+// them by replacing the file's results, which a partial run does not.
+func (e *Engine) dropOutdated(current map[string][]mutation.Mutant, opts *RunOptions) {
+	if e.store == nil || len(current) == 0 {
+		return
+	}
+
+	ids := make(map[string]bool)
+
+	for _, mutants := range current {
+		for _, m := range mutants {
+			ids[m.ID] = true
+		}
+	}
+
+	var gone []string
+
+	for _, entry := range e.store.Entries() {
+		// The minimal set says nothing about an entry of the full one.
+		if _, ok := current[entry.File]; ok && !ids[entry.ID] && (opts.AllMutants || entry.MinimalSet) {
+			gone = append(gone, entry.ID)
+		}
+	}
+
+	if len(gone) > 0 {
+		e.store.Drop(gone)
+		e.saveStore(opts.Verbose)
+	}
 }
 
 // selectLines returns the mutants whose generating node overlaps one of ranges.
