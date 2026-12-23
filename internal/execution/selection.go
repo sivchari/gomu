@@ -1,6 +1,7 @@
 package execution
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -33,6 +34,14 @@ import (
 // not run at all. A site passed outside any test (init, TestMain, a goroutine,
 // a process a test started) or very often is passed by every test.
 //
+// Where those tests take very different times, the quick ones run in processes
+// of their own first (see selection.stages), so that a mutant they catch does
+// not wait for a slow test that comes before them in the binary. They can only
+// decide that a mutant is caught: when they pass, the run of all the tests that
+// reach the mutant follows as described above, so a mutant survives exactly
+// what it would have to survive without them. A failure among them counts only
+// if the same tests pass in that process without the mutant.
+//
 // A test is a unit of the test binary that "go test" runs by itself: a Test
 // function, an Example with an output comment, or a Fuzz target, whose seed
 // corpus is what runs. Benchmarks do not run.
@@ -52,6 +61,19 @@ const (
 	// million times takes some milliseconds, far less than the timeout.
 	loopFactor = 100
 	loopFloor  = 1_000_000
+)
+
+// What it takes for some of the tests of a mutant to run ahead of the others.
+const (
+	// quickShare is how small a part of the time they take: each at most
+	// 1/quickShare of the time of the longest test, and together at most that
+	// part of the time of all.
+	quickShare = 8
+	// A run that they end saves the time of the others, which has to be worth
+	// a process: at least minSkipped, and startupsSkipped times what a process
+	// takes that runs no test.
+	minSkipped      = 100 * time.Millisecond
+	startupsSkipped = 10
 )
 
 // unit is one test of a package's test binary.
@@ -87,12 +109,19 @@ type selection struct {
 	// funcs says which functions of the package each unit entered, when the
 	// package was rewritten to record that.
 	funcs *unitFuncs
+	// startup is how long a process of the test binary takes that runs no
+	// test, TestMain included.
+	startup time.Duration
 
 	mu    sync.Mutex
 	alone map[string]*aloneCheck
+	// together is the same for the tests that run ahead of the others, by
+	// their -test.run flag.
+	together map[string]*aloneCheck
 }
 
-// aloneCheck is whether a unit passes when it runs alone, found out once.
+// aloneCheck is whether a unit, or the units of one process, pass with no
+// mutant on, found out once.
 type aloneCheck struct {
 	once sync.Once
 	ok   bool
@@ -121,7 +150,10 @@ func newSelection(units []unit, records []*schemata.Record) *selection {
 		sorted[n], recs[n] = units[i], records[i]
 	}
 
-	sel := &selection{units: sorted, passes: make(map[int][]pass), total: make(map[int]int64), alone: make(map[string]*aloneCheck)}
+	sel := &selection{
+		units: sorted, passes: make(map[int][]pass), total: make(map[int]int64),
+		alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
+	}
 
 	global := make(map[int]bool)
 
@@ -183,7 +215,7 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 
 	sel := &selection{
 		units: sorted, passes: make(map[int][]pass), total: rec.Count,
-		recordedTogether: true, alone: make(map[string]*aloneCheck),
+		recordedTogether: true, alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
 	}
 
 	// An entry into a function that is passed from a subtest no one names is
@@ -333,6 +365,69 @@ func (s *selection) expected(passes []pass) time.Duration {
 	return alone + ran
 }
 
+// took is how long unit i is known to take without recording, as far as that
+// was measured.
+func (s *selection) took(i int) time.Duration {
+	if took, ok := s.ran[s.units[i].name]; ok {
+		return took
+	}
+
+	return s.units[i].took
+}
+
+// stages returns the parts of passes to run ahead of all of them, quickest
+// first, no unit in more than one. It returns none unless the times differ
+// enough for an early end to save more than the processes cost.
+func (s *selection) stages(passes []pass) [][]pass {
+	byTime := slices.Clone(passes)
+	slices.SortStableFunc(byTime, func(a, b pass) int { return cmp.Compare(s.took(a.unit), s.took(b.unit)) })
+
+	worth := max(minSkipped, startupsSkipped*s.startup)
+
+	// The quick part of all the tests, then the quick part of that part.
+	var ends []int
+
+	for n := len(byTime); n > 0; {
+		var total time.Duration
+		for _, p := range byTime[:n] {
+			total += s.took(p.unit)
+		}
+
+		longest := s.took(byTime[n-1].unit)
+
+		var quick time.Duration
+
+		m := 0
+		for ; m < n; m++ {
+			took := s.took(byTime[m].unit)
+			if took > longest/quickShare || quick+took > total/quickShare {
+				break
+			}
+
+			quick += took
+		}
+
+		if m == 0 || total-quick < worth {
+			break
+		}
+
+		ends = append(ends, m)
+		n = m
+	}
+
+	slices.Reverse(ends)
+
+	stages := make([][]pass, len(ends))
+	start := 0
+
+	for i, end := range ends {
+		stages[i] = byTime[start:end]
+		start = end
+	}
+
+	return stages
+}
+
 // names returns the names of the units in ps.
 func (s *selection) names(ps []pass) []string {
 	out := make([]string, len(ps))
@@ -384,6 +479,8 @@ type recorder struct {
 
 	units   []unit
 	records []*schemata.Record
+	// startup is how long the run that listed the tests took.
+	startup time.Duration
 
 	mu     sync.Mutex
 	failed string
@@ -503,6 +600,7 @@ func (rc *recorder) together(names []string) (*selection, string) {
 	_ = os.Remove(file)
 
 	sel := newSingleSelection(units, rec)
+	sel.ran, sel.startup = rc.plan.ran, rc.startup
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
 
 	return sel, ""
@@ -539,6 +637,8 @@ func (rc *recorder) list() ([]string, string) {
 	if res.Status != mutation.StatusSurvived {
 		return nil, "the tests cannot be listed (" + string(res.Status) + ")"
 	}
+
+	rc.startup = time.Duration(res.ExecutionTime) * time.Millisecond
 
 	return parseUnits(res.Output), ""
 }
@@ -631,7 +731,7 @@ func (rc *recorder) finish() {
 	rc.r.e.stats.selected.Add(1)
 
 	sel := newSelection(rc.units, rc.records)
-	sel.ran = rc.plan.ran
+	sel.ran, sel.startup = rc.plan.ran, rc.startup
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
 
 	rc.done(sel)
@@ -663,8 +763,9 @@ func loopLimit(count int64) int64 {
 }
 
 // runSelected runs the tests that pass key against the mutant id, in one
-// process, which ends at the first that fails. With no test to run the mutant
-// is not covered.
+// process, which ends at the first that fails, after the quick ones among them
+// if those are worth running ahead. With no test to run the mutant is not
+// covered.
 func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
 	sel := plan.sel
 	m := r.mutants[i]
@@ -691,6 +792,11 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		return decided
 	}
 
+	early, spent, ok := r.quickFirst(g, plan, id, key, result, passes)
+	if ok {
+		return early
+	}
+
 	// The tests that reach the mutant run in one process, in the order the
 	// test binary has them, so a test sees what the ones before it left.
 	args := slices.Clone(r.testBinArgs)
@@ -712,6 +818,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	run.Engine = result.Engine
 	run.CoveredBy = result.CoveredBy
 	run.Functions = result.Functions
+	run.ExecutionTime += spent
 
 	if run.Status == mutation.StatusKilled {
 		run.KilledBy = killer(names, run.Output)
@@ -722,6 +829,91 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	}
 
 	return run
+}
+
+// quickFirst runs the stages of passes against the mutant id, each in a process
+// of its own. It returns the mutant's result and true when the tests of one did
+// not pass and do pass without the mutant. spent is how long the processes with
+// the mutant on ran, in milliseconds.
+func (r *run) quickFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, passes []pass) (decided mutation.Result, spent int64, ok bool) {
+	sel := plan.sel
+
+	for _, stage := range sel.stages(passes) {
+		names := sel.names(stage)
+		pattern := runPatternOf(names)
+		limit := r.selectedLimit(plan, sel.expected(stage))
+
+		run := r.runBinary(PhaseMutants, binaryRun{
+			bin:        plan.bin,
+			dir:        g.dir,
+			args:       append(slices.Clone(r.testBinArgs), pattern),
+			active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+			timeout:    limit,
+			ownTimeout: r.ownTimeout,
+			memory:     plan.memory,
+		})
+		spent += run.ExecutionTime
+
+		if run.Status == mutation.StatusSurvived {
+			continue
+		}
+
+		// A run that could not judge says nothing, and neither does one of
+		// tests that need those left out of it.
+		if run.Status == mutation.StatusError || !r.passTogether(g, plan, pattern, limit) {
+			break
+		}
+
+		run.Mutant = result.Mutant
+		run.Engine = result.Engine
+		run.CoveredBy = result.CoveredBy
+		run.Functions = result.Functions
+		run.ExecutionTime = spent
+
+		if run.Status == mutation.StatusKilled {
+			run.KilledBy = killer(names, run.Output)
+
+			if sel.recordedTogether && !r.passAlone(g, plan, run.KilledBy, names) {
+				return r.runEverything(g, plan, run, id), spent, true
+			}
+		}
+
+		r.e.stats.quickFirst.Add(1)
+
+		return run, spent, true
+	}
+
+	return mutation.Result{}, spent, false
+}
+
+// passTogether reports whether the tests pattern selects pass in one process
+// with no mutant on, within the limit they are given with one.
+func (r *run) passTogether(g *pkgRun, plan *builtPlan, pattern string, limit time.Duration) bool {
+	plan.sel.mu.Lock()
+
+	c := plan.sel.together[pattern]
+	if c == nil {
+		c = &aloneCheck{}
+		plan.sel.together[pattern] = c
+	}
+
+	plan.sel.mu.Unlock()
+
+	c.once.Do(func() {
+		res := r.runBinary(PhaseAlone, binaryRun{
+			bin:        plan.bin,
+			dir:        g.dir,
+			args:       append(slices.Clone(r.testBinArgs), pattern),
+			active:     plan.rewritten.ActiveValue(0),
+			timeout:    limit,
+			ownTimeout: r.ownTimeout,
+			memory:     plan.memory,
+		})
+
+		c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
+	})
+
+	return c.ok
 }
 
 // killerFirst runs the test that killed the mutant in an earlier run, alone. It
