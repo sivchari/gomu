@@ -319,7 +319,11 @@ testdata/
   is `TIMED_OUT`, so a mutant that loops does not wait for the timeout, and the time limit of a mutant follows from
   how long the selected tests take without one (ten times that, at least 2s). The mutants expected to take longest,
   such as one that takes away an `Unlock`, run first, so that the run does not end waiting for one of them. A test that kills a mutant is run once alone with no mutant on; if it fails, it
-  needed another test, and the mutant is run against every test instead. A mutant that only the leftover state of a
+  needed another test, and the mutant is run against every test instead. Where the selected tests take very different
+  times, the quick ones run first in processes of their own, so that a mutant they catch does not wait for a slow one;
+  their failure counts only if they pass there without the mutant, and when they pass, all the selected tests still run
+  together as above. So `killedBy` may name a quicker test than the first one in the usual order. A mutant that only
+  the leftover state of a
   test that does not reach it exposes (a global one test sets and another reads) survives with selection and is killed
   without it; `--verify` reports such mutants as disagreements. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test
   flag leaves the choice of tests to you, and then every test runs for each mutant.

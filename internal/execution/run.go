@@ -127,6 +127,9 @@ type Stats struct {
 	// KillerFirst is the number of mutants decided by running the test that
 	// killed them in an earlier run, alone.
 	KillerFirst int
+	// QuickFirst is the number of mutants decided by the quick tests that run
+	// their code, ahead of the others.
+	QuickFirst int
 	// RecordedEach is the number of packages whose tests had to be run one by
 	// one to record what they pass, because the stack of a single run does not
 	// say it.
@@ -151,7 +154,7 @@ type Fallback struct {
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
-	selected, selectionFailures, notCovered, recordedEach, killerFirst, restored                atomic.Int64
+	selected, selectionFailures, notCovered, recordedEach, killerFirst, restored, quickFirst    atomic.Int64
 
 	phases [numPhases]phaseCounter
 
@@ -190,6 +193,7 @@ func (e *Engine) Stats() Stats {
 		NotCovered:        int(e.stats.notCovered.Load()),
 		RecordedEach:      int(e.stats.recordedEach.Load()),
 		KillerFirst:       int(e.stats.killerFirst.Load()),
+		QuickFirst:        int(e.stats.quickFirst.Load()),
 		Restored:          int(e.stats.restored.Load()),
 		Fallbacks:         e.fallbacks(),
 	}
