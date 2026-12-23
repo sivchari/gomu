@@ -202,6 +202,7 @@ func TestRunChangedLinesFlags(t *testing.T) {
 		want string
 	}{
 		{name: "conflict", args: []string{"--changed-lines", "--incremental=false"}, want: "--incremental=false"},
+		{name: "only conflict", args: []string{"--changed-lines", "--only", "mutant"}, want: "--only"},
 		{name: "requires Git", args: []string{"--changed-lines", "--dry-run"}, want: "Git repository"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

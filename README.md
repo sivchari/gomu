@@ -232,9 +232,9 @@ local changes are allowed. Tests run against the current working tree; test and
 dependency changes are not included in the mutation selection. Support for
 selecting staged or unstaged source edits is outside this mode's current scope.
 
-Changed-lines runs bypass history-based skipping and do not update or save
-`.gomu_history.json`. Existing history is still loaded during engine initialization,
-so errors loading it are reported as usual. An empty selection prints
+Changed-lines runs execute the selected mutants afresh and neither reuse nor
+update the results stored in `.gomu/results.json`. This preserves the results of
+ordinary runs. Changed-lines cannot be combined with `--only`. An empty selection prints
 `No mutants selected from changed lines; skipped` and succeeds without producing
 score reports; the CI quality gate is skipped. The existing file-level mode remains
 the default.

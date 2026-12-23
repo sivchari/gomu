@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/sivchari/gomu/internal/ignore"
 )
 
 // LineRange is an inclusive range of physical source lines.
@@ -96,6 +98,11 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 		realDir = filepath.Dir(target)
 	}
 
+	scope, err := g.changedLinesScope(info.IsDir())
+	if err != nil {
+		return nil, err
+	}
+
 	patch, err := changedLinesGit(root, "diff",
 		"--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--text",
 		"--no-relative", "--src-prefix=a/", "--dst-prefix=b/",
@@ -134,7 +141,6 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 		// ones may not be.
 		absPath := filepath.Join(gitDir, GetRelativePath(realDir, filepath.Join(root, filepath.FromSlash(file))))
 
-		scope := g.targets()
 		if !scope.Contains(absPath) || (g.ignoreParser != nil && g.ignoreParser.ShouldIgnore(GetRelativePath(scope.Root(), absPath))) {
 			continue
 		}
@@ -149,6 +155,33 @@ func (g *GitIntegration) getChangedLines(baseRef string, findMergeBase bool) (ma
 	}
 
 	return selection, nil
+}
+
+// changedLinesScope returns the scope that limits the selection. Without one
+// that was set, it is the work directory or file, and ignore patterns are
+// relative to the directory of the ignore file.
+func (g *GitIntegration) changedLinesScope(isDir bool) (*Scope, error) {
+	if g.scope != nil {
+		return g.scope, nil
+	}
+
+	scope := TreeScope(g.workDir)
+	if !isDir {
+		scope = &Scope{files: []string{g.workDir}, root: filepath.Dir(g.workDir)}
+	}
+
+	if g.ignoreParser != nil {
+		ignoreFile, err := ignore.FindIgnoreFile(g.workDir)
+		if err != nil {
+			return nil, fmt.Errorf("find the ignore file: %w", err)
+		}
+
+		if ignoreFile != "" {
+			scope.root = filepath.Dir(ignoreFile)
+		}
+	}
+
+	return scope, nil
 }
 
 func changedLinesGit(dir string, args ...string) ([]byte, error) {

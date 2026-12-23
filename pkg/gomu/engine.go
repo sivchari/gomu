@@ -483,8 +483,14 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// The run adjusts its own copy of the options.
 	ownOpts := *e.setDefaultOptions(opts)
 	opts = &ownOpts
-	if opts.ChangedLines && !opts.Incremental {
-		return errors.New("--changed-lines cannot be combined with --incremental=false")
+	if opts.ChangedLines {
+		if len(opts.Only) > 0 {
+			return errors.New("--changed-lines cannot be combined with --only")
+		}
+
+		if !opts.Incremental {
+			return errors.New("--changed-lines cannot be combined with --incremental=false")
+		}
 	}
 
 	if err := ValidateTestArgs(opts.TestArgs); err != nil {

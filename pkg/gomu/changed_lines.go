@@ -75,7 +75,7 @@ func selectLines(mutants []mutation.Mutant, ranges []analysis.LineRange) []mutat
 
 	for _, m := range mutants {
 		for _, r := range ranges {
-			if m.SelectionStartLine <= r.End && r.Start <= m.SelectionEndLine {
+			if selectChangedSpan(&m, r) {
 				selected = append(selected, m)
 
 				break
@@ -84,4 +84,24 @@ func selectLines(mutants []mutation.Mutant, ranges []analysis.LineRange) []mutat
 	}
 
 	return selected
+}
+
+// selectChangedSpan reports whether a generating node of m overlaps r, and
+// makes the matching one the span of m: a mutant that stands for several
+// merged ones has several, and the dry run shows the one the diff touches.
+// The identity and the application position of m stay.
+func selectChangedSpan(m *mutation.Mutant, r analysis.LineRange) bool {
+	if m.SelectionStartLine <= r.End && r.Start <= m.SelectionEndLine {
+		return true
+	}
+
+	for _, span := range m.SelectionAlternatives {
+		if span.Start <= r.End && r.Start <= span.End {
+			m.SelectionStartLine, m.SelectionEndLine = span.Start, span.End
+
+			return true
+		}
+	}
+
+	return false
 }
