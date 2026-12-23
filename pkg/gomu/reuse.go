@@ -87,14 +87,15 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		killers: make(map[string]string),
 		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
-		partial: len(opts.Only) > 0,
+		partial: len(opts.Only) > 0 || opts.ChangedLines,
 
 		allMutants: opts.AllMutants,
 	}
 
 	// Saved with the first package: it says which set survivors and run --only
-	// regenerate.
-	if e.store != nil && !plan.partial {
+	// regenerate. A changed-lines run can only widen it, so that the results it
+	// adds are found.
+	if e.store != nil && (!plan.partial || (opts.ChangedLines && opts.AllMutants)) {
 		e.store.SetAllMutants(opts.AllMutants)
 	}
 
@@ -125,7 +126,8 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		p := plan.pkgOf[i]
 
 		entry, found := results.Entry{}, false
-		if e.store != nil && !opts.Fresh && !plan.partial {
+		// A run of named mutants is asked to run them.
+		if e.store != nil && !opts.Fresh && len(opts.Only) == 0 {
 			entry, found = e.store.Lookup(m.ID)
 		}
 

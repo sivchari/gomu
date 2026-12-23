@@ -228,8 +228,8 @@ When nothing is selected, gomu says so in one line and succeeds; unlike a run
 without the flag it does not fall back to mutating everything, and no quality
 gate is applied.
 
-The IDs of the selected mutants are those of a full run. The stored results are
-neither reused nor updated.
+The IDs of the selected mutants are those of a full run. Their verdicts are
+stored next to the others and taken over by later runs, full or not.
 `--changed-lines` cannot be combined with `--only` or `--incremental=false`.
 
 ### Forwarding flags to go test

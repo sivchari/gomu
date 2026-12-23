@@ -166,10 +166,11 @@ type Store struct {
 	setAll  bool
 }
 
-// change is one call of Replace or, without files, of Put.
+// change is one call of Replace, of Put (without files) or of Drop.
 type change struct {
 	files   []string
 	entries []Entry
+	drop    []string
 }
 
 func (c change) apply(byID map[string]Entry) {
@@ -181,6 +182,10 @@ func (c change) apply(byID map[string]Entry) {
 
 	for _, e := range c.entries {
 		byID[e.ID] = e
+	}
+
+	for _, id := range c.drop {
+		delete(byID, id)
 	}
 }
 
@@ -274,6 +279,11 @@ func (s *Store) Lookup(id string) (Entry, bool) {
 // of other files are kept.
 func (s *Store) Replace(files []string, entries []Entry) {
 	s.record(change{files: slices.Clone(files), entries: entries})
+}
+
+// Drop removes the entries with the given IDs.
+func (s *Store) Drop(ids []string) {
+	s.record(change{drop: slices.Clone(ids)})
 }
 
 // Put adds the given entries, replacing those with the same ID, and leaves all
