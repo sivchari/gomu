@@ -17,6 +17,7 @@ type GitIntegration struct {
 	includeGenerated bool
 	buildContext     *BuildContext
 	scope            *Scope
+	compared         comparison
 }
 
 // NewGitIntegration creates a new Git integration.

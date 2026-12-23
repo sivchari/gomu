@@ -38,6 +38,9 @@ type Engine struct {
 	ciReporter          *ci.Reporter
 	github              *ci.GitHubIntegration
 	scope               *analysis.Scope // what the current run mutates
+	// nothingSelected is the line that says why a changed-lines run has nothing
+	// to test.
+	nothingSelected string
 
 	// afterPackage, if set, is called once the results of a package are stored.
 	// Tests use it to interrupt a run between packages.
@@ -109,10 +112,11 @@ type RunOptions struct {
 	// becomes <=, != and false, not also >, >=, == and !=).
 	AllMutants bool
 
-	// ChangedLines restricts mutation testing to changed-line ranges.
+	// ChangedLines restricts mutation testing to the mutants of added and
+	// modified lines. The lines are counted as the files of an incremental run
+	// are: since BaseSHA up to HEAD, or else since HEAD left the base branch up
+	// to the files on disk.
 	ChangedLines bool
-	// WorkingTree compares the base to on-disk sources in changed-lines mode.
-	WorkingTree bool
 
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
@@ -452,7 +456,7 @@ func (e *Engine) performIncrementalAnalysis(absPath string, opts *RunOptions, ig
 // type-checked once and reused for mutant generation and for deciding whether
 // a mutant compiles.
 func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.BuildContext, error) {
-	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.WorkingTree))
+	buildCtx, err := analysis.LoadBuildContext(dir, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.comparesWorkingTree()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to load build configuration: %w", err)
 	}
@@ -461,7 +465,7 @@ func (e *Engine) loadBuildContext(dir string, opts *RunOptions) (*analysis.Build
 
 	if e.executor != nil {
 		e.executor.SetBuildContext(buildCtx)
-		e.executor.SetProtectGitIndex(opts.WorkingTree)
+		e.executor.SetProtectGitIndex(opts.comparesWorkingTree())
 	}
 
 	return buildCtx, nil
@@ -486,10 +490,6 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// The run adjusts its own copy of the options.
 	ownOpts := *e.setDefaultOptions(opts)
 	opts = &ownOpts
-	if opts.WorkingTree && !opts.ChangedLines {
-		return errors.New("--working-tree requires --changed-lines")
-	}
-
 	if opts.ChangedLines {
 		if len(opts.Only) > 0 {
 			return errors.New("--changed-lines cannot be combined with --only")
@@ -602,7 +602,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	if len(files) == 0 {
 		if opts.ChangedLines {
-			fmt.Println(noChangedLineMutants)
+			fmt.Println(e.nothingSelected)
 
 			return e.handleCIWorkflow(ctx, &report.Summary{}, opts)
 		}
@@ -640,7 +640,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
 
 	if opts.ChangedLines && outcome.mutants == 0 {
-		fmt.Println(noChangedLineMutants)
+		fmt.Println(e.nothingSelected)
 
 		return e.handleCIWorkflow(ctx, summary, opts)
 	}
@@ -1145,7 +1145,7 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges ma
 	if len(files) == 0 {
 		switch {
 		case opts.ChangedLines:
-			fmt.Fprintln(w, noChangedLineMutants)
+			fmt.Fprintln(w, e.nothingSelected)
 		case opts.Incremental:
 			base := opts.BaseBranch
 			if opts.BaseSHA != "" {
@@ -1216,7 +1216,7 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges ma
 	}
 
 	if opts.ChangedLines && totalMutants == 0 {
-		fmt.Fprintln(w, noChangedLineMutants)
+		fmt.Fprintln(w, e.nothingSelected)
 	}
 
 	return nil

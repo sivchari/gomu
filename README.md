@@ -142,10 +142,9 @@ changes count, and a base that cannot be used is an error.
 | `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
-| `--changed-lines` | `false` | Restrict mutations to committed changed lines; requires incremental analysis |
+| `--changed-lines` | `false` | Mutate only the lines added or modified since the base, not whole files (see [Mutation testing of changed lines](#mutation-testing-of-changed-lines)) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
-| `--working-tree` | `false` | With `--changed-lines`, compare the base to current files on disk, including uncommitted changes |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results (see [Exit codes](#exit-codes)) |
 | `--output` | `console` | Output format (console, json, html, text) |
@@ -195,61 +194,43 @@ gomu run --fresh
 
 ### Mutation testing of changed lines
 
-Use changed-lines mode to introduce mutation testing gradually without making a
-small change responsible for unrelated survivors elsewhere in a legacy file:
+`--changed-lines` narrows a run from the changed files to the changed lines, so
+that a small change is not held responsible for survivors elsewhere in the file:
 
 ```bash
-# Inspect the selected mutants before running tests
-gomu run ./pkg --changed-lines --base-branch main --dry-run
-
-# Score and gate only the selected mutants
-gomu run ./pkg --changed-lines --base-branch origin/main --ci-mode --threshold 85
-
-# Check local edits before committing, and forward flags to go test
-gomu run ./internal/token --changed-lines --working-tree --base-branch origin/main \
-  --ci-mode --threshold 85 --select-tests=false -- -short -count=1
+gomu run --changed-lines                      # what you changed since the default branch
+gomu run ./pkg/... --changed-lines --dry-run  # which mutants that selects
+gomu run --changed-lines --base-sha "$BASE_SHA" --ci-mode --threshold 85  # in CI
 ```
 
-The comparison is from the merge base of `HEAD` and the base branch to committed
-`HEAD`, with `main` as the default base branch. With `--base-sha`, gomu compares
-that commit directly with `HEAD`, including in shallow clones with the base commit
-available. This mode requires Git and incremental analysis. Repository
-subdirectories and worktrees are supported. The requested path, active Go build
-configuration, and existing source-file exclusions determine eligible files.
+The lines are counted from the same base as the files of any other run (see
+[What a run mutates](#what-a-run-mutates)):
 
-A mutant is selected when the inclusive physical line range of its generating
-AST node overlaps an added or modified line. This is a conservative rule: changing
-the body of an `if` can select mutations of its unchanged condition, and changing
-a statement inside a block can select removal of the entire block. Comments or
-whitespace inside an eligible node can also select mutants. Dry-run shows both
-the changed lines and each selected mutant's AST range alongside its usual
-application location. Mutants confined to another unchanged function are excluded.
+- Without `--base-sha` the files on disk are compared with the commit where
+  `HEAD` left the base branch (`--base-branch`, else the default branch), so
+  committed, staged, unstaged and untracked changes all count.
+- With `--base-sha` only the commits between it and `HEAD` count. A changed file
+  must then have no uncommitted edits, or its lines would not be those of the
+  commit.
 
-New files are eligible throughout. Deleted files and deletion-only hunks have no
-executable target lines. Renames are treated as deletion plus addition, so the
-destination file is eligible throughout, even for a rename without content edits.
+A mutant is selected when the lines of the code it is generated from overlap an
+added or modified line. This is deliberately generous: changing the body of an
+`if` can select the mutants of its condition, and a changed comment inside a
+block can select the removal of the block. `--dry-run` shows the changed lines
+and the lines of each selected mutant. A new or renamed file is selected as a
+whole; a deletion selects nothing.
 
-By default, changed Go candidates passing path and ignore filters must match
-committed `HEAD`, even if build tags or generated-code filters would exclude
-them. Commit or restore any staged or unstaged edits to these candidates.
+A change to a `_test.go` file alone selects nothing: which mutants it decides
+differently is only known by running them. Run without `--changed-lines`, which
+mutates the whole package of a changed test, to check that.
 
-Add `--working-tree` to compare the same base with the current files on disk.
-This includes committed, staged and unstaged edits and new files that Git does
-not ignore. Restoring a line to its base content removes it from the selection,
-even if the index or `HEAD` still contains the edit. Line numbers refer to the
-current source. Go source links are eligible when they resolve to regular files
-inside the working tree. Git does not traverse linked directories. LF and CRLF
-delimit the same physical lines. Finish editing
-before starting a run so the source stays consistent between discovery and
-testing. In both modes tests run against the working tree, and changes
-confined to test files select no mutants.
+When nothing is selected, gomu says so in one line and succeeds; unlike a run
+without the flag it does not fall back to mutating everything, and no quality
+gate is applied.
 
-Changed-lines runs execute the selected mutants afresh and neither reuse nor
-update the results stored in `.gomu/results.json`. This preserves the results of
-ordinary runs. Changed-lines cannot be combined with `--only`. An empty selection prints
-`No mutants selected from changed lines; skipped` and succeeds without producing
-score reports; the CI quality gate is skipped. The existing file-level mode remains
-the default.
+The IDs of the selected mutants are those of a full run. The stored results are
+neither reused nor updated.
+`--changed-lines` cannot be combined with `--only` or `--incremental=false`.
 
 ### Forwarding flags to go test
 

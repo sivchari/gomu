@@ -8,6 +8,8 @@ import (
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
+// noChangedLineMutants starts the line that says a changed-lines run has
+// nothing to test.
 const noChangedLineMutants = "No mutants selected from changed lines; skipped"
 
 func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, map[string][]analysis.LineRange, error) {
@@ -24,9 +26,27 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 	git.SetIncludeGenerated(opts.IncludeGenerated)
 	git.SetBuildContext(buildCtx)
 
-	ranges, err := git.GetChangedLines(opts.BaseBranch, opts.BaseSHA, opts.WorkingTree)
+	ranges, err := git.GetChangedLines(opts.BaseBranch, opts.BaseSHA, opts.comparesWorkingTree())
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("discover changed lines: %w", err)
+	}
+
+	base := git.ComparedBase()
+	e.nothingSelected = fmt.Sprintf("%s (compared with %s)", noChangedLineMutants, base)
+
+	if len(ranges) == 0 {
+		// Which mutants a changed test decides differently is not known without
+		// running them, so a change of tests alone selects nothing.
+		testsChanged, err := git.TestsChanged()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+
+		if testsChanged {
+			e.nothingSelected = fmt.Sprintf("%s (since %s tests changed but no line to mutate; run without --changed-lines to test their packages)", noChangedLineMutants, base)
+		}
+	} else {
+		fmt.Printf("Mutating the lines changed since %s\n", base)
 	}
 
 	files := make([]string, 0, len(ranges))
@@ -97,4 +117,11 @@ func selectChangedSpan(m *mutation.Mutant, r analysis.LineRange) bool {
 	}
 
 	return false
+}
+
+// comparesWorkingTree reports whether the changed lines of the run are those of
+// the files on disk. As for the selection of files, a base commit that is named
+// means commits only.
+func (o *RunOptions) comparesWorkingTree() bool {
+	return o.ChangedLines && o.BaseSHA == ""
 }

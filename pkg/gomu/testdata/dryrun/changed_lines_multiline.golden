@@ -1,3 +1,4 @@
+Mutating the lines changed since HEAD~1
 Dry run: analyzing 1 file(s) (no mutations will be executed)
 
 source.go (7 mutants)

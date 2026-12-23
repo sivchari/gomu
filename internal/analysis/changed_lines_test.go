@@ -240,7 +240,7 @@ func TestChangedLinesBatchedGit(t *testing.T) {
 			trace := filepath.Join(t.TempDir(), "trace.json")
 			t.Setenv("GIT_TRACE2_EVENT", trace)
 
-			got, err := NewGitIntegration(dir).GetChangedLines("main", "", false)
+			got, err := NewGitIntegration(dir).GetChangedLines("", "main", false)
 			if err != nil {
 				t.Fatal(err)
 			}
