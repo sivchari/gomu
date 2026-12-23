@@ -68,6 +68,10 @@ ones included; a changed _test.go file selects its package. If that selects
 nothing, or there is nothing to compare with, all of them are. --base-branch or
 --base-sha limit the run to the changes, even to none.
 
+--changed-lines narrows the run from the changed files to the changed lines,
+counted from the same base. A change of tests alone selects nothing, and nothing
+selected is a success.
+
   gomu run
   gomu run ./pkg/parser ./internal/...
 
@@ -112,8 +116,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Int("workers", execution.DefaultWorkers(), "number of parallel workers, at least 1; the default is one per CPU that memory holds at 1 GiB each")
 	cmd.Flags().Int("timeout", gomu.DefaultTimeout, "seconds the tests of a package may take without a mutant; a mutant gets ten times as long as they took (at least 2s), never more than this")
 	cmd.Flags().Bool("incremental", true, "only run files changed since the base (see above); false runs all files. Results of mutants whose package inputs are unchanged are reused either way (see --fresh)")
-	cmd.Flags().Bool("changed-lines", false, "restrict mutations to changed lines (committed by default, requires incremental analysis)")
-	cmd.Flags().Bool("working-tree", false, "compare the base with files on disk, including staged, unstaged and untracked changes (requires --changed-lines)")
+	cmd.Flags().Bool("changed-lines", false, "mutate only the lines added or modified since the base, not whole files (see above)")
 	cmd.Flags().String("base-branch", "", "base branch for incremental analysis (default: origin/HEAD, else main, else master)")
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, the files changed between it and HEAD (commits only, not the working tree) are computed with a tree diff, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
@@ -238,7 +241,6 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	output, _ := cmd.Flags().GetString("output")
 	incremental, _ := cmd.Flags().GetBool("incremental")
 	changedLines, _ := cmd.Flags().GetBool("changed-lines")
-	workingTree, _ := cmd.Flags().GetBool("working-tree")
 	baseBranch, _ := cmd.Flags().GetString("base-branch")
 	baseSHA, _ := cmd.Flags().GetString("base-sha")
 	threshold, _ := cmd.Flags().GetFloat64("threshold")
@@ -285,7 +287,6 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Output:           output,
 		Incremental:      incremental,
 		ChangedLines:     changedLines,
-		WorkingTree:      workingTree,
 		BaseBranch:       baseBranch,
 		BaseSHA:          baseSHA,
 		Threshold:        threshold,
@@ -347,7 +348,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "working-tree", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only", "all-mutants"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only", "all-mutants"}
 
 	var ignored []string
 

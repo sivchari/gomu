@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -21,8 +22,6 @@ type LineRange struct {
 	Start int
 	End   int
 }
-
-const defaultBaseBranch = "main"
 
 var changedLineHunk = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
 
@@ -62,8 +61,11 @@ func (g *GitIntegration) ChangedLinesTarget(workingTree bool) (target, dir strin
 	return target, dir, nil
 }
 
-// GetChangedLines compares the merge base (or an explicit base commit) with
-// HEAD or the working tree. Renames are treated as deletion plus addition.
+// GetChangedLines returns the lines added or modified since baseSHA, or, when
+// it is empty, since HEAD left baseBranch (see MergeBase). With workingTree the
+// files on disk are compared, uncommitted and untracked ones included, and
+// otherwise HEAD, which the files have to match. Renames are treated as
+// deletion plus addition.
 func (g *GitIntegration) GetChangedLines(baseBranch, baseSHA string, workingTree bool) (map[string][]LineRange, error) {
 	target, dir, err := g.ChangedLinesTarget(workingTree)
 	if err != nil {
@@ -87,25 +89,12 @@ func (g *GitIntegration) GetChangedLines(baseBranch, baseSHA string, workingTree
 		return nil, fmt.Errorf("resolve changed-lines target relative to Git root: %w", err)
 	}
 
-	var baseOutput []byte
-
-	if baseSHA == "" {
-		if baseBranch == "" {
-			baseBranch = defaultBaseBranch
-		}
-
-		baseOutput, err = changedLinesGit(root, "merge-base", "--", "HEAD", baseBranch)
-		if err != nil {
-			return nil, fmt.Errorf("find merge base of HEAD and %q; ensure the base ref is available: %w", baseBranch, err)
-		}
-	} else {
-		baseOutput, err = changedLinesGit(root, "rev-parse", "--verify", "--end-of-options", baseSHA+"^{commit}")
-		if err != nil {
-			return nil, fmt.Errorf("resolve base commit %q: %w", baseSHA, err)
-		}
+	name, base, err := linesBase(gitDir, baseBranch, baseSHA)
+	if err != nil {
+		return nil, err
 	}
 
-	base := strings.TrimSpace(string(baseOutput))
+	g.compared = comparison{name: name, commit: base, workingTree: workingTree}
 
 	info, err := os.Stat(target)
 	if err != nil {
@@ -184,6 +173,67 @@ func (g *GitIntegration) committedLines(root, base, relTarget string, scope *Sco
 	}
 
 	return selection, nil
+}
+
+// comparison is what the last GetChangedLines compared with.
+type comparison struct {
+	name, commit string
+	workingTree  bool
+}
+
+// linesBase returns the commit changed lines are counted from and the name the
+// user knows it by.
+func linesBase(dir, branch, sha string) (name, commit string, err error) {
+	if sha != "" {
+		out, err := changedLinesGit(dir, "rev-parse", "--verify", "--end-of-options", sha+"^{commit}")
+		if err != nil {
+			return "", "", fmt.Errorf("resolve base commit %q: %w", sha, err)
+		}
+
+		return sha, strings.TrimSpace(string(out)), nil
+	}
+
+	name, commit, err = NewGitIntegration(dir).MergeBase(branch)
+	if err != nil {
+		var cannot *baseError
+		if errors.As(err, &cannot) {
+			// Its advice to mutate everything does not apply here.
+			return "", "", fmt.Errorf("find the merge base to compare with: %s; name a branch with --base-branch or a commit with --base-sha", cannot.reason)
+		}
+
+		return "", "", fmt.Errorf("find the merge base to compare with: %w", err)
+	}
+
+	return name, commit, nil
+}
+
+// ComparedBase returns the name of what the last GetChangedLines compared with.
+func (g *GitIntegration) ComparedBase() string {
+	return g.compared.name
+}
+
+// TestsChanged reports whether a test file of a package in the scope changed in
+// what the last GetChangedLines compared.
+func (g *GitIntegration) TestsChanged() (bool, error) {
+	names, err := g.changedNames(g.compared.commit, g.compared.workingTree)
+	if err != nil {
+		return false, fmt.Errorf("list changed test files: %w", err)
+	}
+
+	dir, err := filepath.Abs(g.workDir)
+	if err != nil {
+		return false, fmt.Errorf("resolve changed-lines directory: %w", err)
+	}
+
+	scope := g.targets()
+
+	return slices.ContainsFunc(names, func(name string) bool {
+		path := filepath.Join(dir, name)
+
+		return IsGoTestFile(path) && (scope.Contains(path) || slices.ContainsFunc(scope.files, func(file string) bool {
+			return filepath.Dir(file) == filepath.Dir(path)
+		}))
+	}), nil
 }
 
 // changedLinesScope returns the scope that limits the selection. Without one

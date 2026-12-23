@@ -287,20 +287,26 @@ func TestChangedLinesUsesBaseSHAAndBuildTags(t *testing.T) {
 	runChangedLinesGit(t, dir, "commit", "-m", "add tagged source")
 
 	for _, tt := range []struct {
-		name        string
-		testArgs    []string
-		workingTree bool
-		want        string
+		name     string
+		testArgs []string
+		baseSHA  string
+		want     string
 	}{
-		{name: "working tree inactive", workingTree: true, want: noChangedLineMutants},
-		{name: "working tree active", workingTree: true, testArgs: []string{"-tags=changedlines"}, want: "tagged.go ("},
-		{name: "inactive", want: noChangedLineMutants},
-		{name: "active", testArgs: []string{"-tags=changedlines"}, want: "tagged.go ("},
+		{name: "working tree inactive", want: noChangedLineMutants},
+		{name: "working tree active", testArgs: []string{"-tags=changedlines"}, want: "tagged.go ("},
+		{name: "inactive", baseSHA: base, want: noChangedLineMutants},
+		{name: "active", baseSHA: base, testArgs: []string{"-tags=changedlines"}, want: "tagged.go ("},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			// A base commit that is named wins over the branch.
+			branch := base
+			if tt.baseSHA != "" {
+				branch = "missing-branch"
+			}
+
 			opts := &RunOptions{
 				ChangedLines: true, Incremental: true, DryRun: true,
-				BaseBranch: "missing-branch", BaseSHA: base, TestArgs: tt.testArgs, WorkingTree: tt.workingTree,
+				BaseBranch: branch, BaseSHA: tt.baseSHA, TestArgs: tt.testArgs,
 			}
 
 			out, err := runChangedLinesEngine(t, opts)
@@ -412,7 +418,8 @@ func TestChangedLinesDirtyCandidates(t *testing.T) {
 						runChangedLinesGit(t, dir, "add", "-A")
 					}
 
-					_, err = runChangedLinesEngine(t, &RunOptions{ChangedLines: true, Incremental: true, DryRun: dry})
+					// Only a comparison of commits needs the files to match HEAD.
+					_, err = runChangedLinesEngine(t, &RunOptions{ChangedLines: true, Incremental: true, DryRun: dry, BaseSHA: "main"})
 					if err == nil || !strings.Contains(err.Error(), "source.go") {
 						t.Fatalf("expected dirty source error, got %v", err)
 					}
@@ -481,8 +488,8 @@ func TestWorkingTreeRun(t *testing.T) {
 			writeFile(t, history, "existing results\n")
 
 			opts := &RunOptions{
-				Engine: engine, ChangedLines: true, WorkingTree: true, Incremental: true, DryRun: true,
-				BaseSHA: "HEAD^", BaseBranch: "unused", TestArgs: []string{"-short", "-count=1"},
+				Engine: engine, ChangedLines: true, Incremental: true, DryRun: true,
+				BaseBranch: "HEAD^", TestArgs: []string{"-short", "-count=1"},
 				NoTestSelection: engine == "overlay", Workers: 1, Timeout: 10,
 				CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
 			}
@@ -521,10 +528,11 @@ func TestWorkingTreeOnlyTestsChanged(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "source_test.go"), "package example\n")
 
 	out, err := runChangedLinesEngine(t, &RunOptions{
-		ChangedLines: true, WorkingTree: true, Incremental: true, BaseSHA: "HEAD",
+		ChangedLines: true, Incremental: true, BaseBranch: "HEAD",
 		CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
 	})
-	if err != nil || !strings.Contains(out, "Quality Gate: SKIPPED") || strings.Contains(out, "PASSED") {
+	if err != nil || !strings.Contains(out, "Quality Gate: SKIPPED") || strings.Contains(out, "PASSED") ||
+		!strings.Contains(out, "tests changed but no line to mutate") {
 		t.Fatalf("empty gate: %v\n%s", err, out)
 	}
 
@@ -558,7 +566,7 @@ func TestWorkingTreeGoBuildPreservesIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = runChangedLinesEngine(t, &RunOptions{ChangedLines: true, WorkingTree: true, Incremental: true, DryRun: true})
+	_, err = runChangedLinesEngine(t, &RunOptions{ChangedLines: true, Incremental: true, DryRun: true})
 	if err != nil {
 		t.Fatal(err)
 	}
