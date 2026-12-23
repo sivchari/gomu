@@ -63,6 +63,8 @@ type Mutant struct {
 	// in physical source coordinates. Application positions above are unchanged.
 	SelectionStartLine int `json:"-"`
 	SelectionEndLine   int `json:"-"`
+	// SelectionAlternatives retains the nodes of equivalent, deduplicated mutants.
+	SelectionAlternatives []analysis.LineRange `json:"-"`
 
 	// skippedBy names the skip rule that leaves the mutant out, if any.
 	skippedBy string

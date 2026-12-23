@@ -5,6 +5,8 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+
+	"github.com/sivchari/gomu/internal/analysis"
 )
 
 // mergeDuplicates folds mutants of one file that produce the same mutated
@@ -41,6 +43,12 @@ func mergeDuplicates(src []byte, filename string, mutants []Mutant) []Mutant {
 		}
 
 		merged[at] = merged[at].withMutator(m.Mutator)
+
+		span := analysis.LineRange{Start: m.SelectionStartLine, End: m.SelectionEndLine}
+		if span.Start > 0 && (span.Start != merged[at].SelectionStartLine || span.End != merged[at].SelectionEndLine) &&
+			!slices.Contains(merged[at].SelectionAlternatives, span) {
+			merged[at].SelectionAlternatives = append(merged[at].SelectionAlternatives, span)
+		}
 
 		// The same program is left out whichever mutator it came from.
 		if merged[at].skippedBy == "" {
