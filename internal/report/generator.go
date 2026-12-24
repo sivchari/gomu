@@ -34,6 +34,9 @@ type Summary struct {
 	Version       string                 `json:"version,omitempty"`
 	// PackageFailures lists the packages that were left untested.
 	PackageFailures []PackageFailure `json:"packageFailures,omitempty"`
+	// Part is set in the report of one part of a split run, whose file names
+	// are relative to the module root.
+	Part *Part `json:"part,omitempty"`
 }
 
 // PackageFailure is a package whose tests do not pass without any mutation, so
