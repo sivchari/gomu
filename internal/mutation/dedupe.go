@@ -25,9 +25,10 @@ import (
 // `return "x"` into `return ""`, and EmptyBlock and StatementRemoval both empty
 // a block that holds one statement. The surviving mutant lists every mutator
 // that produced it in Mutators. Mutants that cannot be applied are kept as they
-// are, for the executor to report.
-func mergeDuplicates(src []byte, filename string, mutants []Mutant) []Mutant {
-	keys := mutatedSourceKeys(src, filename, mutants)
+// are, for the executor to report. byDeclaration is
+// Engine.SetCompareByDeclaration.
+func mergeDuplicates(src []byte, filename string, mutants []Mutant, byDeclaration bool) []Mutant {
+	keys := mutatedSourceKeys(src, filename, mutants, byDeclaration)
 
 	var (
 		merged []Mutant
@@ -84,12 +85,16 @@ func (m Mutant) withMutator(name string) Mutant {
 // mutant applied holds, equal for two mutants exactly when that is the same,
 // or nil where the mutant cannot be applied.
 //
-// A mutant changes one top-level declaration, so only that declaration is
-// parsed and printed, as a file of its own: the whole file for every mutant
-// takes time that grows with the square of its size.
-func mutatedSourceKeys(src []byte, filename string, mutants []Mutant) []*[sha256.Size]byte {
+// A mutant changes one top-level declaration, so with byDeclaration only that
+// declaration is parsed and printed, as a file of its own: the whole file for
+// every mutant takes time that grows with the square of its size.
+func mutatedSourceKeys(src []byte, filename string, mutants []Mutant, byDeclaration bool) []*[sha256.Size]byte {
 	keys := make([]*[sha256.Size]byte, len(mutants))
-	decls := declSources(src, filename, mutants)
+
+	var decls []*declSource
+	if byDeclaration {
+		decls = declSources(src, filename, mutants)
+	}
 
 	var (
 		wg  sync.WaitGroup
