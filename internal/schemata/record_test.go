@@ -131,6 +131,8 @@ func keyAt(t *testing.T, plan *Plan, inputs []Input, line int, original string) 
 // reached from init or from a goroutine is global, and what a test that calls
 // os.Exit did is kept.
 func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
 	install(t, plan)
 
@@ -209,6 +211,8 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 // TestReadRecord_NeedsTheStartLine says a file the runtime did not write to is
 // an error, not an empty record.
 func TestReadRecord_NeedsTheStartLine(t *testing.T) {
+	t.Parallel()
+
 	file := filepath.Join(t.TempDir(), "record")
 	if err := os.WriteFile(file, []byte("7 N 1 1\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -222,6 +226,8 @@ func TestReadRecord_NeedsTheStartLine(t *testing.T) {
 
 // TestReadRecord_ToleratesATornLine keeps what was written before a kill.
 func TestReadRecord_ToleratesATornLine(t *testing.T) {
+	t.Parallel()
+
 	file := filepath.Join(t.TempDir(), "record")
 
 	if err := os.WriteFile(file, []byte("7 S\n7 U 4 TestX\n7 N 4 8\n9 U 5 TestY\n7 N 4 1"), 0o600); err != nil {
@@ -242,6 +248,8 @@ func TestReadRecord_ToleratesATornLine(t *testing.T) {
 // turned into a decrement: the process ends by itself with the exit status
 // meant for it once the site has been passed limit times.
 func TestBuild_StopsAMutantThatLoopsOnTheLimit(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
 	install(t, plan)
 
@@ -275,6 +283,8 @@ func TestBuild_StopsAMutantThatLoopsOnTheLimit(t *testing.T) {
 // from elsewhere are global, a site passed very often is hot, and a test whose
 // name the stack does not give is ambiguous.
 func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
 	install(t, plan)
 
@@ -325,6 +335,8 @@ func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
 // in recording mode only to learn whether they can be told apart: the run ends
 // at the site TestHelper passes, before TestSpawn after it would run.
 func TestBuild_RecordStopValueEndsAtTheFirstSiteOfAnUnknownTest(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
 	install(t, plan)
 

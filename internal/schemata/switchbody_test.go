@@ -251,6 +251,8 @@ func TestAll(t *testing.T) {
 // the body of a switch or select twice, switched on in the one build and built
 // by itself, and compares what the tests print.
 func TestBuild_SwitchBodiesActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
 	res := compareWithOwnBuilds(t, switchBodySrc, switchBodyTest, func(in Input) bool {
 		return in.Mutant.Type == typeEmptyBlock
 	})
@@ -334,6 +336,8 @@ func TestBuild_SwitchBodiesActLikeTheirOwnBuilds(t *testing.T) {
 // TestBuild_KeepsLinesAroundSwitchBodies checks that the statements after a
 // switch, whose head is written twice, are on the lines they were on.
 func TestBuild_KeepsLinesAroundSwitchBodies(t *testing.T) {
+	t.Parallel()
+
 	_, dir, _, plan := buildPlan(t, map[string]string{"a.go": switchBodySrc})
 
 	path := filepath.Join(dir, "a.go")

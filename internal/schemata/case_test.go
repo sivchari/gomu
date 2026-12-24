@@ -149,6 +149,8 @@ func TestAll(t *testing.T) {
 // twice, switched on in the one build and built by itself, and compares what
 // the tests print.
 func TestBuild_CaseValuesActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
 	vars := lineOf(t, caseSrc, "var zero, one")
 
 	res := compareWithOwnBuilds(t, caseSrc, caseTest, func(in Input) bool {

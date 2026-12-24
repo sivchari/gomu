@@ -58,6 +58,10 @@ func compileTests(t *testing.T, dir string) string {
 	cmd := exec.Command("go", "test", "-c", "-o", bin, "-vet=off", ".")
 	cmd.Dir = dir
 
+	buildSlots <- struct{}{}
+
+	defer func() { <-buildSlots }()
+
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go test -c: %v\n%s", err, out)
 	}
@@ -70,7 +74,7 @@ func compileTests(t *testing.T, dir string) string {
 func runActive(t *testing.T, plan *Plan, bin, dir string, id int) (string, bool) {
 	t.Helper()
 
-	cmd := exec.Command(bin, "-test.v", "-test.count=1", "-test.timeout=10s")
+	cmd := exec.Command(bin, "-test.v", "-test.count=1", "-test.timeout="+fixtureTimeLimit)
 	cmd.Dir = dir
 
 	cmd.Env = append(os.Environ(), EnvVar+"="+plan.ActiveValue(id))
@@ -188,6 +192,8 @@ func TestShortCircuit(t *testing.T) {
 // each logical mutant on and checks the values and how often each operand ran:
 // && and || stay lazy, and nothing is evaluated twice.
 func TestBuild_ShortCircuitAndSingleEvaluation(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": shortCircuitSrc, "a_test.go": shortCircuitTest})
 	install(t, plan)
 
@@ -300,6 +306,8 @@ func TestOnce(t *testing.T) {
 // TestBuild_EvaluatesOperandsOnce counts calls of the operands of every
 // switchable mutant: each runs once, whichever mutant is active.
 func TestBuild_EvaluatesOperandsOnce(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": onceSrc, "a_test.go": onceTest})
 	install(t, plan)
 
@@ -419,6 +427,8 @@ func Unused(b bool) int {
 // switchable mutants may be given up for not compiling, and the result type
 // checks.
 func TestBuild_CompilesWhereVariablesAndReturnsMatter(t *testing.T) {
+	t.Parallel()
+
 	_, _, inputs, plan := buildPlan(t, map[string]string{"a.go": compileSrc})
 
 	for _, in := range inputs {
@@ -468,6 +478,8 @@ func Shift(x int) int { return x << 2.0 }
 // expressions and shifts the helper cannot type are left to the
 // overlay path, and that the neighbours are still switched.
 func TestBuild_FallsBackWhereASwitchCannotBeWritten(t *testing.T) {
+	t.Parallel()
+
 	_, _, inputs, plan := buildPlan(t, map[string]string{"a.go": constSrc})
 
 	for _, tc := range []struct {
@@ -542,6 +554,8 @@ func End() int { return 1 }
 // directives, and checks that every function, return statement and block end
 // is on the line it had before.
 func TestBuild_KeepsLineNumbers(t *testing.T) {
+	t.Parallel()
+
 	pkg, dir, _, plan := buildPlan(t, map[string]string{"a.go": linesSrc})
 
 	path := filepath.Join(dir, "a.go")
@@ -609,6 +623,8 @@ func F(a, b int) int { return a + b }
 // TestBuild_NameCollisionGivesUpOnThePackage checks that a package that uses
 // a helper's name is reported as a whole instead of being half rewritten.
 func TestBuild_NameCollisionGivesUpOnThePackage(t *testing.T) {
+	t.Parallel()
+
 	pkg, _, inputs := loadPackage(t, map[string]string{"a.go": collisionSrc})
 
 	if _, err := Build(pkg, inputs); err == nil {
@@ -619,6 +635,8 @@ func TestBuild_NameCollisionGivesUpOnThePackage(t *testing.T) {
 // TestBuild_RuntimePackageIsAnOverlayOnlyPackage checks where the runtime goes
 // and that an existing directory of that name is left alone.
 func TestBuild_RuntimePackageIsAnOverlayOnlyPackage(t *testing.T) {
+	t.Parallel()
+
 	_, dir, _, plan := buildPlan(t, map[string]string{"a.go": "package m\n\nfunc F(a, b int) int { return a + b }\n"})
 
 	if want := filepath.Join(dir, "internal", "gomurt", "gomurt.go"); plan.RuntimePath != want {
@@ -643,6 +661,8 @@ func TestBuild_RuntimePackageIsAnOverlayOnlyPackage(t *testing.T) {
 // that carries another nonce, as an outer gomu run would leave in the
 // environment: no mutant may be switched on.
 func TestBuild_IgnoresAnotherBuildsActiveValue(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": shortCircuitSrc, "a_test.go": shortCircuitTest})
 	install(t, plan)
 
@@ -683,6 +703,8 @@ func Plain(a, b int) int { return a + b }
 `
 
 func TestBuild_LeavesCodeThatCallsRecover(t *testing.T) {
+	t.Parallel()
+
 	_, _, inputs, plan := buildPlan(t, map[string]string{"a.go": recoverSrc})
 
 	// The if statement contains the call; its condition mutants stay out.
@@ -702,6 +724,8 @@ func TestBuild_LeavesCodeThatCallsRecover(t *testing.T) {
 // own build constraint and the line numbers of the original, and the result
 // builds and switches a mutant on.
 func TestBuild_RewritesModulesThatPredateGenerics(t *testing.T) {
+	t.Parallel()
+
 	const taggedSrc = "//go:build !ignore_me\n// +build !ignore_me\n\n// Package m is old.\npackage m\n\nfunc Tagged(a, b int) int { return a + b }\n"
 
 	const test = "package m\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif Sum(1, 2) != 3 || Tagged(1, 2) != 3 {\n\t\tt.Fatal(\"wrong sum\")\n\t}\n}\n"
@@ -772,6 +796,8 @@ func TestBuild_RewritesModulesThatPredateGenerics(t *testing.T) {
 // only constraint is the pre-go1.17 form is left to the overlay engine, as a
 // //go:build line added to it would silently replace the constraint.
 func TestBuild_RefusesAFileConstrainedByPlusBuildOnly(t *testing.T) {
+	t.Parallel()
+
 	pkg, _, inputs := loadPackage(t, map[string]string{
 		"a.go":    "package m\n\nfunc Sum(a, b int) int { return a + b }\n",
 		"b.go":    "// +build !ignore_me\n\npackage m\n\nfunc Diff(a, b int) int { return a - b }\n",
@@ -829,6 +855,8 @@ func Other(a, b int) int { return a + b }
 // return, an error that is reported at the closing brace rather than in the
 // text of any site. The function's sites go; the rest stays.
 func TestBuild_DemotesAFunctionWhoseErrorIsInNoSite(t *testing.T) {
+	t.Parallel()
+
 	// Only the mutants that change an operator or a condition: a function with
 	// a statement that is skipped at run time ends in a terminator instead
 	// (see TestBuild_EndsAFunctionThatSkipsStatementsInAPanic).

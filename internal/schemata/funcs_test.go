@@ -100,6 +100,8 @@ func TestExternal(t *testing.T) { _ = m.Double(1) }
 `
 
 func TestBuild_NamesTheFunctionsItRecords(t *testing.T) {
+	t.Parallel()
+
 	_, plan := buildTracked(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest, "x_test.go": funcsXTest})
 
 	for _, want := range []string{"Apply", "Double", "Unused", "T.Inc", "helper", "TestDouble", "TestInc", "xtest:TestExternal"} {
@@ -124,6 +126,8 @@ func TestBuild_NamesTheFunctionsItRecords(t *testing.T) {
 }
 
 func TestBuild_WithoutFunctionsRecordsNone(t *testing.T) {
+	t.Parallel()
+
 	_, dir, _, plan := buildPlan(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest})
 
 	if len(plan.Funcs) != 0 {
@@ -140,6 +144,8 @@ func TestBuild_WithoutFunctionsRecordsNone(t *testing.T) {
 }
 
 func TestBuild_KeepsLinesWhenItRecordsFunctions(t *testing.T) {
+	t.Parallel()
+
 	dir, plan := buildTracked(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest})
 
 	for name, original := range map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest} {
@@ -159,6 +165,8 @@ func TestBuild_KeepsLinesWhenItRecordsFunctions(t *testing.T) {
 }
 
 func TestBuild_RecordsTheFunctionsEachTestEnters(t *testing.T) {
+	t.Parallel()
+
 	dir, plan := buildTracked(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest, "x_test.go": funcsXTest})
 	install(t, plan)
 
@@ -207,6 +215,8 @@ func TestBuild_RecordsTheFunctionsEachTestEnters(t *testing.T) {
 }
 
 func TestBuild_FunctionsInOneProcessAreCreditedToTheirTests(t *testing.T) {
+	t.Parallel()
+
 	dir, plan := buildTracked(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest})
 	install(t, plan)
 
@@ -229,6 +239,8 @@ func TestBuild_FunctionsInOneProcessAreCreditedToTheirTests(t *testing.T) {
 }
 
 func TestBuild_GivesUpOnFunctionsWhenATestFileCannotBeRewritten(t *testing.T) {
+	t.Parallel()
+
 	pkg, dir, inputs := loadPackage(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest})
 
 	plan, err := Build(pkg, inputs, WithFunctions([]string{filepath.Join(dir, "a_test.go"), filepath.Join(dir, "missing_test.go")}))
@@ -259,6 +271,8 @@ func TestBuild_GivesUpOnFunctionsWhenATestFileCannotBeRewritten(t *testing.T) {
 // does not stop the functions of the package from being recorded, its own
 // included.
 func TestBuild_RecordsTheFunctionsOfAFileItCannotSwitch(t *testing.T) {
+	t.Parallel()
+
 	dir, plan := buildTracked(t, map[string]string{
 		"a.go":      "package m\n\nfunc Sum(a, b int) int { return a + b }\n",
 		"b.go":      "// +build !ignore_me\n\npackage m\n\nfunc Diff(a, b int) int {\n\treturn a - b\n}\n",

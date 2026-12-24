@@ -240,6 +240,8 @@ func outputLines(out string) map[string]string {
 // one program: the result and how often each operand ran are those of the
 // mutated expression.
 func TestBuild_MinimalOperatorsSwitchAtRunTime(t *testing.T) {
+	t.Parallel()
+
 	pkg, dir, inputs := loadMinimalPackage(t, map[string]string{"a.go": minimalSrc, "a_test.go": minimalTest})
 
 	plan, err := Build(pkg, inputs)

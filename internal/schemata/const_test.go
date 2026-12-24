@@ -174,6 +174,8 @@ var constExprTypes = map[string]bool{
 // constant expression twice, switched on in the one
 // build and built by itself, and compares what the tests print.
 func TestBuild_ConstantExpressionsActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
 	vars := lineOf(t, constExprSrc, "var zero, one")
 
 	res := compareWithOwnBuilds(t, constExprSrc, constExprTest, func(in Input) bool {

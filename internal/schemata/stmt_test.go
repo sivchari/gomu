@@ -333,7 +333,7 @@ func runOverlayWay(t *testing.T, dir, src string, in Input) (res result, built b
 
 	// An emptied select blocks for good: the timeout ends the run, with the same
 	// message however it is built.
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-timeout=10s", ".")
+	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-timeout="+fixtureTimeLimit, ".")
 	cmd.Dir = work
 
 	out, err := cmd.CombinedOutput()
@@ -421,15 +421,14 @@ func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, incl
 
 	var (
 		wg       sync.WaitGroup
-		sem      = make(chan struct{}, 3)
 		compared atomic.Int32
 	)
 
 	for _, j := range jobs {
-		sem <- struct{}{}
+		buildSlots <- struct{}{}
 
 		wg.Go(func() {
-			defer func() { <-sem }()
+			defer func() { <-buildSlots }()
 
 			theirs, built := runOverlayWay(t, dir, src, j.in)
 			if !built {
@@ -482,6 +481,8 @@ func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, incl
 // that removes code or replaces a literal twice, switched on in the one build
 // and built by itself, and compares what the tests print.
 func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
 	res := compareWithOwnBuilds(t, stmtSrc, stmtTest, func(in Input) bool { return stmtTypes[in.Mutant.Type] })
 
 	for typ := range stmtTypes {
@@ -494,6 +495,8 @@ func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
 // TestBuild_KeepsLinesWhereStatementsAreRemoved checks that the line of every
 // statement and block end is where it was.
 func TestBuild_KeepsLinesWhereStatementsAreRemoved(t *testing.T) {
+	t.Parallel()
+
 	_, dir, _, plan := buildPlan(t, map[string]string{"a.go": stmtSrc})
 
 	path := filepath.Join(dir, "a.go")
@@ -546,6 +549,8 @@ func TestBuild_KeepsLinesWhereStatementsAreRemoved(t *testing.T) {
 
 // TestBuild_StatementSitesAreWrittenAsDesigned looks at the shape of the text.
 func TestBuild_StatementSitesAreWrittenAsDesigned(t *testing.T) {
+	t.Parallel()
+
 	const src = `package m
 
 func f() {}
@@ -644,6 +649,8 @@ func NoValue(n int) {
 // function ends in an unreachable panic rather than giving its sites up, while
 // a function that returns nothing is left alone.
 func TestBuild_EndsAFunctionThatSkipsStatementsInAPanic(t *testing.T) {
+	t.Parallel()
+
 	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": unreachableSrc})
 
 	for _, in := range inputs {
@@ -667,6 +674,8 @@ func TestBuild_EndsAFunctionThatSkipsStatementsInAPanic(t *testing.T) {
 // TestBuild_LeavesWhatItCannotSwitch lists the shapes that stay with the
 // overlay and why.
 func TestBuild_LeavesWhatItCannotSwitch(t *testing.T) {
+	t.Parallel()
+
 	_, _, inputs, plan := buildPlan(t, map[string]string{"a.go": stmtSrc})
 
 	for _, tc := range []struct {
