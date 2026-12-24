@@ -15,10 +15,9 @@ const patience = 10 * time.Second
 // fakeSource is a Source that shows a scan what the test serves it, so that no
 // write of the test races with a scan.
 type fakeSource struct {
-	files   State         // owned by the test
-	hidden  State         // files that are seen only once added
-	serve   chan State    // one for each Scan
-	added   chan []string // the paths of each Add, which follows each pass
+	files   State      // owned by the test
+	hidden  State      // files that are seen only once added
+	serve   chan State // one for each Scan
 	stopped chan struct{}
 }
 
@@ -36,13 +35,16 @@ func (s *fakeSource) Add(paths []string) State {
 
 	for _, p := range paths {
 		if sum, ok := s.hidden[p]; ok {
+			// A save the test has made by now is what the file holds.
+			if saved, ok := s.files[p]; ok {
+				sum = saved
+			}
+
 			// From now on the file is one of those a scan sees.
 			s.files[p], added[p] = sum, sum
 			delete(s.hidden, p)
 		}
 	}
-
-	s.added <- paths
 
 	return added
 }
@@ -75,7 +77,6 @@ func startLoop(t *testing.T, inputs ...string) *harness {
 			files:   State{"a.go": "1", "testdata/in.txt": "1"},
 			hidden:  State{"page.tmpl": "1"},
 			serve:   make(chan State),
-			added:   make(chan []string, 100),
 			stopped: make(chan struct{}),
 		},
 		clock:  make(chan time.Time),
@@ -90,16 +91,19 @@ func startLoop(t *testing.T, inputs ...string) *harness {
 
 	loop := &Loop{
 		Source: h.source,
-		Pass: func(ctx context.Context, changed []string) []string {
+		Pass: func(ctx context.Context, changed []string, add func([]string)) {
+			// A test that has the call finds the inputs watched.
+			add(h.inputs)
+
 			c := &call{ctx: ctx, changed: changed, release: make(chan struct{})}
 			h.calls <- c
 
 			select {
 			case <-c.release:
 			case <-ctx.Done():
+				// A cancelled pass that gets here late must not be held up.
+				add(h.inputs)
 			}
-
-			return h.inputs
 		},
 		// Unbuffered and shared: a send succeeds only once the loop waits.
 		After:  func(time.Duration) <-chan time.Time { return h.clock },
@@ -175,14 +179,14 @@ func (h *harness) next() *call {
 	return nil
 }
 
-// finished waits until the loop has taken in that a pass returned.
-func (h *harness) finished() {
+// cancelled waits until the loop has cancelled the pass c.
+func (h *harness) cancelled(c *call) {
 	h.t.Helper()
 
 	select {
-	case <-h.source.added:
+	case <-c.ctx.Done():
 	case <-time.After(patience):
-		h.t.Fatal("the pass did not finish")
+		h.t.Fatal("the pass was not cancelled")
 	}
 }
 
@@ -190,7 +194,6 @@ func (h *harness) finished() {
 func (h *harness) finish(c *call) {
 	h.t.Helper()
 	close(c.release)
-	h.finished()
 	// The loop looks at what changed while the pass ran.
 	h.scanned()
 }
@@ -284,12 +287,7 @@ func TestLoop_SaveDuringPassRestarts(t *testing.T) {
 	h.write("a.go", "2")
 	h.tick()
 
-	// The clock is taken again only once the pass has been cancelled.
-	h.finished()
-
-	if first.ctx.Err() == nil {
-		t.Error("the pass the save made outdated was not cancelled")
-	}
+	h.cancelled(first)
 
 	second := h.next()
 	wantChanged(t, second, "a.go")
@@ -304,12 +302,12 @@ func TestLoop_SaveDuringPassRestarts(t *testing.T) {
 
 func TestLoop_RestartsAlthoughSaveWasUndone(t *testing.T) {
 	h := startLoop(t)
-	h.next()
+	first := h.next()
 
 	h.write("a.go", "2")
 	h.tick()
 	h.write("a.go", "1")
-	h.finished()
+	h.cancelled(first)
 
 	// The pass was cancelled, so what it was to do is still to be done.
 	h.finish(h.next())
@@ -360,11 +358,7 @@ func TestLoop_RemovalDuringPassRestarts(t *testing.T) {
 
 	delete(h.source.files, "a.go")
 	h.tick()
-	h.finished()
-
-	if first.ctx.Err() == nil {
-		t.Error("the pass of a removed file was not cancelled")
-	}
+	h.cancelled(first)
 
 	h.finish(h.next())
 	h.noMorePasses()
@@ -432,4 +426,52 @@ func TestLoop_EndsWithContextAfterThePass(t *testing.T) {
 	default:
 		t.Error("Run did not return")
 	}
+}
+
+// A save that lands after the pass has read an input, and before it ends, is
+// one the next pass is for.
+func TestLoop_InputSavedAfterThePassReadItStartsAPass(t *testing.T) {
+	h := startLoop(t, "page.tmpl")
+	first := h.next()
+
+	h.write("page.tmpl", "2")
+	h.finish(first)
+
+	second := h.next()
+	wantChanged(t, second, "page.tmpl")
+	h.finish(second)
+	h.noMorePasses()
+}
+
+func TestLoop_InputOfALaterPassSavedAfterItReadItStartsAPass(t *testing.T) {
+	h := startLoop(t)
+	h.finish(h.next())
+
+	h.inputs = []string{"page.tmpl"}
+	h.write("a.go", "2")
+	h.tick()
+
+	second := h.next()
+	h.write("page.tmpl", "2")
+	h.finish(second)
+
+	third := h.next()
+	wantChanged(t, third, "page.tmpl")
+	h.finish(third)
+	h.noMorePasses()
+}
+
+func TestLoop_InputOfACancelledPassSavedDuringItIsAChange(t *testing.T) {
+	h := startLoop(t, "page.tmpl")
+	first := h.next()
+
+	h.write("page.tmpl", "2")
+	h.write("a.go", "2")
+	h.tick()
+	h.cancelled(first)
+
+	second := h.next()
+	wantChanged(t, second, "a.go", "page.tmpl")
+	h.finish(second)
+	h.noMorePasses()
 }

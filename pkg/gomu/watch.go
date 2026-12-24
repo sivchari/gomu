@@ -149,22 +149,20 @@ type passResult struct {
 	files    int
 	results  []mutation.Result
 	failures []report.PackageFailure
-	// inputs are the files the packages embed.
-	inputs []string
 }
 
 // pass runs one pass and writes its report, unless ctx ends first. changed are
-// the files saved since the last one.
-func (wt *watcher) pass(ctx context.Context, changed []string) []string {
+// the files saved since the last one, and add is that of watch.Loop.Pass.
+func (wt *watcher) pass(ctx context.Context, changed []string, add func([]string)) {
 	start := time.Now()
 
 	if problems := wt.parse(changed); len(problems) > 0 {
 		wt.report("does not compile:", problems)
 
-		return nil
+		return
 	}
 
-	found, err := wt.mutate(ctx)
+	found, err := wt.mutate(ctx, add)
 
 	switch {
 	case ctx.Err() != nil:
@@ -174,8 +172,6 @@ func (wt *watcher) pass(ctx context.Context, changed []string) []string {
 	default:
 		wt.summarize(start, found)
 	}
-
-	return found.inputs
 }
 
 // parse returns the syntax errors of the changed Go files and of those that did
@@ -213,7 +209,7 @@ func (wt *watcher) parse(changed []string) []string {
 
 // mutate runs the mutants of the changed lines as a changed-lines run does, and
 // reports nothing.
-func (wt *watcher) mutate(ctx context.Context) (passResult, error) {
+func (wt *watcher) mutate(ctx context.Context, add func([]string)) (passResult, error) {
 	var found passResult
 
 	// Every pass needs an engine of its own, which loads the packages as they
@@ -227,7 +223,7 @@ func (wt *watcher) mutate(ctx context.Context) (passResult, error) {
 
 	defer func() { _ = e.cleanupAndSave(&opts) }()
 
-	e.out = io.Discard
+	e.out, e.onEmbedded = io.Discard, add
 
 	path, err := e.resolveTarget(wt.patterns, &opts)
 	if err != nil {
@@ -267,8 +263,6 @@ func (wt *watcher) mutate(ctx context.Context) (passResult, error) {
 	e.openStore(wt.root)
 
 	out, err := e.processFiles(ctx, files, &opts, scopeDir(path), wt.root, ranges)
-	found.inputs = e.embedded
-
 	if err != nil {
 		return found, err
 	}

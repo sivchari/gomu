@@ -31,10 +31,11 @@ const (
 type Loop struct {
 	Source Source
 	// Pass does the work for the files as they are now. changed are those that
-	// differ from what the pass before started with. It returns the files
-	// beyond the ones the Source knows that its result depends on, and has to
-	// return soon after ctx ends.
-	Pass func(ctx context.Context, changed []string) (inputs []string)
+	// differ from what the pass before started with. Its result may depend on
+	// files the Source does not know: it calls add with them before it reads
+	// them, so that what they held then is what later saves are compared with.
+	// It has to return soon after ctx ends.
+	Pass func(ctx context.Context, changed []string, add func(paths []string))
 	// After is time.After, or the clock of a test.
 	After func(time.Duration) <-chan time.Time
 	// Poll is how often the files are scanned. Once they have changed, a pass
@@ -45,16 +46,39 @@ type Loop struct {
 // pass is a running call of Loop.Pass.
 type pass struct {
 	cancel    context.CancelFunc
-	done      chan []string
+	adds      chan addition
+	done      chan struct{}
 	changed   []string
 	cancelled bool
 }
 
+// addition is a call of the add of a pass, which returns once done is closed.
+type addition struct {
+	paths []string
+	done  chan struct{}
+}
+
 func (l *Loop) start(ctx context.Context, changed []string) *pass {
 	ctx, cancel := context.WithCancel(ctx)
-	p := &pass{cancel: cancel, done: make(chan []string, 1), changed: changed}
+	p := &pass{cancel: cancel, adds: make(chan addition), done: make(chan struct{}), changed: changed}
 
-	go func() { p.done <- l.Pass(ctx, changed) }()
+	// The Source is left to Run, which scans it while the pass runs.
+	add := func(paths []string) {
+		a := addition{paths: paths, done: make(chan struct{})}
+
+		select {
+		case p.adds <- a:
+			<-a.done
+		// Run waits for a pass it has cancelled without answering it.
+		case <-ctx.Done():
+		}
+	}
+
+	go func() {
+		defer close(p.done)
+
+		l.Pass(ctx, changed, add)
+	}()
 
 	return p
 }
@@ -81,9 +105,13 @@ func (l *Loop) Run(ctx context.Context) {
 	running := l.start(ctx, nil)
 
 	for {
-		var done chan []string
+		var (
+			adds <-chan addition
+			done <-chan struct{}
+		)
+
 		if running != nil {
-			done = running.done
+			adds, done = running.adds, running.done
 		}
 
 		wait := l.Poll
@@ -99,11 +127,14 @@ func (l *Loop) Run(ctx context.Context) {
 			}
 
 			return
-		case inputs := <-done:
-			running.cancel()
-			// Files that are watched only from now on have not changed.
-			added := l.Source.Add(inputs)
+		case a := <-adds:
+			// The pass has not read the new ones yet, so they are no change.
+			added := l.Source.Add(a.paths)
 			base, seen = merged(base, added), merged(seen, added)
+
+			close(a.done)
+		case <-done:
+			running.cancel()
 
 			if !running.cancelled {
 				base = absorbEchoes(base, l.Source.Scan(), echo)
