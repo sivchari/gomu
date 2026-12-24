@@ -172,6 +172,41 @@ type copies struct {
 	mu       sync.Mutex
 	pools    map[string]*copyPool // by root
 	packages map[string]*isolation
+	before   map[string]workspace.Snapshot // by package, see Engine.keepSource
+}
+
+// keepSource notes how the source was before runs of the tests of the package
+// in dir that decided nothing about it. A probe judges the writes from then on:
+// what those runs made is there by the time it starts, and a test that makes a
+// file only where there is none would not be seen to.
+func (e *Engine) keepSource(dir string, before workspace.Snapshot) {
+	e.copies.mu.Lock()
+	defer e.copies.mu.Unlock()
+
+	if e.copies.before == nil {
+		e.copies.before = make(map[string]workspace.Snapshot)
+	}
+
+	e.copies.before[dir] = before
+}
+
+// sourceBefore returns how the source was before the first run of the tests of
+// the package in dir: as kept, or else as it is in pool now.
+func (e *Engine) sourceBefore(dir string, pool *copyPool) (workspace.Snapshot, error) {
+	e.copies.mu.Lock()
+	before, ok := e.copies.before[dir]
+	e.copies.mu.Unlock()
+
+	if ok {
+		return before, nil
+	}
+
+	before, err := workspace.Take(pool.root, pool.skip)
+	if err != nil {
+		return before, fmt.Errorf("execution: %w", err)
+	}
+
+	return before, nil
 }
 
 // isolationOf returns how the processes of the package in dir are kept apart,
@@ -317,7 +352,7 @@ func (e *Engine) probe(ctx context.Context, dir string, workers int, original fu
 	at := max(1, min(workers, probeProcesses)-1)
 	p := &probing{e: e, pool: pool, rel: rel, run: run, ownWrites: map[string]bool{}}
 
-	p.before, err = workspace.Take(pool.root, pool.skip)
+	p.before, err = e.sourceBefore(dir, pool)
 	if err != nil {
 		e.runInPlace(dir, err.Error())
 
@@ -596,5 +631,5 @@ func (e *Engine) removeCopies() {
 		}
 	}
 
-	e.copies.pools, e.copies.packages = nil, nil
+	e.copies.pools, e.copies.packages, e.copies.before = nil, nil, nil
 }

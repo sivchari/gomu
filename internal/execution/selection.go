@@ -548,19 +548,31 @@ func (rc *recorder) together(names []string) (*selection, string) {
 		return nil, "cannot create the record: " + err.Error()
 	}
 
-	res := rc.r.runBinary(PhaseRecord, binaryRun{
+	res := rc.r.runBinary(PhaseRecord, rc.recordAllRun(file))
+
+	if rc.r.ctx.Err() != nil {
+		return nil, ""
+	}
+
+	return rc.read(names, file, res)
+}
+
+// recordAllRun is the run of every test of the package that records in file
+// what they pass.
+func (rc *recorder) recordAllRun(file string) binaryRun {
+	return binaryRun{
 		bin:        rc.plan.bin,
 		dir:        rc.g.dir,
 		args:       append(slices.Clone(rc.r.testBinArgs), "-test.v"),
 		record:     rc.plan.rewritten.RecordStopValue(file),
 		timeout:    time.Duration(rc.r.timeout) * time.Second,
 		ownTimeout: rc.r.ownTimeout,
-	})
-
-	if rc.r.ctx.Err() != nil {
-		return nil, ""
 	}
+}
 
+// read returns the selection that res, the run of recordAllRun for file, gives
+// the tests names, or the reason it gives none.
+func (rc *recorder) read(names []string, file string, res mutation.Result) (*selection, string) {
 	// A run that stopped itself says below what it stopped for.
 	if res.Status != mutation.StatusSurvived && res.ExitCode != schemata.RecordStopExitCode {
 		return nil, "the tests do not pass with the sites recorded (" + string(res.Status) + ")"
