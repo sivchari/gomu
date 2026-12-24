@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -15,8 +16,14 @@ type Snapshot struct {
 	files      map[string]stamp
 }
 
-// Take records the files below root, leaving out the directory skip.
+// Take records the files below root, leaving out the directory skip. A file
+// that goes away while the tree is walked is not recorded.
 func Take(root, skip string) (Snapshot, error) {
+	return takeTree(root, skip, func(string) {})
+}
+
+// takeTree is Take, and calls listed with each file before it reads it.
+func takeTree(root, skip string, listed func(path string)) (Snapshot, error) {
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
 		root = resolved
 	}
@@ -26,6 +33,10 @@ func Take(root, skip string) (Snapshot, error) {
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
+			if path != root && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+
 			return fmt.Errorf("walk %s: %w", path, err)
 		case path != root && (skipped[d.Name()] || path == skip):
 			if d.IsDir() {
@@ -39,8 +50,13 @@ func Take(root, skip string) (Snapshot, error) {
 			return errTooLarge
 		}
 
+		listed(path)
+
 		info, err := d.Info()
-		if err != nil {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
 			return fmt.Errorf("walk %s: %w", path, err)
 		}
 

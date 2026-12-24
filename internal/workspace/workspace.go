@@ -24,6 +24,10 @@ const (
 	maxBytes   = 1 << 30
 )
 
+// ErrChanged says that the source lost an entry while it was copied, so that
+// the copy would not be the tree. Copying it again may work.
+var ErrChanged = errors.New("workspace: the source changed while it was copied")
+
 // errTooLarge says why a tree is not copied.
 var errTooLarge = errors.New("the tree is too large to copy")
 
@@ -52,8 +56,15 @@ type Tree struct {
 // Copy copies the tree at src to dir, which must not exist. A symbolic link
 // that leads out of src keeps its target, and one that leads into src by an
 // absolute path leads into the copy. The directory skip, if the tree holds it,
-// is left out.
+// is left out. When an entry goes away while the tree is copied, the copy
+// fails with ErrChanged; what it made at dir is left for the caller to remove.
 func Copy(src, dir, skip string) (*Tree, error) {
+	return copyTree(src, dir, skip, func(string, bool) {})
+}
+
+// copyTree is Copy, and calls reached with each entry of src before it reads
+// what it is, and again with stated set before it copies it.
+func copyTree(src, dir, skip string, reached func(path string, stated bool)) (*Tree, error) {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("workspace: create the copy: %w", err)
 	}
@@ -69,7 +80,12 @@ func Copy(src, dir, skip string) (*Tree, error) {
 
 	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return fmt.Errorf("walk %s: %w", path, err)
+			err = fmt.Errorf("walk %s: %w", path, err)
+			if path == src {
+				return err
+			}
+
+			return ifGone(err)
 		}
 
 		rel, err := filepath.Rel(src, path)
@@ -85,9 +101,11 @@ func Copy(src, dir, skip string) (*Tree, error) {
 			return nil
 		}
 
+		reached(path, false)
+
 		info, err := d.Info()
 		if err != nil {
-			return fmt.Errorf("walk %s: %w", path, err)
+			return ifGone(fmt.Errorf("walk %s: %w", path, err))
 		}
 
 		if info.Mode().IsRegular() {
@@ -98,10 +116,16 @@ func Copy(src, dir, skip string) (*Tree, error) {
 			return errTooLarge
 		}
 
-		return t.add(rel, info)
+		reached(path, true)
+
+		return ifGone(t.add(rel, info))
 	})
+	if err == nil {
+		err = t.stillThere()
+	}
+
 	if err != nil {
-		return nil, fmt.Errorf("workspace: %w", err)
+		return nil, copyFailure(err)
 	}
 
 	for i := range t.entries {
@@ -111,6 +135,37 @@ func Copy(src, dir, skip string) (*Tree, error) {
 	}
 
 	return t, nil
+}
+
+// ifGone returns err as an ErrChanged when it says that something is gone.
+func ifGone(err error) error {
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrChanged, err)
+	}
+
+	return err
+}
+
+// copyFailure returns err as Copy reports it.
+func copyFailure(err error) error {
+	// ErrChanged names the package already.
+	if errors.Is(err, ErrChanged) {
+		return err
+	}
+
+	return fmt.Errorf("workspace: %w", err)
+}
+
+// stillThere fails when the source no longer has an entry that was copied. A
+// running test makes and removes files, which would stay in the copy.
+func (t *Tree) stillThere() error {
+	for i := range t.entries {
+		if _, err := os.Lstat(filepath.Join(t.src, t.entries[i].path)); errors.Is(err, fs.ErrNotExist) {
+			return ifGone(err)
+		}
+	}
+
+	return nil
 }
 
 // add creates in the copy the entry rel of the source, described by info, and
