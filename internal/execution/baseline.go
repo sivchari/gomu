@@ -134,6 +134,8 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 				return
 			}
 
+			defer e.timing.Start("go test")()
+
 			args := append([]string{"test", "-vet=off", "-failfast"}, e.testArgs...)
 			base := e.goTest(ctx, dir, append(args, "."), time.Duration(timeout)*time.Second)
 

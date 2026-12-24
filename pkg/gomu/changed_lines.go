@@ -15,7 +15,11 @@ const noChangedLineMutants = "No mutants selected from changed lines; skipped"
 func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore analysis.IgnoreParser) ([]analysis.FileAnalysisResult, []string, map[string][]analysis.LineRange, error) {
 	dir := scopeDir(path)
 
+	done := e.timing.Start("load")
 	buildCtx, err := e.loadBuildContext(dir, opts)
+
+	done()
+
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -26,7 +30,11 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 	git.SetIncludeGenerated(opts.IncludeGenerated)
 	git.SetBuildContext(buildCtx)
 
+	done = e.timing.Start("diff")
 	ranges, err := git.GetChangedLines(opts.BaseBranch, opts.BaseSHA, opts.comparesWorkingTree())
+
+	done()
+
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("discover changed lines: %w", err)
 	}
