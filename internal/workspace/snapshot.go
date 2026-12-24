@@ -75,9 +75,19 @@ func takeTree(root, skip string, listed func(path string)) (Snapshot, error) {
 // relative to the root, or "" when there is none. A file made and removed again
 // since is not one.
 func (s Snapshot) Changed() (string, error) {
+	changed, err := s.ChangedFiles()
+	if err != nil || len(changed) == 0 {
+		return "", err
+	}
+
+	return changed[0], nil
+}
+
+// ChangedFiles returns, in order, all the files that Changed looks for.
+func (s Snapshot) ChangedFiles() ([]string, error) {
 	now, err := Take(s.root, s.skip)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	paths := slices.Collect(maps.Keys(s.files))
@@ -89,6 +99,8 @@ func (s Snapshot) Changed() (string, error) {
 
 	slices.Sort(paths)
 
+	var changed []string
+
 	for _, path := range paths {
 		before, was := s.files[path]
 		after, is := now.files[path]
@@ -96,12 +108,12 @@ func (s Snapshot) Changed() (string, error) {
 		if was != is || before != after {
 			rel, err := filepath.Rel(s.root, path)
 			if err != nil {
-				return path, nil //nolint:nilerr // The whole path names the file as well.
+				rel = path // The whole path names the file as well.
 			}
 
-			return rel, nil
+			changed = append(changed, rel)
 		}
 	}
 
-	return "", nil
+	return changed, nil
 }
