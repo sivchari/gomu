@@ -57,6 +57,11 @@ inputs:
     required: false
     default: 'false'
 
+  shard:
+    description: 'Run one part of the mutants, written i/n (such as 2/4), to share a run between jobs. A part uploads mutation-report-shard-i-of-n and leaves the threshold and the pull request comment to "gomu merge". Needs a gomu version that has --shard'
+    required: false
+    default: ''
+
   base-branch:
     description: 'Base branch for incremental analysis'
     required: false
@@ -165,15 +170,38 @@ runs:
         # Verify installation
         gomu version || echo "Version command not available yet"
     
+    # The parts of a run must not write to the same artifact or cache.
+    - name: Name the artifact and the cache
+      id: names
+      shell: bash
+      env:
+        SHARD: ${{ inputs.shard }}
+        CACHE_PREFIX: ${{ runner.os }}-gomu-results-
+      run: |
+        if [ -z "$SHARD" ]; then
+          echo "artifact=mutation-report" >> "$GITHUB_OUTPUT"
+          echo "cache=$CACHE_PREFIX" >> "$GITHUB_OUTPUT"
+        else
+          part="shard-${SHARD%%/*}-of-${SHARD##*/}"
+          echo "artifact=mutation-report-$part" >> "$GITHUB_OUTPUT"
+          echo "cache=$CACHE_PREFIX$part-" >> "$GITHUB_OUTPUT"
+          echo "merged=${CACHE_PREFIX}merged-" >> "$GITHUB_OUTPUT"
+          echo "own=$CACHE_PREFIX$part-" >> "$GITHUB_OUTPUT"
+        fi
+
     # gomu reuses a mutant's result when its package is unchanged, so the results
     # of the last run are restored before this one and saved after it. A key
     # that is new for every run makes the cache always save the latest results.
+    # A part prefers what the merge job saved, which has every part's results,
+    # then its own.
     - name: Cache mutation results
       uses: actions/cache@v3
       with:
         path: ${{ inputs.working-directory }}/.gomu
-        key: ${{ runner.os }}-gomu-results-${{ github.run_id }}
+        key: ${{ steps.names.outputs.cache }}${{ github.run_id }}
         restore-keys: |
+          ${{ steps.names.outputs.merged }}
+          ${{ steps.names.outputs.own }}
           ${{ runner.os }}-gomu-results-
 
     - name: Run mutation testing
@@ -190,9 +218,15 @@ runs:
           changed_lines=(--changed-lines)
         fi
 
+        shard=()
+        if [ -n "$SHARD" ]; then
+          shard=(--shard "$SHARD")
+        fi
+
         # Pass all settings via CLI flags (no config file needed)
         gomu run \
           "${changed_lines[@]}" \
+          "${shard[@]}" \
           --ci-mode \
           --workers=${{ inputs.workers }} \
           --timeout=${{ inputs.timeout }} \
@@ -227,6 +261,7 @@ runs:
           echo "⚠️ No mutation report found"
         fi
       env:
+        SHARD: ${{ inputs.shard }}
         CI_MODE: true
         GITHUB_PR_NUMBER: ${{ github.event.number }}
         GITHUB_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
@@ -238,7 +273,11 @@ runs:
       if: ${{ inputs.upload-artifacts == 'true' && always() }}
       uses: actions/upload-artifact@v4
       with:
-        name: mutation-report
+        name: ${{ steps.names.outputs.artifact }}
+        # A job that is run again uploads under the same name, and "gomu merge"
+        # takes the stored results of each part from the hidden directory.
+        overwrite: ${{ inputs.shard != '' }}
+        include-hidden-files: ${{ inputs.shard != '' }}
         path: |
           ${{ inputs.working-directory }}/mutation-report.html
           ${{ inputs.working-directory }}/mutation-report.json
