@@ -147,6 +147,7 @@ changes count, and a base that cannot be used is an error.
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
 | `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
+| `--shard` | | Run one part of the mutants, written `i/n` (see [Splitting a run over machines](#splitting-a-run-over-machines)) |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results (see [Exit codes](#exit-codes)) |
 | `--output` | `console` | Output format (console, json, html, text) |
 | `--fail-on-gate` | `true` | Exit 1 when the quality gate is not met; `false` only reports it |
@@ -162,6 +163,9 @@ changes count, and a base that cannot be used is an error.
 | 2 | there is no result to trust: the tests of a package do not pass without any mutation, invalid flags, an unknown package pattern, a `--base-branch` or `--base-sha` that cannot be used, the run failed or was interrupted | they could not be run: an unknown ID, no stored results, code that changed since the mutant was recorded, or an `ERROR` |
 
 `gomu survivors` exits 0, or 2 if it could not list them.
+
+`gomu merge` exits like `gomu run` would over all the mutants, and 2 if a part is missing or the reports do not belong
+together. A part of a split run (`--shard`) does not judge the threshold, so it exits 0 or 2.
 
 A run that tested nothing has no mutation score: the reports say `nothing was tested` (`mutationScore` is `null` in
 JSON). It exits 2 if mutants ended in an error or a file could not be mutated, and 0 if there was nothing to test, such
@@ -594,6 +598,88 @@ jobs:
           mutation-report.html
           mutation-report.json
 ```
+
+### Splitting a run over machines
+
+`--shard i/n` runs the i-th of n parts of a run, and `gomu merge` puts the reports of the parts together:
+
+```bash
+gomu run --shard 1/4     # ... and 2/4, 3/4, 4/4, each on a machine of its own
+gomu merge reports/      # every mutation-report.json in and below reports/
+```
+
+- The mutants are shared out by what they are alone, so machines that check out the same commit agree without
+  talking to each other. The mutants of one package are dealt out over the parts, so that each takes about as long;
+  a package with fewer than 40 mutants stays in one part, since every part that has some of a package has to build it
+  and run its tests once.
+- A part writes `mutation-report.json` whatever `--output` says. It does not enforce the threshold or comment on the
+  pull request: `gomu merge` does both, with `--threshold`, `--fail-on-gate`, `--ci-mode` and `--output` as `gomu run`
+  has them.
+- `gomu merge` fails (exit 2) unless every part is there exactly once and all of them ran the same mutants of the same
+  code with the same gomu, Go toolchain and options. Tests that write into `testdata` make the code differ between
+  machines.
+- Where a report has its part's `.gomu/results.json` beside it, `gomu merge` stores those verdicts in `.gomu/`, so
+  that the next run of any part can reuse all of them.
+- `--shard` works with `--changed-lines`, `--base-sha`, `--incremental=false`, `--dry-run` (which lists the part's
+  mutants) and `--verify` (which checks mutants of the part), but not with `--only`.
+
+With the GitHub Action, run the parts as a matrix and merge in a job of its own:
+
+```yaml
+name: Mutation Testing
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  mutation:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sivchari/gomu@main # needs the action and a gomu that have shard
+        with:
+          go-version: '1.26'
+          shard: ${{ matrix.shard }}/4
+
+  mutation-gate:
+    needs: mutation
+    # Runs although a part failed, and fails then. A skipped job would count as
+    # a passed check.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+      - run: go install github.com/sivchari/gomu/cmd/gomu@latest # the parts' version
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mutation-report-shard-*
+          path: ${{ runner.temp }}/parts
+      - run: gomu merge --ci-mode --threshold 80 "$RUNNER_TEMP/parts"
+        env:
+          CI_MODE: true
+          GITHUB_PR_NUMBER: ${{ github.event.number }}
+          GITHUB_TOKEN: ${{ github.token }}
+      # Every part restores this first, and so has the results of all of them.
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() }}
+        with:
+          path: ./.gomu # the path the action caches, written the same way
+          key: ${{ runner.os }}-gomu-results-merged-${{ github.run_id }}
+```
+
+The parts and the merge need the same gomu: `latest` can change between them, so name a version to be sure.
 
 ### Quality Gates
 
