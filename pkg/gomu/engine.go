@@ -46,6 +46,9 @@ type Engine struct {
 	// onEmbedded, if set, is called with the files the run's packages embed,
 	// before the run reads them for any verdict.
 	onEmbedded func(files []string)
+	// inputs is the list of what the packages are built from that the current
+	// run started and has not yet used, or nil.
+	inputs *inputList
 	// out receives what a run says before its report; nil means os.Stdout.
 	out io.Writer
 
@@ -821,6 +824,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	dirs := make(dirSet)
 
 	e.executor.ForgetPackages()
+
+	// Listed while the mutants are generated.
+	e.inputs = e.listInputs(opts, scope)
+	defer e.awaitInputs()
 
 	unmutated, leftOut := 0, 0
 	// current holds, for each file of a changed-lines run, every mutant a full

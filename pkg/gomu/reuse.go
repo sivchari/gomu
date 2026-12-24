@@ -235,10 +235,56 @@ func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) result
 	return entry
 }
 
+// inputList is what the packages of a run are built from, listed while the run
+// goes on. hasher and err are set once done is closed.
+type inputList struct {
+	done   chan struct{}
+	hasher *analysis.InputHasher
+	err    error
+}
+
+// listInputs starts listing what the packages under scope are built from, which
+// takes about as long as generating mutants does.
+func (e *Engine) listInputs(opts *RunOptions, scope string) *inputList {
+	// The goroutine sees the options as they are now: the run goes on to
+	// change some of them.
+	flags := buildflags.Discovery(opts.TestArgs)
+	env := buildflags.GoEnv(opts.comparesWorkingTree())
+	key := optionsKey(opts)
+	list := &inputList{done: make(chan struct{})}
+
+	go func() {
+		defer close(list.done)
+		defer e.timing.Start("list inputs")()
+
+		list.hasher, list.err = analysis.NewInputHasher(scope, flags, env, key)
+	}()
+
+	return list
+}
+
+// awaitInputs waits for a list that nothing asked for, so that no go command of
+// a run outlives it.
+func (e *Engine) awaitInputs() {
+	if e.inputs != nil {
+		<-e.inputs.done
+		e.inputs = nil
+	}
+}
+
 // hashPackages computes the inputs of each package. A package whose inputs
 // cannot be hashed keeps none.
 func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope string) {
-	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.comparesWorkingTree()), optionsKey(opts))
+	if e.inputs == nil {
+		e.inputs = e.listInputs(opts, scope)
+	}
+
+	list := e.inputs
+	<-list.done
+
+	e.inputs = nil
+
+	hasher, err := list.hasher, list.err
 	if err != nil {
 		log.Printf("Warning: results are neither reused nor stored: %v", err)
 
