@@ -23,9 +23,12 @@ import (
 const (
 	// watchPoll is how often Watch looks for saved files, and watchSettle how
 	// long they have to stay the same before a pass starts, so that the writes
-	// of an editor or a formatter become one.
-	watchPoll   = 500 * time.Millisecond
-	watchSettle = 200 * time.Millisecond
+	// of an editor or a formatter become one. Both are what a save waits before
+	// anything happens. A write that comes later, such as that of a formatter
+	// run after the save, cancels the pass and starts it again, and a tree that
+	// takes long to scan is scanned less often (see watch.Loop).
+	watchPoll   = 100 * time.Millisecond
+	watchSettle = 50 * time.Millisecond
 
 	// The most lines a report of Watch shows of the survivors, of an error and
 	// of the output of tests that do not pass.
