@@ -43,9 +43,9 @@ type Engine struct {
 	nothingSelected string
 	// comparedBase names what the lines of a changed-lines run are counted from.
 	comparedBase string
-	// embedded are the files the run's packages embed, known once mutants have
-	// been compared with earlier results.
-	embedded []string
+	// onEmbedded, if set, is called with the files the run's packages embed,
+	// before the run reads them for any verdict.
+	onEmbedded func(files []string)
 	// out receives what a run says before its report; nil means os.Stdout.
 	out io.Writer
 

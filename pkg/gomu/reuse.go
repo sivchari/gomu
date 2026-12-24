@@ -245,6 +245,11 @@ func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope st
 		return
 	}
 
+	// Before Inputs reads them: a save from here on may not be in the verdicts.
+	if e.onEmbedded != nil {
+		e.onEmbedded(hasher.EmbeddedFiles())
+	}
+
 	for _, p := range packages {
 		inputs, err := hasher.Inputs(p.dir)
 		if err != nil {
@@ -257,8 +262,6 @@ func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope st
 
 		p.inputs = inputs
 	}
-
-	e.embedded = hasher.EmbeddedFiles()
 }
 
 // packageEntries returns the entries that store the verdicts of the mutants of

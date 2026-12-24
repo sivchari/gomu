@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -342,6 +343,23 @@ func TestWatch_EmbeddedFileSaveStartsAPass(t *testing.T) {
 	wantLines(t, out.next(t), survivedAGreaterB[:len("^  survived +calc.go:")])
 
 	watchFile(t, root, "page.tmpl", "two")
+	wantLines(t, out.next(t), "mutants on lines changed since main")
+}
+
+// TestWatch_EmbeddedFileWrittenDuringAPassStartsAnother checks that what a pass
+// embedded is compared with the file as it is after the pass, without depending
+// on when a save lands: the tests of the first pass write the file themselves.
+func TestWatch_EmbeddedFileWrittenDuringAPassStartsAnother(t *testing.T) {
+	root := watchProject(t)
+	watchFile(t, root, "page.tmpl", "one")
+	watchFile(t, root, "calc.go", "package calc\n\nimport _ \"embed\"\n\n//go:embed page.tmpl\nvar page string\n"+
+		strings.TrimPrefix(watchChanged, "package calc\n"))
+	watchFile(t, root, "page_test.go", "package calc\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\n"+
+		"func TestPage(t *testing.T) {\n\tif page == \"one\" {\n\t\tif err := os.WriteFile("+
+		strconv.Quote(filepath.Join(root, "page.tmpl"))+", []byte(\"two\"), 0o600); err != nil {\n\t\t\tt.Fatal(err)\n\t\t}\n\t}\n}\n")
+
+	out := startWatch(t, watchOptions())
+	wantLines(t, out.next(t), "mutants on lines changed since main")
 	wantLines(t, out.next(t), "mutants on lines changed since main")
 }
 
