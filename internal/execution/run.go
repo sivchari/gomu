@@ -744,7 +744,13 @@ func (r *run) build(g *pkgRun) {
 
 	r.warnOutdated(g, other)
 
+	var copies sync.WaitGroup
+
+	copies.Go(func() { r.warmCopies(g.dir, len(viable)) })
+
 	plan, planErr := r.plan(g, viable)
+
+	copies.Wait()
 
 	// next runs the mutants once the baseline is known. A package whose
 	// rewritten form fails its tests while the original passes them has its
@@ -808,8 +814,16 @@ func (r *run) originalPasses(g *pkgRun, base mutation.Result) bool {
 }
 
 // baselineAndRecord runs the baseline of g, which says where its tests can
-// run, then records them, and calls next with the baseline once that is done.
+// run, and records them, and calls next with the baseline once both are done.
+// They run at once where that decides what both would one after the other (see
+// run.runTrial), and in turn otherwise.
 func (r *run) baselineAndRecord(g *pkgRun, plan *builtPlan, next func(mutation.Result)) {
+	if base, ok := r.runTrial(g, plan); ok {
+		r.afterTrial(g, plan, base, next)
+
+		return
+	}
+
 	base := r.baseline(g, plan)
 	if base.Status != mutation.StatusSurvived {
 		g.baselineFailed.Store(true)
@@ -911,21 +925,61 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		return
 	}
 
-	for k, id := range plan.ids {
-		i := g.members[k]
-		key := plan.rewritten.Key[k]
+	// One job runs them where only one process may at a time, so that no other
+	// worker waits for it.
+	if plan.trial != nil {
+		r.sched.submit(prioRun, func() { r.runSerially(g, plan, release) })
 
-		r.sched.submitCost(prioRun, r.expectedCost(plan, i, key), func() {
-			defer release()
-
-			if r.ctx.Err() != nil {
-				return
-			}
-
-			r.e.stats.switched.Add(1)
-			r.finish(i, r.runSwitched(g, plan, i, id, key))
-		})
+		return
 	}
+
+	for _, m := range r.switched(g, plan) {
+		r.submitSwitched(g, plan, m, release)
+	}
+}
+
+// switched is a mutant that is switched on in the binary of its package.
+type switched struct {
+	// i is its index in run.mutants, id the GOMU_ACTIVE value of it and key
+	// what its site is recorded as.
+	i, id, key int
+	// cost is how long its run is expected to take, in milliseconds.
+	cost int64
+}
+
+// switched returns the mutants of g that plan switches, in the order of the
+// package's members.
+func (r *run) switched(g *pkgRun, plan *builtPlan) []switched {
+	out := make([]switched, 0, len(plan.ids))
+
+	for k := range g.members {
+		id, ok := plan.ids[k]
+		if !ok {
+			continue
+		}
+
+		i, key := g.members[k], plan.rewritten.Key[k]
+		out = append(out, switched{i: i, id: id, key: key, cost: r.expectedCost(plan, i, key)})
+	}
+
+	return out
+}
+
+// runOne runs the mutant m of g and calls release.
+func (r *run) runOne(g *pkgRun, plan *builtPlan, m switched, release func()) {
+	defer release()
+
+	if r.ctx.Err() != nil {
+		return
+	}
+
+	r.e.stats.switched.Add(1)
+	r.finish(m.i, r.runSwitched(g, plan, m.i, m.id, m.key))
+}
+
+// submitSwitched queues the run of the mutant m of g.
+func (r *run) submitSwitched(g *pkgRun, plan *builtPlan, m switched, release func()) {
+	r.sched.submitCost(prioRun, m.cost, func() { r.runOne(g, plan, m, release) })
 }
 
 // buildCost is what the build of a mutant on its own is expected to take, in
@@ -982,6 +1036,9 @@ type builtPlan struct {
 	memory int64
 	// ran is what -test.v says each test took in the baseline.
 	ran map[string]time.Duration
+	// trial is set while the mutants run in the one copy that the first runs
+	// of the tests checked (see run.runTrial).
+	trial *trial
 }
 
 // mutantLimit returns how long the tests may run with a mutant switched on,
@@ -1132,14 +1189,7 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 // returns that run. When they pass it sets the time limit of the package's
 // switched mutants from how long they took.
 func (r *run) baseline(g *pkgRun, plan *builtPlan) mutation.Result {
-	unmutated := binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       append(slices.Clone(r.testBinArgs), "-test.v"),
-		active:     plan.rewritten.ActiveValue(0),
-		timeout:    time.Duration(r.timeout) * time.Second,
-		ownTimeout: r.ownTimeout,
-	}
+	unmutated := r.unmutatedRun(g, plan)
 
 	var slowest atomic.Int64
 
@@ -1153,11 +1203,7 @@ func (r *run) baseline(g *pkgRun, plan *builtPlan) mutation.Result {
 	})
 
 	if base.Status == mutation.StatusSurvived {
-		plan.limit = r.limit(time.Duration(max(base.ExecutionTime, slowest.Load())) * time.Millisecond)
-		plan.memory = r.e.memoryBound(g.dir)
-		plan.ran = durations(base.Output)
-
-		r.e.markPassed(g.dir)
+		r.passed(g, plan, base, time.Duration(slowest.Load())*time.Millisecond)
 	}
 
 	return base
