@@ -94,6 +94,8 @@ func runIsolated(t *testing.T, mode Mode, files map[string]string) ([]mutation.R
 // TestRunAll_FixedPathsInThePackageDirectoryDoNotCollide runs tests that
 // would fail for each other in one directory.
 func TestRunAll_FixedPathsInThePackageDirectoryDoNotCollide(t *testing.T) {
+	t.Parallel()
+
 	for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
 		t.Run(string(mode), func(t *testing.T) {
 			results, warnings := runIsolated(t, mode, map[string]string{"a.go": survivor, "a_test.go": fixedDirTest})
@@ -124,6 +126,8 @@ func TestRunAll_FixedPathsInThePackageDirectoryDoNotCollide(t *testing.T) {
 // TestRunAll_TestsThatShareAPathRunOneAtATime shares a path outside the
 // module, which the baseline finds.
 func TestRunAll_TestsThatShareAPathRunOneAtATime(t *testing.T) {
+	t.Parallel()
+
 	shared := filepath.Join(t.TempDir(), "busy")
 	test := strings.ReplaceAll(sharedPathTest, "PATH", "`"+shared+"`")
 
@@ -143,6 +147,8 @@ func TestRunAll_TestsThatShareAPathRunOneAtATime(t *testing.T) {
 // TestRunAll_TestsThatNeedTheSourceDirectoryRunInIt reads what a copy leaves
 // out.
 func TestRunAll_TestsThatNeedTheSourceDirectoryRunInIt(t *testing.T) {
+	t.Parallel()
+
 	test := `package m
 
 import (
@@ -178,6 +184,8 @@ func TestAdd(t *testing.T) {
 // TestRunAll_WhatAMutantWritesDoesNotReachTheNext makes a test leave a file
 // behind only when the code is mutated.
 func TestRunAll_WhatAMutantWritesDoesNotReachTheNext(t *testing.T) {
+	t.Parallel()
+
 	test := `package m
 
 import (
@@ -223,6 +231,8 @@ func TestAdd(t *testing.T) {
 // source file, which it finds by runtime.Caller: the copy does not hold that
 // write, and the run says so.
 func TestRunAll_TestsThatWriteByFullPathRunOneAtATime(t *testing.T) {
+	t.Parallel()
+
 	test := `package m
 
 import (
