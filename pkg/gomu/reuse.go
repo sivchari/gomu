@@ -50,6 +50,8 @@ type reusePlan struct {
 	// partial is set when the run decides only some mutants of its files, so
 	// that storing its results must not drop the entries of the others.
 	partial bool
+	// sharded is set for the run of one part, which is partial.
+	sharded bool
 	// allMutants is the mutant set the run generates.
 	allMutants bool
 }
@@ -87,15 +89,17 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		killers: make(map[string]string),
 		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
-		partial: len(opts.Only) > 0 || opts.ChangedLines,
+		partial: len(opts.Only) > 0 || opts.ChangedLines || opts.sharded(),
+		sharded: opts.sharded(),
 
 		allMutants: opts.AllMutants,
 	}
 
 	// Saved with the first package: it says which set survivors and run --only
 	// regenerate. A changed-lines run can only widen it, so that the results it
-	// adds are found.
-	if e.store != nil && (!plan.partial || (opts.ChangedLines && opts.AllMutants)) {
+	// adds are found. The parts of a run cover whole files between them.
+	wholeFiles := len(opts.Only) == 0 && !opts.ChangedLines
+	if e.store != nil && (wholeFiles || (opts.ChangedLines && opts.AllMutants)) {
 		e.store.SetAllMutants(opts.AllMutants)
 	}
 
@@ -238,7 +242,7 @@ func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) result
 // hashPackages computes the inputs of each package. A package whose inputs
 // cannot be hashed keeps none.
 func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope string) {
-	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.comparesWorkingTree()), optionsKey(opts))
+	hasher, err := e.inputHasher(opts, scope)
 	if err != nil {
 		log.Printf("Warning: results are neither reused nor stored: %v", err)
 
@@ -262,6 +266,23 @@ func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope st
 
 		p.inputs = inputs
 	}
+}
+
+// inputHasher returns the hasher of the current run, which lists the packages
+// under scope once.
+func (e *Engine) inputHasher(opts *RunOptions, scope string) (*analysis.InputHasher, error) {
+	if e.hasher != nil {
+		return e.hasher, nil
+	}
+
+	hasher, err := analysis.NewInputHasher(scope, buildflags.Discovery(opts.TestArgs), buildflags.GoEnv(opts.comparesWorkingTree()), optionsKey(opts))
+	if err != nil {
+		return nil, fmt.Errorf("failed to hash the inputs: %w", err)
+	}
+
+	e.hasher = hasher
+
+	return hasher, nil
 }
 
 // packageEntries returns the entries that store the verdicts of the mutants of
@@ -295,13 +316,21 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 		return
 	}
 
+	e.putPackage(p, plan, root)
+	e.saveStore(verbose)
+}
+
+// putPackage puts the entries of p in the store: in place of what it has for
+// the package's files, or, where the run decides only some of their mutants,
+// beside it.
+func (e *Engine) putPackage(p *packageRun, plan *reusePlan, root string) {
 	if plan.partial {
 		e.store.Put(plan.packageEntries(p, root))
-	} else {
-		e.store.Replace(p.files, plan.packageEntries(p, root))
+
+		return
 	}
 
-	e.saveStore(verbose)
+	e.store.Replace(p.files, plan.packageEntries(p, root))
 }
 
 // storeVerdict writes the verdict of one mutant of p to disk, so that it is
@@ -332,7 +361,7 @@ func (e *Engine) storeVerdict(p *packageRun, plan *reusePlan, r mutation.Result,
 // refreshReused records the packages whose mutants were all taken over, which no
 // run will store: their mutants may have moved within their files.
 func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
-	if e.store == nil || plan.partial {
+	if e.store == nil || (plan.partial && !plan.sharded) {
 		return
 	}
 
@@ -340,7 +369,7 @@ func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
 
 	for _, p := range plan.packages {
 		if p.pending == 0 && p.inputs != nil {
-			e.store.Replace(p.files, plan.packageEntries(p, root))
+			e.putPackage(p, plan, root)
 
 			refreshed = true
 		}

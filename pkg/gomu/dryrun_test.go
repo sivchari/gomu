@@ -75,7 +75,7 @@ func TestDryRunNoFiles(t *testing.T) {
 		var buf bytes.Buffer
 
 		opts := &RunOptions{Incremental: true, BaseBranch: "main"}
-		if err := engine.dryRun(&buf, nil, opts, nil); err != nil {
+		if err := engine.dryRun(&buf, "", nil, opts, nil); err != nil {
 			t.Fatalf("dryRun: %v", err)
 		}
 
@@ -91,7 +91,7 @@ func TestDryRunNoFiles(t *testing.T) {
 		var buf bytes.Buffer
 
 		opts := &RunOptions{Incremental: false}
-		if err := engine.dryRun(&buf, nil, opts, nil); err != nil {
+		if err := engine.dryRun(&buf, "", nil, opts, nil); err != nil {
 			t.Fatalf("dryRun: %v", err)
 		}
 
