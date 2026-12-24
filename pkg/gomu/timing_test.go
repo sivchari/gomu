@@ -36,7 +36,7 @@ func TestRun_TimingListsWhatAReusedRunDoes(t *testing.T) {
 		t.Fatalf("no timing table:\n%s", out)
 	}
 
-	for _, phase := range []string{"load", "diff", "generate", "plan reuse", "go test"} {
+	for _, phase := range []string{"load", "diff", "list inputs", "generate", "plan reuse", "go test"} {
 		if !strings.Contains(table, "\n  "+phase+" ") {
 			t.Errorf("the timing table does not list %q:\n%s", phase, table)
 		}
