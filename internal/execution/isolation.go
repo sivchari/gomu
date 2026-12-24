@@ -315,9 +315,9 @@ func (e *Engine) probe(ctx context.Context, dir string, workers int, original fu
 	}
 
 	at := max(1, min(workers, probeProcesses)-1)
-	p := &probing{e: e, pool: pool, rel: rel, run: run}
+	p := &probing{e: e, pool: pool, rel: rel, run: run, ownWrites: map[string]bool{}}
 
-	before, err := workspace.Take(pool.root, pool.skip)
+	p.before, err = workspace.Take(pool.root, pool.skip)
 	if err != nil {
 		e.runInPlace(dir, err.Error())
 
@@ -336,7 +336,7 @@ func (e *Engine) probe(ctx context.Context, dir string, workers int, original fu
 	}
 
 	if base.Status == mutation.StatusSurvived && allAlike(base, outputs) {
-		e.isolate(dir, pool, rel, before, false)
+		p.isolate(dir, base, false)
 
 		return base
 	}
@@ -357,35 +357,38 @@ func (e *Engine) probe(ctx context.Context, dir string, workers int, original fu
 	case !allAlike(base, alone):
 		e.runInPlace(dir, "they do not do in a copy of the module what they do there: "+difference(base, alone[0]))
 	case workers == 1:
-		e.isolate(dir, pool, rel, before, false)
+		p.isolate(dir, base, false)
 	default:
 		again, others, err := p.round(at, true, original)
 		together := err != nil || again.Status != mutation.StatusSurvived || !allAlike(base, others)
 
 		if ctx.Err() == nil {
-			e.isolate(dir, pool, rel, before, together)
+			p.isolate(dir, base, together)
 		}
 	}
 
 	return base
 }
 
-// isolate lets the processes of the package in dir run in copies of pool, one
-// at a time when together is set, meaning they fail when several run at once,
-// or when files of the source have changed since before, which its tests reach
-// by their paths whatever directory they run in.
-func (e *Engine) isolate(dir string, pool *copyPool, rel string, before workspace.Snapshot, together bool) {
-	s := &isolation{pool: pool, rel: rel}
-
-	reason := ""
+// isolate lets the processes of the package in dir run in copies, one at a time
+// when together is set, meaning they fail when several run at once, or when
+// they write to the source. base is the run the tests in a copy have to be
+// like.
+func (p *probing) isolate(dir string, base mutation.Result, together bool) {
+	var reason string
 	if together {
 		reason = "they fail when several run at once, although each runs in a copy of the module of its own"
+	} else {
+		reason = p.writesSource(base)
 	}
 
-	if changed, err := before.Changed(); err == nil && changed != "" {
-		reason = "files of the source directory changed while they ran in copies of it, such as " + changed +
-			", which they may reach by runtime.Caller or another full path"
-	}
+	p.e.isolate(dir, p.pool, p.rel, reason)
+}
+
+// isolate lets the processes of the package in dir run in copies of pool, one
+// at a time when there is a reason to.
+func (e *Engine) isolate(dir string, pool *copyPool, rel, reason string) {
+	s := &isolation{pool: pool, rel: rel}
 
 	if reason != "" {
 		s.slots = make(chan struct{}, 1)
@@ -394,6 +397,74 @@ func (e *Engine) isolate(dir string, pool *copyPool, rel string, before workspac
 	}
 
 	e.setIsolation(dir, s)
+}
+
+// writesSource says why the tests of the package are taken to write to the
+// source when they run in a copy, or returns "".
+//
+// The source changes under a probe also when the run in the source directory
+// writes by relative paths. A run in a copy writes such a file in the copy, so
+// a changed file that no copy wrote counts against the package, whoever wrote
+// it. Where the copies wrote them all, the tests may still write them by their
+// full paths too, which shows when the source changes while only a copy runs.
+func (p *probing) writesSource(base mutation.Result) string {
+	const unknown = "it cannot be told whether their runs in copies wrote to the source: "
+
+	changed, err := p.before.ChangedFiles()
+	if err != nil {
+		return unknown + err.Error()
+	}
+
+	if len(changed) == 0 {
+		return ""
+	}
+
+	if i := slices.IndexFunc(changed, func(path string) bool { return !p.ownWrites[path] }); i >= 0 {
+		return sourceWritten(changed[i])
+	}
+
+	alone, err := workspace.Take(p.pool.root, p.pool.skip)
+	if err != nil {
+		return unknown + err.Error()
+	}
+
+	_, runs, err := p.round(1, false, nil)
+	if err != nil {
+		return unknown + err.Error()
+	}
+
+	switch path, err := alone.Changed(); {
+	case err != nil:
+		return unknown + err.Error()
+	case path != "":
+		return sourceWritten(path)
+	case !allAlike(base, runs):
+		return unknown + "another run in a copy did not do what the first did: " + difference(base, runs[0])
+	}
+
+	return ""
+}
+
+// sourceWritten is the reason to run one process at a time for a write of path,
+// a file of the source.
+func sourceWritten(path string) string {
+	return "files of the source directory changed while they ran in copies of it, such as " + path +
+		", which they may reach by runtime.Caller or another full path"
+}
+
+// note records which of the files of the source that changed since the probe
+// began the runs in trees wrote in their own copies. Only those below the
+// package directory count, which is what a copy is put back below after a run.
+func (p *probing) note(trees []*workspace.Tree) {
+	// writesSource says so if the source cannot be read.
+	changed, _ := p.before.ChangedFiles()
+
+	for _, path := range changed {
+		below := p.rel == "." || strings.HasPrefix(path, p.rel+string(filepath.Separator))
+		if below && slices.ContainsFunc(trees, func(t *workspace.Tree) bool { return t.Wrote(path) }) {
+			p.ownWrites[path] = true
+		}
+	}
 }
 
 // runInPlace lets the processes of the package in dir run in dir, for reason.
@@ -408,6 +479,10 @@ type probing struct {
 	pool *copyPool
 	rel  string
 	run  func(dir string) mutation.Result
+	// before is the source as it was before the first run.
+	before workspace.Snapshot
+	// ownWrites are the files that runs in copies wrote in their copies.
+	ownWrites map[string]bool
 }
 
 // round runs the tests in n copies, and original if it is not nil, all at once
@@ -450,16 +525,19 @@ func (p *probing) round(n int, together bool, original func() mutation.Result) (
 	}
 
 	for i, tree := range taken {
-		do(func() {
-			results[i] = p.run(filepath.Join(tree.Dir(), p.rel))
-
-			if p.pool.put(tree, p.rel) {
-				p.e.stats.restored.Add(1)
-			}
-		})
+		do(func() { results[i] = p.run(filepath.Join(tree.Dir(), p.rel)) })
 	}
 
 	wg.Wait()
+
+	// Before the copies are put back, and with every run over.
+	p.note(taken)
+
+	for _, tree := range taken {
+		if p.pool.put(tree, p.rel) {
+			p.e.stats.restored.Add(1)
+		}
+	}
 
 	return base, results, nil
 }
