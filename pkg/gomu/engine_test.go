@@ -997,6 +997,9 @@ func TestHandleCIWorkflow(t *testing.T) {
 }
 
 func TestProcessCIWorkflowDetailed(t *testing.T) {
+	// The reports are written where the test runs: not in the source.
+	t.Chdir(t.TempDir())
+
 	summary := &report.Summary{
 		TotalMutants:  10,
 		KilledMutants: 10,
