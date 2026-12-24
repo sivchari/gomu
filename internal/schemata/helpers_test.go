@@ -3,6 +3,7 @@ package schemata
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"testing"
 
@@ -11,6 +12,16 @@ import (
 )
 
 const testGoMod = "module example.com/m\n\ngo 1.22\n"
+
+// fixtureTimeLimit is how long the tests of a fixture may run. They take
+// milliseconds, so it only ends the mutants that loop or block for good, which
+// the comparing tests wait for twice each.
+const fixtureTimeLimit = "3s"
+
+// buildSlots bounds the fixture builds that the parallel tests run at once,
+// each of which links a binary. The bound has a ceiling because gomu runs
+// several of these test processes side by side.
+var buildSlots = make(chan struct{}, max(3, min(runtime.GOMAXPROCS(0), 8)))
 
 // loadPackage writes files into a temporary module, loads it and returns the
 // typed package of its root together with all mutants of every file, with

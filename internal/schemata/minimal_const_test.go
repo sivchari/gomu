@@ -64,6 +64,8 @@ func TestAll(t *testing.T) {
 // a case value twice, switched on in the one build and built by itself, and
 // compares what the tests print.
 func TestBuild_MinimalOperatorsInConstantsAndCasesActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
 	pkg, dir, inputs := loadMinimalPackage(t, map[string]string{"a.go": minimalConstSrc, "a_test.go": minimalConstTest})
 
 	plan, err := Build(pkg, inputs)

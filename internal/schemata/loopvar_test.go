@@ -84,6 +84,8 @@ func buildWithCompiler(t *testing.T, compiler string, files map[string]string) (
 // the same meaning does. The rewrite keeps the number of lines, so there is
 // no directive at all and no mutant is left out for one.
 func TestBuild_NoLoopFollowsALineDirectiveBefore122(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		name, goMod, src string
 	}{
@@ -124,6 +126,8 @@ func TestBuild_NoLoopFollowsALineDirectiveBefore122(t *testing.T) {
 // space after the package clause, so that no line moves and no directive is
 // written.
 func TestBuild_OldModuleHeaderNeedsNoLineDirective(t *testing.T) {
+	t.Parallel()
+
 	const src = "// Package m is old.\npackage m\n\nimport \"fmt\"\n\nfunc Sum(a, b int) int {\n\tfmt.Print()\n\n\treturn a + b\n}\n"
 
 	_, dir, _, plan := buildPlan(t, map[string]string{"a.go": src, "go.mod": "module example.com/m\n\ngo 1.12\n"})
@@ -164,6 +168,8 @@ func TestBuild_OldModuleHeaderNeedsNoLineDirective(t *testing.T) {
 // two newlines to spare after its package clause, and loops that must keep their
 // variables, is not rewritten, while the same file without a loop is.
 func TestBuild_OldModuleFileWithNoRoomForTheHeader(t *testing.T) {
+	t.Parallel()
+
 	const (
 		withLoop = "package m // old\nfunc Sum(a, b int) int {\n\tfor i := 0; i < 2; i++ {\n\t\ta += b\n\t}\n\n\treturn a + b\n}\n"
 		noLoop   = "package m // old\nfunc Diff(a, b int) int {\n\treturn a - b\n}\n"
@@ -237,6 +243,8 @@ func TestKeep(t *testing.T) {
 // in their loops see the one variable that the loops have there, which the
 // original does.
 func TestBuild_LoopsOfAnOldModuleKeepTheirVariables(t *testing.T) {
+	t.Parallel()
+
 	for name, goMod := range map[string]string{
 		"go1.12": "module example.com/m\n\ngo 1.12\n",
 		"go1.21": "module example.com/m\n\ngo 1.21\n",
@@ -259,6 +267,8 @@ func TestBuild_LoopsOfAnOldModuleKeepTheirVariables(t *testing.T) {
 // loop from its file, even in a file that has no line for the header.
 // TestBuild_LoopsOfAnOldModuleKeepTheirVariables runs such a rewrite.
 func TestBuild_AFixedCompilerNeedsNoRuleForLoops(t *testing.T) {
+	t.Parallel()
+
 	const src = "package m // no room for a header\n" +
 		"func Sum(a, b int) int {\n\tfor i := 0; i < 2; i++ {\n\t\ta += b\n\t}\n\n\treturn a + b\n}\n"
 
@@ -280,6 +290,8 @@ func TestBuild_AFixedCompilerNeedsNoRuleForLoops(t *testing.T) {
 // variables, is switched by giving a comment line of its header to the build
 // line, which moves nothing.
 func TestBuild_OldModuleHeaderTakesACommentLine(t *testing.T) {
+	t.Parallel()
+
 	const src = "/*\nA block comment is left alone.\n// this line is inside it\n*/\n\n" +
 		"package m // old\nfunc Sum(a, b int) int {\n\tfor i := 0; i < 2; i++ {\n\t\ta += b\n\t}\n\n\treturn a + b\n}\n"
 
@@ -384,6 +396,8 @@ func TestAll(t *testing.T) {
 // module older than Go 1.22 whose compiler cannot take a line directive, and
 // checks that the rewrite has the lines of the original.
 func TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
 	dir, inputs, plan := buildWithCompiler(t, buggyCompiler, map[string]string{
 		loopFile: multiLineSrc, "a_test.go": multiLineTest, "go.mod": "module example.com/m\n\ngo 1.12\n",
 	})

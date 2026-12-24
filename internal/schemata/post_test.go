@@ -155,20 +155,32 @@ var statementTypes = map[string]bool{
 // of Go 1.22 are those of the iteration, those of an older one are shared by
 // all of them, and the post statement must see the same ones either way.
 func TestBuild_PostStatementsActLikeTheirOwnBuilds(t *testing.T) {
-	for _, tc := range []struct{ name, goMod, funcs string }{
-		{"go1.22", testGoMod, "R: Funcs [[0 1 2]]"},
-		{"go1.12", "module example.com/m\n\ngo 1.12\n", "R: Funcs [[3 3 3]]"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			res := compareWithOwnBuildsIn(t, tc.goMod, postSrc, postTest, func(in Input) bool { return statementTypes[in.Mutant.Type] })
+	t.Parallel()
 
-			if !strings.Contains(res.original, tc.funcs) {
-				t.Errorf("the loop variables of the iterations are not as the module's version has them:\n%s", res.original)
-			}
+	comparePostStatements(t, testGoMod, "R: Funcs [[0 1 2]]")
+}
 
-			checkPostSites(t, res)
-		})
+// TestBuild_PostStatementsOfAnOldModuleActLikeTheirOwnBuilds is
+// TestBuild_PostStatementsActLikeTheirOwnBuilds for a module older than Go
+// 1.22.
+func TestBuild_PostStatementsOfAnOldModuleActLikeTheirOwnBuilds(t *testing.T) {
+	t.Parallel()
+
+	comparePostStatements(t, "module example.com/m\n\ngo 1.12\n", "R: Funcs [[3 3 3]]")
+}
+
+// comparePostStatements compares the post statements of the module with goMod,
+// whose Funcs must print funcs.
+func comparePostStatements(t *testing.T, goMod, funcs string) {
+	t.Helper()
+
+	res := compareWithOwnBuildsIn(t, goMod, postSrc, postTest, func(in Input) bool { return statementTypes[in.Mutant.Type] })
+
+	if !strings.Contains(res.original, funcs) {
+		t.Errorf("the loop variables of the iterations are not as the module's version has them:\n%s", res.original)
 	}
+
+	checkPostSites(t, res)
 }
 
 func checkPostSites(t *testing.T, res ownBuildResult) {
