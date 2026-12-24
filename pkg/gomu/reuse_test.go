@@ -224,13 +224,38 @@ func requireOK(t *testing.T, r reuseRun) {
 	}
 }
 
-// TestRun_SecondRunWithNothingChangedRunsNothing checks that a second run
-// reports the same statuses, all marked as reused, without running a mutant.
-func TestRun_SecondRunWithNothingChangedRunsNothing(t *testing.T) {
-	project := reuseProject(t)
+// TestRun_ReuseAcrossPackages runs the three packages once and checks what a
+// later run takes over from that one, each case on a copy of its own.
+func TestRun_ReuseAcrossPackages(t *testing.T) {
+	base := reuseProject(t)
 
-	first := runProject(t, project, &RunOptions{})
+	first := runProject(t, base, &RunOptions{})
 	requireOK(t, first)
+
+	if _, err := os.Stat(filepath.Join(base, ".gomu", "results.json")); err != nil {
+		t.Errorf("results were not stored in the module: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T, project string, first reuseRun)
+	}{
+		{"nothing changed runs nothing", checkNothingChangedRunsNothing},
+		{"a change in a dependency reruns the dependent", checkDependencyChange},
+		{"a change in a test file reruns the package", checkTestFileChange},
+		{"a change in an unrelated package keeps the others", checkUnrelatedChange},
+		{"fresh reruns everything", checkFreshRerunsEverything},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, copyProject(t, base), first)
+		})
+	}
+}
+
+// checkNothingChangedRunsNothing checks that a second run reports the same
+// statuses, all marked as reused, without running a mutant.
+func checkNothingChangedRunsNothing(t *testing.T, project string, first reuseRun) {
+	t.Helper()
 
 	if first.executed() == 0 {
 		t.Fatal("the first run executed nothing")
@@ -278,21 +303,15 @@ func TestRun_SecondRunWithNothingChangedRunsNothing(t *testing.T) {
 		t.Errorf("the output does not say that results were reused:\n%s", second.output)
 	}
 
-	if _, err := os.Stat(filepath.Join(project, ".gomu", "results.json")); err != nil {
-		t.Errorf("results were not stored in the module: %v", err)
-	}
-
 	if _, err := os.Stat(filepath.Join(project, ".gomu_history.json")); err == nil {
 		t.Error("the old history file was written")
 	}
 }
 
-// TestRun_ChangeInADependencyRerunsTheDependent checks that editing a package
-// invalidates the packages built with it, and only those.
-func TestRun_ChangeInADependencyRerunsTheDependent(t *testing.T) {
-	project := reuseProject(t)
-
-	requireOK(t, runProject(t, project, &RunOptions{}))
+// checkDependencyChange checks that editing a package invalidates the packages
+// built with it, and only those.
+func checkDependencyChange(t *testing.T, project string, _ reuseRun) {
+	t.Helper()
 
 	writeProjectFile(t, project, "lib/lib.go", strings.Replace(libSource, "a + b", "b + a", 1))
 
@@ -311,12 +330,10 @@ func TestRun_ChangeInADependencyRerunsTheDependent(t *testing.T) {
 	}
 }
 
-// TestRun_ChangeInATestFileRerunsThePackage checks that a test file is an input
-// of its package, and of no other.
-func TestRun_ChangeInATestFileRerunsThePackage(t *testing.T) {
-	project := reuseProject(t)
-
-	requireOK(t, runProject(t, project, &RunOptions{}))
+// checkTestFileChange checks that a test file is an input of its package, and
+// of no other.
+func checkTestFileChange(t *testing.T, project string, _ reuseRun) {
+	t.Helper()
 
 	writeProjectFile(t, project, "lib/lib_test.go", strings.Replace(libTest, "Add(2, 3) != 5", "Add(3, 2) != 5", 1))
 
@@ -337,12 +354,10 @@ func TestRun_ChangeInATestFileRerunsThePackage(t *testing.T) {
 	}
 }
 
-// TestRun_ChangeInAnUnrelatedPackageKeepsTheOthers checks that a package that
-// nothing depends on can change without invalidating the rest.
-func TestRun_ChangeInAnUnrelatedPackageKeepsTheOthers(t *testing.T) {
-	project := reuseProject(t)
-
-	requireOK(t, runProject(t, project, &RunOptions{}))
+// checkUnrelatedChange checks that a package that nothing depends on can change
+// without invalidating the rest.
+func checkUnrelatedChange(t *testing.T, project string, _ reuseRun) {
+	t.Helper()
 
 	writeProjectFile(t, project, "other/other.go", strings.Replace(otherSource, "-x", "0 - x", 1))
 
@@ -361,13 +376,10 @@ func TestRun_ChangeInAnUnrelatedPackageKeepsTheOthers(t *testing.T) {
 	}
 }
 
-// TestRun_FreshRerunsEverything checks that --fresh ignores the stored
-// verdicts and still writes new ones.
-func TestRun_FreshRerunsEverything(t *testing.T) {
-	project := reuseProject(t)
-
-	first := runProject(t, project, &RunOptions{})
-	requireOK(t, first)
+// checkFreshRerunsEverything checks that --fresh ignores the stored verdicts
+// and still writes new ones.
+func checkFreshRerunsEverything(t *testing.T, project string, first reuseRun) {
+	t.Helper()
 
 	second := runProject(t, project, &RunOptions{Fresh: true})
 	requireOK(t, second)
