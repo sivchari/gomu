@@ -3,6 +3,7 @@ package execution
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
@@ -37,6 +39,11 @@ const (
 	// probeProcesses is how many processes the baseline of a package runs at
 	// once to find out whether they disturb each other.
 	probeProcesses = 4
+	// copyAttempts bounds how often a copy is made while the source keeps
+	// changing, and copyPause the wait before the next one, which doubles up
+	// to it: together about ten seconds.
+	copyAttempts = 100
+	copyPause    = 100 * time.Millisecond
 )
 
 // isolation is how the test processes of one package are kept apart.
@@ -64,11 +71,14 @@ func (s *isolation) acquire() func() {
 // copyPool makes the copies of one tree and hands them out, one process each.
 type copyPool struct {
 	root, base, skip string
+	// copy is workspace.Copy, or what a test puts in its place.
+	copy func(src, dir, skip string) (*workspace.Tree, error)
 
 	mu   sync.Mutex
 	free []*workspace.Tree
 	made int
-	// err is why the tree cannot be copied, once it could not.
+	// err is why the tree cannot be copied, once it could not for a reason that
+	// stays.
 	err error
 }
 
@@ -98,19 +108,44 @@ func (p *copyPool) take() (*workspace.Tree, error) {
 	// the name of the directory it is in.
 	at := filepath.Join(p.base, strconv.Itoa(n))
 
-	tree, err := workspace.Copy(p.root, filepath.Join(at, filepath.Base(p.root)), p.skip)
+	tree, err := p.copyTo(filepath.Join(at, filepath.Base(p.root)))
 	if err != nil {
 		_ = os.RemoveAll(at)
 
-		p.mu.Lock()
-		defer p.mu.Unlock()
+		// A source that kept changing may hold still for the next copy.
+		if !errors.Is(err, workspace.ErrChanged) {
+			p.mu.Lock()
+			defer p.mu.Unlock()
 
-		p.err = fmt.Errorf("failed to copy %s: %w", p.root, err)
+			p.err = err
+		}
 
-		return nil, p.err
+		return nil, err
 	}
 
 	return tree, nil
+}
+
+// copyTo copies the tree to dir, again while the source changes under it, such
+// as by a test that runs in it and removes a file it made.
+func (p *copyPool) copyTo(dir string) (*workspace.Tree, error) {
+	pause := time.Millisecond
+
+	for attempt := 1; ; attempt++ {
+		tree, err := p.copy(p.root, dir, p.skip)
+		if err == nil {
+			return tree, nil
+		}
+
+		_ = os.RemoveAll(dir)
+
+		if attempt >= copyAttempts || !errors.Is(err, workspace.ErrChanged) {
+			return nil, fmt.Errorf("failed to copy %s: %w", p.root, err)
+		}
+
+		time.Sleep(pause)
+		pause = min(2*pause, copyPause)
+	}
 }
 
 // put takes a copy back after a process of the package in rel has run in it,
@@ -193,7 +228,7 @@ func (e *Engine) poolFor(dir string) (*copyPool, string, error) {
 		}
 
 		skip := e.overlay.baseDir
-		pool = &copyPool{root: root, base: filepath.Join(resolved, strconv.Itoa(len(e.copies.pools))), skip: skip}
+		pool = &copyPool{root: root, base: filepath.Join(resolved, strconv.Itoa(len(e.copies.pools))), skip: skip, copy: workspace.Copy}
 		e.copies.pools[root] = pool
 	}
 
