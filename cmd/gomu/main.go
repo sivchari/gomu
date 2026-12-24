@@ -179,6 +179,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 
 	rootCmd.AddCommand(runCmd)
+	rootCmd.AddCommand(newWatchCommand())
 	rootCmd.AddCommand(newSurvivorsCommand())
 	rootCmd.AddCommand(versionCmd)
 }
