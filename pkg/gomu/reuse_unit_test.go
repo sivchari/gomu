@@ -80,6 +80,11 @@ func TestReusable(t *testing.T) {
 		"not covered: a test was added": {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Tests = "x" }), false},
 		"not viable: a test was added":  {function(mutation.StatusNotViable, func(e *results.Entry) { e.Tests = "x" }), true},
 		"no function at all":            {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions = nil }), true},
+		// A changed hash may sort before the current one as well as after it.
+		"killed: global changed, sorting first":        {function(mutation.StatusKilled, func(e *results.Entry) { e.InputHash = "0" }), false},
+		"killed: a function changed, sorting first":    {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions["A"] = "0" }), false},
+		"survived: a test was added, sorting first":    {function(mutation.StatusSurvived, func(e *results.Entry) { e.Tests = "0" }), false},
+		"not covered: a test was added, sorting first": {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Tests = "0" }), false},
 	} {
 		if got := reusable(c.entry, sampleInputs()); got != c.want {
 			t.Errorf("%s: reusable = %v, want %v", name, got, c.want)
