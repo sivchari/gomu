@@ -490,28 +490,40 @@ var (
 
 // name is who for the stack pcs.
 func name(pcs []uintptr) (string, string) {
-	frames := runtime.CallersFrames(pcs)
 	outer := ""
 
-	for {
-		f, more := frames.Next()
-
-		switch {
-		case f.Function == "testing.tRunner" || f.Function == "testing.runExample":
+	for _, pc := range pcs {
+		switch fn := functionAt(pc); {
+		case fn == "testing.tRunner" || fn == "testing.runExample":
 			if u := unitOf(outer); u != "" {
 				return "U", u
 			}
 
 			return "A", ""
-		case strings.HasPrefix(f.Function, "testing.") || strings.HasPrefix(f.Function, "reflect.") || strings.HasPrefix(f.Function, "runtime."):
+		case fn == "" || strings.HasPrefix(fn, "testing.") || strings.HasPrefix(fn, "reflect.") || strings.HasPrefix(fn, "runtime."):
 		default:
-			outer = f.Function
-		}
-
-		if !more {
-			return "G", ""
+			outer = fn
 		}
 	}
+
+	return "G", ""
+}
+
+// functions maps a program counter to the name of its function.
+var functions sync.Map
+
+// functionAt returns the name of the function at pc, which runtime.Callers
+// returned: it gives every frame, an inlined one too, a counter of its own, so
+// that each is named once however many stacks it is part of.
+func functionAt(pc uintptr) string {
+	if fn, ok := functions.Load(pc); ok {
+		return fn.(string)
+	}
+
+	f, _ := runtime.CallersFrames([]uintptr{pc}).Next()
+	functions.Store(pc, f.Function)
+
+	return f.Function
 }
 
 // unitOf returns the test, example or fuzz target the function fn is, or is
