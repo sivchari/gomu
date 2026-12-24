@@ -1,6 +1,7 @@
 package results
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -316,5 +317,50 @@ func TestStore_Drop(t *testing.T) {
 	got := second.Entries()
 	if len(got) != 2 || got[0].ID != "b" || got[1].ID != "c" {
 		t.Errorf("Entries() = %+v, want b and c", got)
+	}
+}
+
+func TestStore_AdoptTakesTheOtherAsAuthorityOnItsOwnMutants(t *testing.T) {
+	open := func(entries ...Entry) *Store {
+		t.Helper()
+
+		s, err := Open(filepath.Join(t.TempDir(), "results.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		s.Put(entries)
+
+		return s
+	}
+
+	s := open(
+		entry("own-new", "a.go", mutation.StatusSurvived),
+		entry("own-gone", "a.go", mutation.StatusKilled),
+		entry("kept", "a.go", mutation.StatusKilled),
+	)
+
+	// The other decided own-new, own-gone (without a verdict) and own-added;
+	// its entry for kept is an older one it was given.
+	s.Adopt(open(
+		entry("own-new", "a.go", mutation.StatusKilled),
+		entry("own-added", "a.go", mutation.StatusKilled),
+		entry("kept", "a.go", mutation.StatusSurvived),
+		entry("added", "b.go", mutation.StatusSurvived),
+	), []string{"own-new", "own-gone", "own-added"})
+
+	got := make(map[string]mutation.Status)
+	for _, e := range s.Entries() {
+		got[e.ID] = e.Status
+	}
+
+	want := map[string]mutation.Status{
+		"own-new":   mutation.StatusKilled,
+		"own-added": mutation.StatusKilled,
+		"kept":      mutation.StatusKilled,
+		"added":     mutation.StatusSurvived,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("entries = %v, want %v", got, want)
 	}
 }

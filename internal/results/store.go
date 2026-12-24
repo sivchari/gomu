@@ -293,6 +293,35 @@ func (s *Store) Put(entries []Entry) {
 	s.record(change{entries: entries})
 }
 
+// Adopt takes into s what other holds. other is the authority on the mutants
+// in own, which it decided: s gets its entry for each of them, or none where
+// other has none. Of the other mutants s gets the entries it does not have.
+func (s *Store) Adopt(other *Store, own []string) {
+	owned := make(map[string]bool, len(own))
+	for _, id := range own {
+		owned[id] = true
+	}
+
+	var add []Entry
+
+	for _, e := range other.Entries() {
+		if _, ok := s.Lookup(e.ID); !ok || owned[e.ID] {
+			add = append(add, e)
+		}
+	}
+
+	var gone []string
+
+	for _, id := range own {
+		if _, ok := other.Lookup(id); !ok {
+			gone = append(gone, id)
+		}
+	}
+
+	s.Put(add)
+	s.Drop(gone)
+}
+
 func (s *Store) record(c change) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
