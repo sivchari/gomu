@@ -86,6 +86,7 @@ gomu run --threshold 85.0 --workers 8
 ### Basic Usage
 
 - `gomu run [packages]` - Run mutation testing on packages (default: the whole module)
+- `gomu watch [packages]` - Test the changed lines each time a file is saved (see [Watching while you write](#watching-while-you-write))
 - `gomu survivors [packages]` - List the mutants the last run did not catch, with the change each makes (see [Working with a coding agent](#working-with-a-coding-agent))
 - `gomu version` - Show version information
 
@@ -231,6 +232,43 @@ gate is applied.
 The IDs of the selected mutants are those of a full run. Their verdicts are
 stored next to the others and taken over by later runs, full or not.
 `--changed-lines` cannot be combined with `--only` or `--incremental=false`.
+
+### Watching while you write
+
+Leave `gomu watch` running while you work. It tests the lines you changed, as
+`gomu run --changed-lines` does, once at the start and again each time you save:
+
+```
+$ gomu watch
+gomu: watching /home/me/calc, Ctrl-C stops
+14:03:05  4 mutants on lines changed since main: 1 killed, 3 survived (1.7s)
+  survived     calc.go:4  the condition `a > b` is forced to `true`
+  survived     calc.go:4  `a > b` became `a >= b`
+  survived     calc.go:4  `a > b` became `a != b`
+14:03:41  4 mutants on lines changed since main: 3 killed, 1 survived (1.1s)
+  survived     calc.go:4  `a > b` became `a >= b`
+  now killed   calc.go:4  the condition `a > b` is forced to `true`
+  now killed   calc.go:4  `a > b` became `a != b`
+```
+
+- The lines are counted from where `HEAD` left the default branch (`--base-branch` names another
+  branch, `--base-sha` a commit) up to the files on disk, uncommitted and untracked ones included.
+  Unlike `gomu run`, `--base-sha` includes what is not committed.
+- A save is a change of the content of a Go file (tests included), `go.mod`, `go.sum`, `go.work`,
+  a file of a `testdata` directory or an embedded file. Several in quick succession become one pass.
+- Verdicts are shared with `gomu run` and `gomu survivors`, so only what a save can have changed
+  runs again. A test you add is enough for a survivor to be tried again, although the change of a
+  test alone selects nothing in `gomu run --changed-lines`.
+- A save while mutants run cancels the pass, keeps the verdicts already reached and starts again.
+  A new file and a change under `testdata` wait for the pass to end instead, since tests may write
+  such files while they run.
+- `[new]` marks a survivor that the last pass did not have; `now killed` one that it had.
+- Code that does not compile and tests that do not pass are said, and watching goes on.
+- No quality gate and no report file, and your files are not touched. Between passes the results are
+  not locked, so `gomu run` and `gomu survivors` work in another terminal. Ctrl-C exits 0.
+
+The flags are `--base-branch`, `--base-sha`, `--workers`, `--timeout` and `--all-mutants`, as for
+`gomu run`. Flags for `go test` (after `--`) are not taken.
 
 ### Forwarding flags to go test
 
