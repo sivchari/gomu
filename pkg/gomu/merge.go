@@ -1,0 +1,160 @@
+package gomu
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/report"
+	"github.com/sivchari/gomu/internal/results"
+	"github.com/sivchari/gomu/internal/shard"
+)
+
+// MergeOptions configures Merge. The fields mean what they mean in RunOptions.
+type MergeOptions struct {
+	Output       string
+	Threshold    float64
+	ThresholdSet bool
+	FailOnGate   bool
+	CIMode       bool
+	Verbose      bool
+}
+
+// Merge combines the reports of the parts of one run (see RunOptions.ShardCount)
+// and ends like that run would have on one machine: it writes the report,
+// enforces the threshold and, in CI mode, comments on the pull request. Each of
+// paths is a report, or a directory that holds mutation-report.json files.
+//
+// It fails unless every part of one run is there exactly once.
+//
+// Where a report has the .gomu/results.json of its part beside it, those
+// verdicts are stored in the module of the working directory, so that the next
+// run on any machine can reuse them.
+func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
+	if opts == nil {
+		opts = &MergeOptions{Threshold: 80, FailOnGate: true}
+	}
+
+	reports, err := shard.Load(paths)
+	if err != nil {
+		return fmt.Errorf("failed to load the reports: %w", err)
+	}
+
+	summary, whole, err := shard.Combine(reports)
+	if err != nil {
+		return fmt.Errorf("cannot merge the reports: %w", err)
+	}
+
+	runOpts := &RunOptions{
+		Output:       opts.Output,
+		Threshold:    opts.Threshold,
+		ThresholdSet: opts.ThresholdSet,
+		FailOnGate:   opts.FailOnGate,
+		CIMode:       opts.CIMode,
+		Verbose:      opts.Verbose,
+		ChangedLines: whole.ChangedLines,
+		AllMutants:   whole.AllMutants,
+		TestArgs:     whole.TestArgs,
+		Incremental:  true,
+	}
+
+	engine, err := NewEngine(runOpts)
+	if err != nil {
+		return err
+	}
+
+	// Nothing is run, so there is only the scratch directory to remove.
+	defer func() { _ = engine.executor.Close() }()
+
+	fmt.Printf("Merged %d parts: %s mutants\n", len(reports), groupDigits(len(summary.Results)))
+
+	root := ""
+	if wd, err := os.Getwd(); err == nil {
+		root = analysis.FindModuleRoot(wd)
+	}
+
+	if root != "" {
+		rebase(summary, root)
+		engine.combineStores(root, reports, summary, runOpts)
+	}
+
+	if whole.Nothing != "" && len(summary.Results) == 0 {
+		fmt.Println(whole.Nothing)
+
+		if !whole.ChangedLines {
+			return nil
+		}
+
+		return engine.handleCIWorkflow(ctx, summary, runOpts)
+	}
+
+	return engine.judge(ctx, summary, &outcome{
+		results:   summary.Results,
+		mutants:   len(summary.Results),
+		unmutated: whole.Unmutated,
+		leftOut:   whole.LeftOut,
+	}, runOpts, root, time.Now())
+}
+
+// combineStores stores in the module in root the verdicts that lie beside the
+// reports of the parts. Each part is the authority on the mutants it ran.
+func (e *Engine) combineStores(root string, reports []shard.Report, summary *report.Summary, opts *RunOptions) {
+	combined := 0
+
+	for _, r := range reports {
+		path := filepath.Join(filepath.Dir(r.Path), results.Dir, results.FileName)
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+
+		part, err := results.Open(path)
+		if err != nil {
+			log.Printf("Warning: the stored results in %s are left out: %v", path, err)
+
+			continue
+		}
+
+		if e.store == nil {
+			e.openStore(root)
+		}
+
+		if e.store == nil {
+			return
+		}
+
+		own := make([]string, len(r.Summary.Results))
+		for i, result := range r.Summary.Results {
+			own[i] = result.Mutant.ID
+		}
+
+		e.store.Adopt(part, own)
+
+		combined++
+	}
+
+	if combined == 0 {
+		return
+	}
+
+	// A changed-lines run says nothing about the other mutants of its files.
+	if !opts.ChangedLines {
+		current := make(map[string][]mutation.Mutant)
+
+		for _, r := range summary.Results {
+			file := results.Relative(root, r.Mutant.FilePath)
+			current[file] = append(current[file], r.Mutant)
+		}
+
+		e.store.SetAllMutants(opts.AllMutants)
+		e.dropOutdated(current, opts)
+	}
+
+	e.saveStore(opts.Verbose)
+
+	fmt.Printf("Combined the stored results of %d of %d parts into %s\n", combined, len(reports), filepath.Join(results.Dir, results.FileName))
+}

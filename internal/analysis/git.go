@@ -74,6 +74,16 @@ func (g *GitIntegration) IsGitRepository() bool {
 	}
 }
 
+// Head returns the commit that is checked out, or "" where git cannot tell.
+func (g *GitIntegration) Head() string {
+	commit, err := g.output("rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		return ""
+	}
+
+	return commit
+}
+
 // GetChangedFiles returns the files changed since HEAD left the base branch, or
 // the default branch when baseBranch is empty, uncommitted and untracked ones
 // included.

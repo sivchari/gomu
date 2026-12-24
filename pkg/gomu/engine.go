@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 	"github.com/sivchari/gomu/internal/results"
+	"github.com/sivchari/gomu/internal/shard"
 	"github.com/sivchari/gomu/internal/timing"
 )
 
@@ -62,6 +64,8 @@ type Engine struct {
 	stored int
 	// timing records where the time of a run goes, with -v.
 	timing *timing.Recorder
+	// hasher hashes the packages of the current run; nil until something asks.
+	hasher *analysis.InputHasher
 }
 
 // RunOptions contains options for running mutation testing.
@@ -108,6 +112,14 @@ type RunOptions struct {
 	// Only limits the run to the mutants with these IDs.
 	Only []string
 
+	// ShardIndex and ShardCount make the run one part of ShardCount, the
+	// ShardIndex-th counted from 1, so that several machines can share it. A
+	// part writes mutation-report.json for Merge to combine, and leaves the
+	// threshold and the pull request comment to it. Zero, or a ShardCount of 1,
+	// is the whole run.
+	ShardIndex int
+	ShardCount int
+
 	// Progress is where a run says how far it is, which is standard error for
 	// the command line. A terminal gets one line that is rewritten, anything
 	// else a line now and then. Nil says nothing.
@@ -134,8 +146,12 @@ type RunOptions struct {
 	onDisk bool
 }
 
-// formatConsole is the Output that reports to the terminal, the default.
-const formatConsole = "console"
+const (
+	// formatConsole is the Output that reports to the terminal, the default.
+	formatConsole = "console"
+	// formatJSON is the Output that writes mutation-report.json.
+	formatJSON = "json"
+)
 
 // DefaultTimeout is the Timeout, in seconds, of a run that chooses none. It is
 // that of "go test", so that a slow package needs no flag.
@@ -211,7 +227,13 @@ func validateRun(opts *RunOptions) error {
 		return err
 	}
 
+	if err := shard.Check(opts.ShardIndex, opts.ShardCount); err != nil {
+		return fmt.Errorf("invalid shard: %w", err)
+	}
+
 	switch {
+	case opts.sharded() && len(opts.Only) > 0:
+		return errors.New("--shard cannot be combined with --only: the IDs already say which mutants run")
 	case opts.ChangedLines && len(opts.Only) > 0:
 		return errors.New("--changed-lines cannot be combined with --only")
 	case opts.ChangedLines && !opts.Incremental:
@@ -591,11 +613,11 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	// Dry run stops after discovery: report the mutants that would be generated
 	// per file without applying any mutation, running tests, or reporting.
 	if opts.DryRun {
-		return e.dryRun(os.Stdout, files, opts, ranges)
+		return e.dryRun(os.Stdout, root, files, opts, ranges)
 	}
 
 	if len(files) == 0 {
-		return e.noFiles(ctx, opts)
+		return e.noFiles(ctx, opts, root, len(analysisResults))
 	}
 
 	e.openStore(root)
@@ -615,12 +637,22 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	summary := e.buildSummary(analysisResults, outcome, start)
 	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
 
+	if opts.sharded() {
+		return e.concludePart(summary, outcome.part, opts, root)
+	}
+
 	if opts.ChangedLines && outcome.mutants == 0 {
 		fmt.Println(e.nothingSelected)
 
 		return e.handleCIWorkflow(ctx, summary, opts)
 	}
 
+	return e.judge(ctx, summary, outcome, opts, root, start)
+}
+
+// judge ends a run over all of its mutants: it writes the report and says
+// whether the run passes.
+func (e *Engine) judge(ctx context.Context, summary *report.Summary, outcome *outcome, opts *RunOptions, root string, start time.Time) error {
 	if err := e.reporter.Generate(summary); err != nil {
 		return fmt.Errorf("failed to generate report: %w", err)
 	}
@@ -762,10 +794,16 @@ type outcome struct {
 	// leftOut is the number of mutants that the skip rules or //gomu:ignore
 	// comments keep out of the run.
 	leftOut int
+	// part describes the whole run when this one is a part of it.
+	part *report.Part
 }
 
 // noFiles ends a run that has no file to mutate.
-func (e *Engine) noFiles(ctx context.Context, opts *RunOptions) error {
+func (e *Engine) noFiles(ctx context.Context, opts *RunOptions, root string, analyzed int) error {
+	if opts.sharded() {
+		return e.noFilesPart(opts, root, analyzed)
+	}
+
 	if opts.ChangedLines {
 		fmt.Println(e.nothingSelected)
 
@@ -808,23 +846,20 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	only := newOnlyIDs(opts.Only)
 	e.stored = 0
+	e.hasher = nil
 
 	say("Processing %d file(s)...\n", totalFiles)
 
-	var (
-		mutants []mutation.Mutant
-		owner   []*fileMutants // owner[i] is the share that mutant i belongs to
-	)
-
-	shares := make([]*fileMutants, 0, len(files))
+	// perFile holds the mutants of each file that are to be decided.
+	perFile := make([][]mutation.Mutant, len(files))
 	// dirs are the packages whose tests have to pass for the run to count.
 	dirs := make(dirSet)
 
 	e.executor.ForgetPackages()
 
 	unmutated, leftOut := 0, 0
-	// current holds, for each file of a changed-lines run, every mutant a full
-	// run would have.
+	// current holds, for each file of a run that stores only some of its
+	// mutants, every mutant a full run would have.
 	current := make(map[string][]mutation.Mutant)
 
 	for i, file := range files {
@@ -858,7 +893,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 		e.progress.print(func() { warnGeneration(generation) })
 
-		if ranges != nil {
+		if ranges != nil || opts.sharded() {
 			current[results.Relative(root, file)] = all
 		}
 
@@ -882,26 +917,20 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			log.Printf("Generated %d mutants for %s", len(generated), file)
 		}
 
-		dirs.add(file)
-
-		share := &fileMutants{file: file, first: len(mutants), count: len(generated)}
-		shares = append(shares, share)
-
-		for range generated {
-			owner = append(owner, share)
-		}
-
-		mutants = append(mutants, generated...)
+		perFile[i] = generated
 	}
 
 	if err := only.missing(); err != nil {
 		return nil, err
 	}
 
+	part := e.takePart(perFile, opts, scope, root, unmutated, leftOut)
+	mutants, owner, shares := gather(files, perFile, dirs)
+
 	e.dropOutdated(current, opts)
 
 	if len(mutants) == 0 {
-		return &outcome{unmutated: unmutated, leftOut: leftOut}, e.checkPackages(ctx, dirs.sorted(), opts)
+		return &outcome{unmutated: unmutated, leftOut: leftOut, part: part}, e.checkPackages(ctx, dirs.sorted(), opts)
 	}
 
 	e.progress.setPhase("comparing with earlier results")
@@ -966,7 +995,38 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	reused := plan.reused - e.discardVerdicts(plan.results)
 
-	return &outcome{results: plan.results, mutants: len(mutants), files: len(shares), reused: reused, unmutated: unmutated, leftOut: leftOut}, nil
+	return &outcome{
+		results:   plan.results,
+		mutants:   len(mutants),
+		files:     len(shares),
+		reused:    reused,
+		unmutated: unmutated,
+		leftOut:   leftOut,
+		part:      part,
+	}, nil
+}
+
+// gather lines up the mutants of the files, adding to dirs the directory of each
+// file that has any. owner[i] is the share that mutants[i] belongs to.
+func gather(files []string, perFile [][]mutation.Mutant, dirs dirSet) (mutants []mutation.Mutant, owner, shares []*fileMutants) {
+	for i, file := range files {
+		if len(perFile[i]) == 0 {
+			continue
+		}
+
+		dirs.add(file)
+
+		share := &fileMutants{file: file, first: len(mutants), count: len(perFile[i])}
+		shares = append(shares, share)
+
+		for range perFile[i] {
+			owner = append(owner, share)
+		}
+
+		mutants = append(mutants, perFile[i]...)
+	}
+
+	return mutants, owner, shares
 }
 
 // run runs the mutants of plan that were not taken over, and stores a package's
@@ -1204,7 +1264,7 @@ func reportFallbacks(w io.Writer, fallbacks []execution.Fallback, verbose bool) 
 
 // dryRun reports the mutants that would be generated for each file without
 // applying any mutation, running any tests, or producing reports.
-func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges map[string][]analysis.LineRange) error {
+func (e *Engine) dryRun(w io.Writer, root string, files []string, opts *RunOptions, ranges map[string][]analysis.LineRange) error {
 	if len(files) == 0 {
 		switch {
 		case opts.ChangedLines:
@@ -1236,17 +1296,17 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges ma
 	filesWithMutants := 0
 	skipped, ignored := 0, 0
 
-	for _, file := range files {
-		generation, _, err := e.generateSelected(file, ranges)
-		mutants := generation.Mutants
-		displayPath := analysis.GetRelativePath(wd, file)
+	perFile := make([][]mutation.Mutant, len(files))
+	failures := make([]error, len(files))
 
+	for i, file := range files {
+		generation, _, err := e.generateSelected(file, ranges)
 		if err != nil {
 			if opts.ChangedLines {
 				return fmt.Errorf("generate mutants for %s: %w", file, err)
 			}
 
-			fmt.Fprintf(w, "\n%s (error: %v)\n", displayPath, err)
+			failures[i] = err
 
 			continue
 		}
@@ -1255,15 +1315,34 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges ma
 
 		skipped += len(generation.Skipped)
 		ignored += len(generation.Ignored)
+		perFile[i] = generation.Mutants
+	}
 
-		if len(mutants) == 0 {
+	// whole is the number of mutants of the run, of which a part lists only its
+	// own.
+	whole := len(slices.Concat(perFile...))
+	if opts.sharded() {
+		keepPart(perFile, opts, root)
+		fmt.Fprintln(w, partSize(opts, len(slices.Concat(perFile...)), whole))
+	}
+
+	for i, file := range files {
+		displayPath := analysis.GetRelativePath(wd, file)
+
+		if failures[i] != nil {
+			fmt.Fprintf(w, "\n%s (error: %v)\n", displayPath, failures[i])
+
+			continue
+		}
+
+		if len(perFile[i]) == 0 {
 			continue
 		}
 
 		filesWithMutants++
-		totalMutants += len(mutants)
+		totalMutants += len(perFile[i])
 
-		if err := writeDryRunFile(w, displayPath, mutants, ranges[file]); err != nil {
+		if err := writeDryRunFile(w, displayPath, perFile[i], ranges[file]); err != nil {
 			return err
 		}
 	}
@@ -1278,7 +1357,7 @@ func (e *Engine) dryRun(w io.Writer, files []string, opts *RunOptions, ranges ma
 		fmt.Fprintf(w, "Ignored: %d mutant(s) by //gomu:ignore\n", ignored)
 	}
 
-	if opts.ChangedLines && totalMutants == 0 {
+	if opts.ChangedLines && whole == 0 {
 		fmt.Fprintln(w, e.nothingSelected)
 	}
 

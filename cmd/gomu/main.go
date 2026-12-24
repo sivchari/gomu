@@ -14,6 +14,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/sivchari/gomu/internal/execution"
+	"github.com/sivchari/gomu/internal/shard"
 	"github.com/sivchari/gomu/pkg/gomu"
 	"github.com/spf13/cobra"
 )
@@ -97,6 +98,17 @@ their results in .gomu/. The exit code is 0 if all of them were killed, 1 if at
 least one was not, and 2 if they could not be run (unknown ID, no stored
 results, code that changed since, tests that do not pass).
 
+To split a run over several machines, give each one part, and combine the
+reports with "gomu merge":
+
+  gomu run --shard 1/4    # on the first of four machines, and so on
+  gomu merge reports/     # on one machine, with every mutation-report.json
+
+The parts share out the mutants of one run, so they need the same commit, gomu,
+flags and Go toolchain. A part writes mutation-report.json whatever --output
+says, and leaves the threshold and the pull request comment to "gomu merge".
+--shard 1/1 is the same as no flag.
+
 By default each package is built once, with every mutant it can switch at run
 time compiled in (--engine=schemata). Mutants that cannot be switched, such as
 those in constant expressions, are built one by one. --engine=overlay builds
@@ -124,6 +136,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
 	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant; the new results are still stored")
 	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
+	cmd.Flags().String("shard", "", "run the i-th of n parts of the run, written i/n with 1 <= i <= n, to share it between machines; \"gomu merge\" combines the reports (see above)")
 	cmd.Flags().Bool("all-mutants", false, "generate every mutant: each replacement of a comparison or of && and ||, not only the minimal set that no test can tell apart from the others (a < b becomes <=, != and false; with this flag also >, >=, == and !=), and the mutants the skip rules leave out")
 	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
@@ -179,6 +192,7 @@ func init() {
 	rootCmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "verbose output")
 
 	rootCmd.AddCommand(runCmd)
+	rootCmd.AddCommand(newMergeCommand())
 	rootCmd.AddCommand(newWatchCommand())
 	rootCmd.AddCommand(newSurvivorsCommand())
 	rootCmd.AddCommand(versionCmd)
@@ -195,6 +209,11 @@ func validateFlags(cmd *cobra.Command) error {
 		}
 	}
 
+	return validateVerdictFlags(cmd)
+}
+
+// validateVerdictFlags checks the flags that run and merge share.
+func validateVerdictFlags(cmd *cobra.Command) error {
 	if output, _ := cmd.Flags().GetString("output"); !slices.Contains(outputFormats, output) {
 		return fmt.Errorf("invalid --output %q: it must be one of %s", output, strings.Join(outputFormats, ", "))
 	}
@@ -233,6 +252,11 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	}
 
 	paths, testArgs := splitPathsAndTestArgs(cmd, args)
+
+	shardIndex, shardCount, err := shardFlag(cmd)
+	if err != nil {
+		return err
+	}
 
 	// Read CLI flags
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
@@ -273,6 +297,10 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 			fmt.Printf("  Base SHA: %s\n", baseSHA)
 		}
 
+		if shardCount > 1 {
+			fmt.Printf("  Shard: %d/%d\n", shardIndex, shardCount)
+		}
+
 		if ciMode || cmd.Flags().Changed("threshold") {
 			fmt.Printf("  Threshold: %.1f%%\n", threshold)
 			fmt.Printf("  Fail on Gate: %t\n", failOnGate)
@@ -304,10 +332,28 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		Fresh:            fresh,
 		Only:             only,
 		AllMutants:       allMutants,
+		ShardIndex:       shardIndex,
+		ShardCount:       shardCount,
 		Progress:         cmd.ErrOrStderr(),
 	}
 
 	return runWith(cmd, paths, opts)
+}
+
+// shardFlag returns the part that --shard names, or zeros without the flag.
+func shardFlag(cmd *cobra.Command) (index, count int, err error) {
+	if !cmd.Flags().Changed("shard") {
+		return 0, 0, nil
+	}
+
+	value, _ := cmd.Flags().GetString("shard")
+
+	index, count, err = shard.Parse(value)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid --shard: %w", err)
+	}
+
+	return index, count, nil
 }
 
 // runWith runs mutation testing with opts.
@@ -349,7 +395,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only", "all-mutants"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only", "shard", "all-mutants"}
 
 	var ignored []string
 
