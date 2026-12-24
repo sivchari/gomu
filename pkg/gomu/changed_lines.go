@@ -32,6 +32,7 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 	}
 
 	base := git.ComparedBase()
+	e.comparedBase = base
 	e.nothingSelected = fmt.Sprintf("%s (compared with %s)", noChangedLineMutants, base)
 
 	if len(ranges) == 0 {
@@ -46,7 +47,7 @@ func (e *Engine) discoverChangedLines(path string, opts *RunOptions, ignore anal
 			e.nothingSelected = fmt.Sprintf("%s (since %s tests changed but no line to mutate; run without --changed-lines to test their packages)", noChangedLineMutants, base)
 		}
 	} else {
-		fmt.Printf("Mutating the lines changed since %s\n", base)
+		fmt.Fprintf(e.stdout(), "Mutating the lines changed since %s\n", base)
 	}
 
 	files := make([]string, 0, len(ranges))
@@ -155,7 +156,7 @@ func selectChangedSpan(m *mutation.Mutant, r analysis.LineRange) bool {
 
 // comparesWorkingTree reports whether the changed lines of the run are those of
 // the files on disk. As for the selection of files, a base commit that is named
-// means commits only.
+// means commits only, unless the files on disk are asked for.
 func (o *RunOptions) comparesWorkingTree() bool {
-	return o.ChangedLines && o.BaseSHA == ""
+	return o.ChangedLines && (o.BaseSHA == "" || o.onDisk)
 }
