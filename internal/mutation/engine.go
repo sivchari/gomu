@@ -19,6 +19,8 @@ type Engine struct {
 	mutators   []Mutator
 	root       string
 	allMutants bool
+	// byDeclaration is how duplicates are found (see SetCompareByDeclaration).
+	byDeclaration bool
 }
 
 // Mutant represents a single mutation.
@@ -238,6 +240,17 @@ func (e *Engine) SetAllMutants(on bool) {
 	}
 }
 
+// SetCompareByDeclaration makes mutants that give one program be found by
+// comparing what each makes of the declaration it changes, not of the whole
+// file. The mutants are the same either way.
+//
+// It is for runs of few mutants, which spend most of their time on whole files.
+// Runs of all mutants leave it off: with it, the thousands of test processes of
+// spf13/pflag started slower and the run took longer, for no reason found.
+func (e *Engine) SetCompareByDeclaration(on bool) {
+	e.byDeclaration = on
+}
+
 // Generation is the mutants of one file: those to test and those left out.
 type Generation struct {
 	Mutants []Mutant
@@ -337,7 +350,7 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 		return Generation{}, fmt.Errorf("failed to read file %s: %w", filePath, err)
 	}
 
-	allMutants = mergeDuplicates(src, filePath, allMutants)
+	allMutants = mergeDuplicates(src, filePath, allMutants, e.byDeclaration)
 
 	// IDs are assigned after merging, so that mutants merged into another do
 	// not count as an occurrence of their change, and before any is left out,
