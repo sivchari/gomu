@@ -13,6 +13,8 @@ import (
 // TestSelection_ListsTheFunctionsAVerdictDependsOn checks, for each way a test
 // can reach a mutant, which functions the result says its verdict depends on.
 func TestSelection_ListsTheFunctionsAVerdictDependsOn(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	dir := filepath.Dir(mutants[0].FilePath)
@@ -78,6 +80,8 @@ func TestSelection_ListsTheFunctionsAVerdictDependsOn(t *testing.T) {
 // TestSelection_ListsNoFunctionsUnlessAskedTo says that a verdict that does
 // not follow functions is told apart from one that follows none.
 func TestSelection_ListsNoFunctionsUnlessAskedTo(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	results, _, _ := selectionRun(t, bc, mutants, true)

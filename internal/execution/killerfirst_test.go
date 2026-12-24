@@ -27,6 +27,8 @@ func killerFirstRun(t *testing.T, bc *analysis.BuildContext, mutants []mutation.
 // that killed a mutant before is the one run first, and that when it kills the
 // mutant again no other test runs.
 func TestKillerFirst_AStoredKillerThatStillKillsDecidesAlone(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": sharedSrc, "a_test.go": sharedTest}, "a.go")
 
 	i := mutantAt(t, mutants, sharedSrc, "func Dbl", "+", "-")
@@ -79,6 +81,8 @@ func TestHalfZero(t *testing.T) {
 // that lets the mutant through does not decide: the selected tests run and the
 // one that kills it now is named.
 func TestKillerFirst_AStoredKillerThatNoLongerKillsFallsBack(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": halfSrc, "a_test.go": halfTest}, "a.go")
 
 	i := mutantAt(t, mutants, halfSrc, "func Half", "/", "*")
@@ -100,6 +104,8 @@ func TestKillerFirst_AStoredKillerThatNoLongerKillsFallsBack(t *testing.T) {
 // stored killer which is not among the tests that run the mutant's code is not
 // run for it.
 func TestKillerFirst_AKillerThatDoesNotReachTheMutantIsIgnored(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": sharedSrc, "a_test.go": sharedTest}, "a.go")
 
 	i := mutantAt(t, mutants, sharedSrc, "func Dbl", "+", "-")

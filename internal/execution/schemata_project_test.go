@@ -150,6 +150,8 @@ func mutantsOf(t *testing.T, bc *analysis.BuildContext, path string) []mutation.
 // packages must be built once, with the mutants switched at run time, and
 // every mutant that is not must say why.
 func TestSchemata_RunsMutantsOfAnOldModuleInOneBuild(t *testing.T) {
+	t.Parallel()
+
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
@@ -241,6 +243,8 @@ func TestSchemata_RunsMutantsOfAnOldModuleInOneBuild(t *testing.T) {
 // cannot be rewritten does not slow the run down silently: every one of its
 // mutants carries the reason.
 func TestSchemata_SaysWhyAPackageIsBuiltOnItsOwn(t *testing.T) {
+	t.Parallel()
+
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
@@ -292,6 +296,8 @@ func TestSchemata_SaysWhyAPackageIsBuiltOnItsOwn(t *testing.T) {
 // TestSchemata_SaysWhyTheRunIsBuiltOnItsOwn checks the reason for a run that
 // cannot use the engine at all.
 func TestSchemata_SaysWhyTheRunIsBuiltOnItsOwn(t *testing.T) {
+	t.Parallel()
+
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}

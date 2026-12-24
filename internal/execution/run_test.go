@@ -134,6 +134,8 @@ func TestParseMode(t *testing.T) {
 // TestRunAll_TestFlagsReachTheTestBinary checks that flags after -- select
 // tests when the test binary is run directly, as go test would.
 func TestRunAll_TestFlagsReachTheTestBinary(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	tests := []struct {
@@ -200,6 +202,8 @@ func TestRunAll_TestFlagsReachTheTestBinary(t *testing.T) {
 // original code kill nothing, whichever engine runs them: the package's
 // mutants are errors.
 func TestRunAll_BaselineFailureIsNotAKill(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
@@ -256,6 +260,8 @@ func TestMutantLimit(t *testing.T) {
 }
 
 func TestRunAll_OverlayModeBuildsEveryMutantItself(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	e := engineFor(t, bc, ModeOverlay, "-short")
@@ -278,6 +284,8 @@ func TestRunAll_OverlayModeBuildsEveryMutantItself(t *testing.T) {
 }
 
 func TestRunAll_UntranslatableTestFlagsUseTheOverlay(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	e := engineFor(t, bc, ModeSchemata, "-short", "-json")
@@ -299,6 +307,8 @@ func TestRunAll_UntranslatableTestFlagsUseTheOverlay(t *testing.T) {
 }
 
 func TestRunAll_ReportsEachResultOnce(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	seen := make([]int, len(mutants))
@@ -328,6 +338,8 @@ func TestRunAll_ReportsEachResultOnce(t *testing.T) {
 }
 
 func TestRunAll_VerifyComparesWithTheOverlay(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	t.Run("agreement", func(t *testing.T) {

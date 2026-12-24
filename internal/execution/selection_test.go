@@ -192,6 +192,8 @@ func selectionRun(t *testing.T, bc *analysis.BuildContext, mutants []mutation.Mu
 // TestSelection_RunsOnlyTheTestsThatReachAMutant checks, for each way a test
 // can reach a mutant, which tests were run and how the mutant came out.
 func TestSelection_RunsOnlyTheTestsThatReachAMutant(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	results, e, warnings := selectionRun(t, bc, mutants, true)
@@ -284,6 +286,8 @@ func sameSet(a, b []string) bool {
 // that is all: a mutant the whole suite kills is still killed, or selection has
 // left out a test it needed.
 func TestSelection_OnlyUncoveredSurvivorsChange(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	mutants = withoutSharedState(mutants)
@@ -319,6 +323,8 @@ func TestSelection_OnlyUncoveredSurvivorsChange(t *testing.T) {
 // one process and kills them. --verify reports exactly such mutants as
 // disagreements.
 func TestSelection_StateLeftByAnEarlierTest(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	for _, c := range []struct{ where, original, mutated, test string }{
@@ -368,6 +374,8 @@ func TestUse(t *testing.T) {
 // alone with every mutant on, which is no kill. A mutant it appears to kill is
 // run against every test of the package instead.
 func TestSelection_RunsEverythingWhenTheKillerNeedsAnotherTest(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": dependentSrc, "a_test.go": dependentTest}, "a.go")
 
 	results, e, warnings := selectionRun(t, bc, mutants, true)
@@ -397,6 +405,8 @@ func TestSelection_RunsEverythingWhenTheKillerNeedsAnotherTest(t *testing.T) {
 // TestSelection_RecordsOneByOneWhenTheStackDoesNotSayWhichTest checks the
 // fallback for a subtest that a helper function writes.
 func TestSelection_RecordsOneByOneWhenTheStackDoesNotSayWhichTest(t *testing.T) {
+	t.Parallel()
+
 	const helperTest = `package m
 
 import "testing"
@@ -446,6 +456,8 @@ func TestSub(t *testing.T) {
 
 // TestSelection_LeavesTheChoiceToTheTestFlags shows -run is not second-guessed.
 func TestSelection_LeavesTheChoiceToTheTestFlags(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
 
 	_, e, warnings := selectionRun(t, bc, mutants, true, "-run", "TestAdd", "-short")
@@ -489,6 +501,8 @@ func TestSelection_StopsALoopWithoutWaitingForTheTimeout(t *testing.T) {
 // TestSelection_VerifyAgreesWithTheOverlay checks the mutants decided with
 // selection against their own builds: a mutant no test runs survives there.
 func TestSelection_VerifyAgreesWithTheOverlay(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
 	mutants = withoutSharedState(mutants)
@@ -621,6 +635,8 @@ func TestOther(t *testing.T) {
 // several tests starts one process, not one for each, and that the test the
 // binary names as the first failure is the one that killed it.
 func TestSelection_RunsTheSelectedTestsInOneProcess(t *testing.T) {
+	t.Parallel()
+
 	bc, mutants := module(t, map[string]string{"a.go": sharedSrc, "a_test.go": sharedTest}, "a.go")
 
 	i := mutantAt(t, mutants, sharedSrc, "func Dbl", "+", "-")
