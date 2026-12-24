@@ -98,21 +98,20 @@ func fixtureMutants(t *testing.T, dir string, bc *analysis.BuildContext) []mutat
 	return mutants
 }
 
+// switchedTypes are the kinds of mutant that can be switched at run time.
+var switchedTypes = []string{
+	"arithmetic_binary", "arithmetic_assign", "arithmetic_incdec", "bitwise_binary",
+	"conditional_binary", "logical_binary", "logical_not_removal", "invert_negatives",
+	"remove_self_assignments", "branch_condition", "loop_condition", "break_continue", "error_nilify",
+	"empty_block", "statement_removal", "expression_removal", "assignment_removal",
+	"switch_case_body_removal", "string_literal", "boundary_value", "return_zero_value", "return_bool_literal",
+}
+
 // thinOut keeps every mutant of the kinds that can be switched at run time,
 // except that only every third mutant that shifts an integer literal is kept:
 // there are many, and each is also built on its own to compare. Of the other
 // kinds, the first keep are kept.
 func thinOut(mutants []mutation.Mutant, keep int) []mutation.Mutant {
-	switched := map[string]bool{
-		"arithmetic_binary": true, "arithmetic_assign": true, "arithmetic_incdec": true,
-		"bitwise_binary": true, "conditional_binary": true, "logical_binary": true,
-		"logical_not_removal": true, "invert_negatives": true, "remove_self_assignments": true,
-		"branch_condition": true, "loop_condition": true, "break_continue": true, "error_nilify": true,
-		"empty_block": true, "statement_removal": true, "expression_removal": true,
-		"assignment_removal": true, "switch_case_body_removal": true, "string_literal": true,
-		"boundary_value": true, "return_zero_value": true, "return_bool_literal": true,
-	}
-
 	var (
 		out        []mutation.Mutant
 		boundaries int
@@ -126,7 +125,7 @@ func thinOut(mutants []mutation.Mutant, keep int) []mutation.Mutant {
 			}
 
 			boundaries++
-		case switched[m.Type]:
+		case slices.Contains(switchedTypes, m.Type):
 			out = append(out, m)
 		case keep > 0:
 			out = append(out, m)
@@ -189,10 +188,126 @@ func goCalls(t *testing.T, log string) (testC, testRun, other int) {
 	return testC, testRun, other
 }
 
-// TestSchemata_MatchesOverlay runs every mutant of the fixture packages both
-// ways: every mutant the schemata engine decides must get the status the
-// overlay engine gives it. It also counts the builds.
-func TestSchemata_MatchesOverlay(t *testing.T) {
+// overlayPart is the part of testdata/diff that one test compares: some of its
+// packages, several so that one run still has more than one package to build,
+// and what must come out of them.
+type overlayPart struct {
+	packages []string
+	// types are the kinds that must have a mutant switched at run time.
+	types []string
+	// fallsBack is set where some mutants must be built on their own.
+	fallsBack bool
+}
+
+// overlayParts divide testdata/diff. Each is compared by a test of its own, so
+// that gomu selects and fails them one by one; TestSchemata_OverlayPartsCoverTheFixture
+// checks that together they leave nothing out.
+var overlayParts = map[string]overlayPart{
+	"statements": {
+		packages: []string{"app", "stmts"},
+		types: []string{
+			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
+			"boundary_value", "branch_condition", "conditional_binary", "empty_block",
+			"expression_removal", "invert_negatives", "loop_condition", "remove_self_assignments",
+			"return_bool_literal", "return_zero_value", "statement_removal", "string_literal",
+			"switch_case_body_removal",
+		},
+		fallsBack: true,
+	},
+	"operators": {
+		packages: []string{"calc", "gen", "notest"},
+		types: []string{
+			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
+			"bitwise_binary", "boundary_value", "branch_condition", "break_continue",
+			"conditional_binary", "empty_block", "invert_negatives", "logical_binary",
+			"loop_condition", "remove_self_assignments", "statement_removal", "string_literal",
+		},
+		fallsBack: true,
+	},
+	"loops": {
+		packages: []string{"loops", "multi"},
+		types: []string{
+			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
+			"boundary_value", "branch_condition", "break_continue", "conditional_binary",
+			"empty_block", "expression_removal", "loop_condition", "remove_self_assignments",
+			"statement_removal",
+		},
+	},
+	"conditions": {
+		packages: []string{"cases", "consts", "logic"},
+		types: []string{
+			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
+			"bitwise_binary", "boundary_value", "branch_condition", "break_continue",
+			"conditional_binary", "empty_block", "error_nilify", "invert_negatives",
+			"logical_binary", "logical_not_removal", "loop_condition", "remove_self_assignments",
+			"return_bool_literal", "return_zero_value", "statement_removal", "string_literal",
+			"switch_case_body_removal",
+		},
+		fallsBack: true,
+	},
+}
+
+func TestSchemata_MatchesOverlay_Statements(t *testing.T) {
+	matchOverlay(t, overlayParts["statements"])
+}
+
+func TestSchemata_MatchesOverlay_Operators(t *testing.T) {
+	matchOverlay(t, overlayParts["operators"])
+}
+
+func TestSchemata_MatchesOverlay_Loops(t *testing.T) {
+	matchOverlay(t, overlayParts["loops"])
+}
+
+func TestSchemata_MatchesOverlay_Conditions(t *testing.T) {
+	matchOverlay(t, overlayParts["conditions"])
+}
+
+// TestSchemata_OverlayPartsCoverTheFixture checks that every package of the
+// fixture is compared by exactly one part and every switched kind by some part.
+func TestSchemata_OverlayPartsCoverTheFixture(t *testing.T) {
+	entries, err := os.ReadDir(filepath.Join("testdata", "diff"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var packages, compared, types []string
+
+	for _, e := range entries {
+		if e.IsDir() {
+			packages = append(packages, e.Name())
+		}
+	}
+
+	fallsBack := false
+
+	for _, part := range overlayParts {
+		compared = append(compared, part.packages...)
+		types = append(types, part.types...)
+		fallsBack = fallsBack || part.fallsBack
+	}
+
+	if !fallsBack {
+		t.Error("no part requires a mutant that is built on its own")
+	}
+
+	if !sameSet(compared, packages) {
+		t.Errorf("the parts compare the packages %v, the fixture has %v", compared, packages)
+	}
+
+	for _, typ := range switchedTypes {
+		if !slices.Contains(types, typ) {
+			t.Errorf("no part requires a switched %s mutant", typ)
+		}
+	}
+}
+
+// matchOverlay runs every mutant of the part both ways: every mutant the
+// schemata engine decides must get the status the overlay engine gives it. It
+// also counts the builds.
+func matchOverlay(t *testing.T, part overlayPart) {
+	t.Helper()
+
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
@@ -216,10 +331,13 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		t.Fatal("the fixture produced no mutants")
 	}
 
-	// Every mutator can be switched at run time; the few that are not in the
-	// list of thinOut show that mutants built on their own share a package
-	// with switched ones.
-	mutants = thinOut(mutants, 12)
+	// Every mutator can be switched at run time; the few that are not in
+	// switchedTypes show that mutants built on their own share a package with
+	// switched ones. The whole fixture is thinned before the part is taken, so
+	// that the parts together keep what one run of the fixture would.
+	mutants = slices.DeleteFunc(thinOut(mutants, 12), func(m mutation.Mutant) bool {
+		return !slices.Contains(part.packages, filepath.Base(filepath.Dir(m.FilePath)))
+	})
 
 	log := goWrapper(t)
 
@@ -319,13 +437,7 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 		len(mutants), stats.Switched, stats.Overlaid, stats.Packages, stats.Builds)
 	t.Logf("switched by type: %v; statuses of switched mutants: %v", switchedByType, statuses)
 
-	for _, typ := range []string{
-		"arithmetic_binary", "arithmetic_assign", "arithmetic_incdec", "bitwise_binary",
-		"conditional_binary", "logical_binary", "logical_not_removal", "invert_negatives",
-		"remove_self_assignments", "branch_condition", "loop_condition", "break_continue", "error_nilify",
-		"empty_block", "statement_removal", "expression_removal", "assignment_removal",
-		"switch_case_body_removal", "string_literal", "boundary_value", "return_zero_value", "return_bool_literal",
-	} {
+	for _, typ := range part.types {
 		if switchedByType[typ] == 0 {
 			t.Errorf("no %s mutant was switched at run time", typ)
 		}
@@ -347,7 +459,7 @@ func TestSchemata_MatchesOverlay(t *testing.T) {
 
 	t.Logf("built on their own: %v", fallbackReasons(stats.Fallbacks))
 
-	if stats.Overlaid == 0 {
+	if part.fallsBack && stats.Overlaid == 0 {
 		t.Error("the fixture has constant expressions and loop posts; some mutants must fall back")
 	}
 }
