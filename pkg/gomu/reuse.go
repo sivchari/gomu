@@ -257,6 +257,8 @@ func (e *Engine) hashPackages(packages []*packageRun, opts *RunOptions, scope st
 
 		p.inputs = inputs
 	}
+
+	e.embedded = hasher.EmbeddedFiles()
 }
 
 // packageEntries returns the entries that store the verdicts of the mutants of

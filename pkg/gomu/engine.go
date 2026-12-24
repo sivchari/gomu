@@ -41,6 +41,13 @@ type Engine struct {
 	// nothingSelected is the line that says why a changed-lines run has nothing
 	// to test.
 	nothingSelected string
+	// comparedBase names what the lines of a changed-lines run are counted from.
+	comparedBase string
+	// embedded are the files the run's packages embed, known once mutants have
+	// been compared with earlier results.
+	embedded []string
+	// out receives what a run says before its report; nil means os.Stdout.
+	out io.Writer
 
 	// afterPackage, if set, is called once the results of a package are stored.
 	// Tests use it to interrupt a run between packages.
@@ -121,6 +128,10 @@ type RunOptions struct {
 	// IncludeGenerated makes files carrying the standard Go generated-code
 	// marker eligible as mutation targets. They are excluded by default.
 	IncludeGenerated bool
+
+	// onDisk counts the changed lines up to the files on disk even from BaseSHA,
+	// as Watch does.
+	onDisk bool
 }
 
 // formatConsole is the Output that reports to the terminal, the default.
@@ -535,44 +546,18 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	e.logStartupInfo(strings.Join(patterns, " "), opts)
 
-	scope, err := analysis.ResolveScope(patterns, buildflags.Discovery(opts.TestArgs), os.Environ())
+	absPath, err := e.resolveTarget(patterns, opts)
 	if err != nil {
-		return fmt.Errorf("failed to resolve the target: %w", err)
+		return err
 	}
-
-	e.scope = scope
-	absPath := scope.Path()
 
 	if len(opts.Only) > 0 {
 		return e.runOnly(ctx, absPath, opts)
 	}
 
-	// Load .gomuignore file from the target path
-	ignoreFile, err := ignore.FindIgnoreFile(absPath)
+	ignoreParser, err := e.loadIgnoreFile(absPath, opts)
 	if err != nil {
-		return fmt.Errorf("failed to find .gomuignore file: %w", err)
-	}
-
-	var ignoreParser analysis.IgnoreParser
-
-	if ignoreFile != "" {
-		parser := ignore.New()
-		if err := parser.LoadFromFile(ignoreFile); err != nil {
-			return fmt.Errorf("failed to load .gomuignore file: %w", err)
-		}
-
-		if opts.Verbose {
-			log.Printf("Loaded .gomuignore file from: %s", ignoreFile)
-		}
-
-		// Create new analyzer with ignore parser
-		analyzer, err := analysis.New(analysis.WithIgnoreParser(parser), analysis.WithIncludeGenerated(opts.IncludeGenerated))
-		if err != nil {
-			return fmt.Errorf("failed to create analyzer with ignore parser: %w", err)
-		}
-
-		e.analyzer = analyzer
-		ignoreParser = parser
+		return err
 	}
 
 	root := moduleRoot(absPath)
@@ -613,12 +598,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 		return e.noFiles(ctx, opts)
 	}
 
-	store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
-	if err != nil {
-		log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
-	}
-
-	e.store = store
+	e.openStore(root)
 
 	outcome, runErr := e.processFiles(ctx, files, opts, scopeDir(absPath), root, ranges)
 
@@ -683,6 +663,71 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	return gateErr
+}
+
+// resolveTarget sets the scope of the run to what patterns name and returns the
+// directory, or file, the run starts from.
+func (e *Engine) resolveTarget(patterns []string, opts *RunOptions) (string, error) {
+	scope, err := analysis.ResolveScope(patterns, buildflags.Discovery(opts.TestArgs), os.Environ())
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve the target: %w", err)
+	}
+
+	e.scope = scope
+
+	return scope.Path(), nil
+}
+
+// loadIgnoreFile loads the .gomuignore file that applies to absPath, and
+// returns a nil parser when there is none.
+func (e *Engine) loadIgnoreFile(absPath string, opts *RunOptions) (loaded analysis.IgnoreParser, err error) {
+	ignoreFile, err := ignore.FindIgnoreFile(absPath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find .gomuignore file: %w", err)
+	}
+
+	if ignoreFile == "" {
+		return loaded, nil
+	}
+
+	parser := ignore.New()
+	if err := parser.LoadFromFile(ignoreFile); err != nil {
+		return nil, fmt.Errorf("failed to load .gomuignore file: %w", err)
+	}
+
+	if opts.Verbose {
+		log.Printf("Loaded .gomuignore file from: %s", ignoreFile)
+	}
+
+	// Create new analyzer with ignore parser
+	analyzer, err := analysis.New(analysis.WithIgnoreParser(parser), analysis.WithIncludeGenerated(opts.IncludeGenerated))
+	if err != nil {
+		return nil, fmt.Errorf("failed to create analyzer with ignore parser: %w", err)
+	}
+
+	e.analyzer = analyzer
+
+	return parser, nil
+}
+
+// openStore reads the stored results of the module in root. Without them the run
+// goes on, and reuses and stores nothing.
+func (e *Engine) openStore(root string) {
+	store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
+	if err != nil {
+		log.Printf("Warning: results of earlier runs are neither reused nor stored: %v", err)
+	}
+
+	e.store = store
+}
+
+// stdout is where a run says what it does before its report.
+func (e *Engine) stdout() io.Writer {
+	if e.out != nil {
+		return e.out
+	}
+
+	return os.Stdout
 }
 
 // interrupted adds to the error of a run that was cut short how many of its
@@ -890,7 +935,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	if plan.reused > 0 && len(opts.Only) == 0 {
-		e.progress.print(func() { fmt.Println(reuseSummary(plan.reused, len(mutants))) })
+		e.progress.print(func() { fmt.Fprintln(e.stdout(), reuseSummary(plan.reused, len(mutants))) })
 	}
 
 	// A file whose mutants were all taken over from the last run has nothing

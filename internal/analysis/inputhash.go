@@ -319,6 +319,28 @@ func (h *InputHasher) Inputs(dir string) (*PackageInputs, error) {
 	return in, nil
 }
 
+// EmbeddedFiles returns the files that the listed packages of the project
+// embed, as absolute paths.
+func (h *InputHasher) EmbeddedFiles() []string {
+	var files []string
+
+	for _, p := range h.byPath {
+		if p.Standard || !p.local() {
+			continue
+		}
+
+		for _, list := range [][]string{p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles} {
+			for _, name := range list {
+				files = append(files, ownPath(p, name))
+			}
+		}
+	}
+
+	slices.Sort(files)
+
+	return slices.Compact(files)
+}
+
 // ownPackages are the entries of "go list" that are built from the files of the
 // package at importPath: the package, with its test files, and its external
 // tests. They are hashed by function rather than by file.
