@@ -135,7 +135,10 @@ func NewInputHasher(dir string, buildFlags, env []string, options string) (*Inpu
 
 // list reads the packages under dir and everything they are built from.
 func (h *InputHasher) list(dir string, buildFlags, env []string) error {
-	args := append([]string{"list", "-e", "-test", "-deps", "-json=" + listFields}, buildFlags...)
+	// Stamping the packages with the state of the repository would run "git
+	// status", which rewrites files of .git, so that go's test cache no longer
+	// answers for tests that read the directory that holds it.
+	args := append([]string{"list", "-buildvcs=false", "-e", "-test", "-deps", "-json=" + listFields}, buildFlags...)
 	args = append(args, "./...")
 
 	cmd := exec.Command("go", args...)
