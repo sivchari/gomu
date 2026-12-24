@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -178,7 +179,7 @@ func wait(stop chan struct{}, wg *sync.WaitGroup) {
 				}
 			}
 
-			want, got := classes(whole), classes(mutatedSourceKeys(src, name, mutants))
+			want, got := classes(whole), classes(mutatedSourceKeys(src, name, mutants, true))
 
 			for i, m := range mutants {
 				if got[i] != want[i] {
@@ -187,5 +188,54 @@ func wait(stop chan struct{}, wg *sync.WaitGroup) {
 				}
 			}
 		})
+	}
+}
+
+// TestEngine_SetCompareByDeclaration checks that how duplicates are found
+// changes none of the mutants.
+func TestEngine_SetCompareByDeclaration(t *testing.T) {
+	t.Parallel()
+
+	const src = `package p
+
+func f(a, b int) (string, error) {
+	if a > b && a > 0 {
+		return "a", nil
+	}
+
+	return "", nil
+}
+
+func g(a int) int {
+	a++
+
+	return a + 0
+}
+`
+
+	path := filepath.Join(t.TempDir(), "p.go")
+	if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	generate := func(byDeclaration bool) []Mutant {
+		e, err := New()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		e.SetCompareByDeclaration(byDeclaration)
+
+		mutants, err := e.GenerateMutants(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return mutants
+	}
+
+	whole, byDeclaration := generate(false), generate(true)
+	if len(whole) == 0 || !reflect.DeepEqual(whole, byDeclaration) {
+		t.Errorf("by declaration %+v\nwant %+v", byDeclaration, whole)
 	}
 }
