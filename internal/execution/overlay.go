@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/sivchari/gomu/internal/mutation"
 )
@@ -31,8 +30,10 @@ type MutationContext struct {
 
 // NewOverlayMutator creates a new overlay-based mutator.
 func NewOverlayMutator() (*OverlayMutator, error) {
-	baseDir := filepath.Join(os.TempDir(), fmt.Sprintf("gomu_overlay_%d_%d", os.Getpid(), time.Now().UnixNano()))
-	if err := os.MkdirAll(baseDir, 0750); err != nil {
+	// Unique although made at once: the clock of some systems ticks only every
+	// microsecond.
+	baseDir, err := os.MkdirTemp("", fmt.Sprintf("gomu_overlay_%d_", os.Getpid()))
+	if err != nil {
 		return nil, fmt.Errorf("failed to create overlay base directory: %w", err)
 	}
 
