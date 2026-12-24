@@ -52,6 +52,11 @@ inputs:
     required: false
     default: 'true'
   
+  changed-lines:
+    description: 'Mutate only the lines a pull request changed, not the whole changed files. Needs a gomu version that has --changed-lines'
+    required: false
+    default: 'false'
+
   base-branch:
     description: 'Base branch for incremental analysis'
     required: false
@@ -179,8 +184,15 @@ runs:
         set -e
         
         echo "Running mutation testing with gomu..."
+        # Passed only when asked for, since older versions do not know the flag.
+        changed_lines=()
+        if [ "${{ inputs.changed-lines }}" = "true" ]; then
+          changed_lines=(--changed-lines)
+        fi
+
         # Pass all settings via CLI flags (no config file needed)
         gomu run \
+          "${changed_lines[@]}" \
           --ci-mode \
           --workers=${{ inputs.workers }} \
           --timeout=${{ inputs.timeout }} \

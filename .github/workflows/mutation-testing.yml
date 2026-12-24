@@ -33,6 +33,7 @@ jobs:
         version: 'local'
         workers: '2'
         timeout: '600'
+        changed-lines: 'true'
         threshold: '39'  # Current baseline 39.5%
         fail-on-gate: 'true'
     
