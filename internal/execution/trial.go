@@ -32,8 +32,9 @@ const maxTrialMutants = 32
 // trial is what the first runs of a package leave for its mutants while they
 // run in one copy.
 type trial struct {
-	// budget is what the mutants may take before checking copies for several
-	// processes pays off.
+	// budget is how long checking copies for several processes is expected to
+	// take (see copyPool.checkTime), which the mutants may take before it pays
+	// off.
 	budget time.Duration
 }
 
@@ -55,10 +56,16 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 		return none, false
 	}
 
+	// A check of copies reads the source around its runs as these do, so the
+	// time that takes here is what it will take there.
+	start := time.Now()
+
 	before, err := workspace.Take(pool.root, pool.skip)
 	if err != nil {
 		return none, false
 	}
+
+	read := time.Since(start)
 
 	file := filepath.Join(g.stageDir, "record_all")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
@@ -104,6 +111,8 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 	})
 	wg.Wait()
 
+	start = time.Now()
+
 	// Before the copies are put back, and with every run over.
 	p.note(trees[:])
 
@@ -130,7 +139,8 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 	r.passed(g, plan, base, time.Duration(copied.ExecutionTime)*time.Millisecond)
 	r.e.setIsolation(g.dir, &isolation{pool: pool, rel: rel, slots: make(chan struct{}, 1)})
 
-	plan.trial = &trial{budget: time.Duration(base.ExecutionTime) * time.Millisecond}
+	read += time.Since(start)
+	plan.trial = &trial{budget: pool.checkTime(time.Duration(base.ExecutionTime)*time.Millisecond, read, r.workers)}
 
 	// A recording that stopped itself, or did not go as the baseline did, says
 	// nothing here (see recorder.together).
