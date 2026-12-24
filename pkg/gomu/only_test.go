@@ -53,9 +53,44 @@ func agentSurvivor(t *testing.T, project string) (all []results.Entry, survivor 
 	return all, survivors[0]
 }
 
-func TestRunOnly_KillsTheMutantOnceATestCatchesIt(t *testing.T) {
-	project := agentProject(t)
-	before, survivor := agentSurvivor(t, project)
+// agentRun is what a full run of the agent fixture stored.
+type agentRun struct {
+	all      []results.Entry
+	survivor results.Entry
+}
+
+// TestRunOnly_AfterAFullRun runs the fixture once and checks --only against
+// what that run stored, each case on a copy of its own.
+func TestRunOnly_AfterAFullRun(t *testing.T) {
+	base := agentProject(t)
+
+	var ran agentRun
+
+	ran.all, ran.survivor = agentSurvivor(t, base)
+
+	for _, tc := range []struct {
+		name  string
+		check func(t *testing.T, project string, ran agentRun)
+	}{
+		{"kills the mutant once a test catches it", checkOnlyKillsOnceCaught},
+		{"reports a survivor and fails with ErrMutantsRemain", checkOnlyReportsASurvivor},
+		{"runs several mutants and names each result", checkOnlyRunsSeveral},
+		{"succeeds when all are killed", checkOnlyAllKilled},
+		{"rejects an unknown ID", checkOnlyRejectsAnUnknownID},
+		{"rejects a mutant that no longer exists", checkOnlyRejectsAGoneMutant},
+		{"keeps the hashes of the stored entries", checkOnlyKeepsHashes},
+		{"keeps what an updated verdict depends on", checkOnlyKeepsWhatTheVerdictDependsOn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.check(t, copyProject(t, base), ran)
+		})
+	}
+}
+
+func checkOnlyKillsOnceCaught(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	before, survivor := ran.all, ran.survivor
 
 	testFile := filepath.Join(project, "limit", "limit_test.go")
 
@@ -96,9 +131,10 @@ func TestRunOnly_KillsTheMutantOnceATestCatchesIt(t *testing.T) {
 	}
 }
 
-func TestRunOnly_ReportsASurvivorAndFailsWithErrMutantsRemain(t *testing.T) {
-	project := agentProject(t)
-	_, survivor := agentSurvivor(t, project)
+func checkOnlyReportsASurvivor(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	survivor := ran.survivor
 
 	out, err := runOnly(t, project, survivor.ID)
 	if !errors.Is(err, ErrMutantsRemain) {
@@ -114,9 +150,10 @@ func TestRunOnly_ReportsASurvivorAndFailsWithErrMutantsRemain(t *testing.T) {
 	}
 }
 
-func TestRunOnly_RunsSeveralMutantsAndNamesEachResult(t *testing.T) {
-	project := agentProject(t)
-	all, survivor := agentSurvivor(t, project)
+func checkOnlyRunsSeveral(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	all, survivor := ran.all, ran.survivor
 
 	notCovered := entriesWithStatus(all, mutation.StatusNotCovered)
 	if len(notCovered) == 0 {
@@ -135,9 +172,10 @@ func TestRunOnly_RunsSeveralMutantsAndNamesEachResult(t *testing.T) {
 	}
 }
 
-func TestRunOnly_AllKilledSucceeds(t *testing.T) {
-	project := agentProject(t)
-	all, _ := agentSurvivor(t, project)
+func checkOnlyAllKilled(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	all := ran.all
 
 	killed := entriesWithStatus(all, mutation.StatusKilled)
 	if len(killed) == 0 {
@@ -154,9 +192,8 @@ func TestRunOnly_AllKilledSucceeds(t *testing.T) {
 	}
 }
 
-func TestRunOnly_RejectsAnUnknownID(t *testing.T) {
-	project := agentProject(t)
-	agentSurvivor(t, project)
+func checkOnlyRejectsAnUnknownID(t *testing.T, project string, _ agentRun) {
+	t.Helper()
 
 	_, err := runOnly(t, project, "deadbeef0000")
 	if err == nil || errors.Is(err, ErrMutantsRemain) {
@@ -181,9 +218,10 @@ func TestRunOnly_WithoutResultsSaysHowToCreateThem(t *testing.T) {
 	}
 }
 
-func TestRunOnly_RejectsAMutantThatNoLongerExists(t *testing.T) {
-	project := agentProject(t)
-	_, survivor := agentSurvivor(t, project)
+func checkOnlyRejectsAGoneMutant(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	survivor := ran.survivor
 
 	writeFile(t, filepath.Join(project, "limit", "limit.go"), strings.Replace(agentSource, "v < max", "v > max", 1))
 
@@ -217,9 +255,10 @@ func TestValidateOnly_RejectsOptionsThatContradictIt(t *testing.T) {
 	}
 }
 
-func TestRunOnly_StoreEntriesKeepTheirHashes(t *testing.T) {
-	project := agentProject(t)
-	_, survivor := agentSurvivor(t, project)
+func checkOnlyKeepsHashes(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	survivor := ran.survivor
 
 	if _, err := runOnly(t, project, survivor.ID); !errors.Is(err, ErrMutantsRemain) {
 		t.Fatalf("err = %v", err)
@@ -236,9 +275,10 @@ func TestRunOnly_StoreEntriesKeepTheirHashes(t *testing.T) {
 	}
 }
 
-func TestRunOnly_UpdatedEntryKeepsWhatItsVerdictDependsOn(t *testing.T) {
-	project := agentProject(t)
-	_, survivor := agentSurvivor(t, project)
+func checkOnlyKeepsWhatTheVerdictDependsOn(t *testing.T, project string, ran agentRun) {
+	t.Helper()
+
+	survivor := ran.survivor
 
 	if survivor.Scope != results.ScopeFunction || len(survivor.Functions) == 0 {
 		t.Fatalf("the survivor of a run should follow functions: %+v", survivor)
