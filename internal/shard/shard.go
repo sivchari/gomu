@@ -28,12 +28,13 @@ const minSlice = 20
 
 // Parse reads a part written as "i/n", the i-th of n counted from 1.
 func Parse(s string) (index, count int, err error) {
-	i, n, found := strings.Cut(s, "/")
+	// Without a "/", n is empty and so not a number.
+	i, n, _ := strings.Cut(s, "/")
 	index, indexErr := strconv.Atoi(i)
 	count, countErr := strconv.Atoi(n)
 
 	// Check takes 0/0 for the whole run, which is not something to write.
-	if !found || indexErr != nil || countErr != nil || count < 1 || Check(index, count) != nil {
+	if indexErr != nil || countErr != nil || index < 1 || index > count {
 		return 0, 0, fmt.Errorf("%q is not a part: write i/n with 1 <= i <= n, such as 2/4", s)
 	}
 
@@ -51,7 +52,8 @@ func Check(index, count int) error {
 }
 
 // Assign returns, for each of mutants, the part from 0 to count-1 that runs it.
-// The FilePath of each is relative to the module root, with slashes.
+// The FilePath of each is relative to the module root, with slashes, and count
+// is at least 1.
 //
 // The answer depends only on the set of mutants and on count: not on their
 // order, on stored results or on how long anything takes, so that machines that
@@ -96,7 +98,7 @@ func Assign(mutants []mutation.Mutant, count int) []int {
 	slices.SortStableFunc(packages, func(a, b []int) int { return len(b) - len(a) })
 
 	assigned := make([]int, len(mutants))
-	load := make([]int, max(count, 1))
+	load := make([]int, count)
 
 	for _, members := range packages {
 		parts := leastLoaded(load, max(1, min(len(load), len(members)/minSlice)))

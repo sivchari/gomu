@@ -638,7 +638,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
 
 	if opts.sharded() {
-		return e.concludePart(summary, outcome.part, opts, root)
+		return e.concludePart(summary, outcome.part, e.executor.Failures(), opts, root)
 	}
 
 	if opts.ChangedLines && outcome.mutants == 0 {

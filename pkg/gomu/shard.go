@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/execution"
@@ -132,13 +131,12 @@ func (e *Engine) codeHash(opts *RunOptions, scope, root string, mutants []mutati
 
 // concludePart ends the run of one part: it writes the report that Merge reads,
 // and leaves to it what only the whole run can say, the threshold and the pull
-// request comment among that.
-func (e *Engine) concludePart(summary *report.Summary, part *report.Part, opts *RunOptions, root string) error {
-	for _, f := range e.executor.Failures() {
+// request comment among that. failures are the packages whose tests do not
+// pass.
+func (e *Engine) concludePart(summary *report.Summary, part *report.Part, failures []execution.PackageFailure, opts *RunOptions, root string) error {
+	for _, f := range failures {
 		part.FailedDirs = append(part.FailedDirs, results.Relative(root, f.Dir))
 	}
-
-	slices.Sort(part.FailedDirs)
 
 	switch {
 	case opts.ChangedLines && part.Mutants == 0:
@@ -231,7 +229,7 @@ func writePartReport(summary *report.Summary, part *report.Part, root string) er
 // of a run there are.
 func rebase(summary *report.Summary, root string) {
 	for i, r := range summary.Results {
-		if path := r.Mutant.FilePath; !filepath.IsAbs(path) && !strings.HasPrefix(path, "/") {
+		if path := r.Mutant.FilePath; !filepath.IsAbs(path) {
 			summary.Results[i].Mutant.FilePath = filepath.Join(root, filepath.FromSlash(path))
 		}
 	}
