@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
@@ -28,6 +29,7 @@ func TestParse(t *testing.T) {
 		{in: "1/", wantErr: true},
 		{in: "/4", wantErr: true},
 		{in: "1/4/2", wantErr: true},
+		{in: "1/99999999999999999999", wantErr: true},
 		{in: "", wantErr: true},
 	}
 
@@ -37,7 +39,41 @@ func TestParse(t *testing.T) {
 			if (err != nil) != tt.wantErr || index != tt.index || count != tt.count {
 				t.Errorf("Parse(%q) = %d, %d, %v", tt.in, index, count, err)
 			}
+
+			if err != nil && !strings.Contains(err.Error(), fmt.Sprintf("%q is not a part", tt.in)) {
+				t.Errorf("Parse(%q): the error does not name the value: %v", tt.in, err)
+			}
 		})
+	}
+}
+
+func TestCheck(t *testing.T) {
+	tests := []struct {
+		index, count int
+		ok           bool
+	}{
+		{0, 0, true},
+		{1, 1, true},
+		{2, 4, true},
+		{4, 4, true},
+		{0, 4, false},
+		{5, 4, false},
+		{1, 0, false},
+		{0, 1, false},
+		{-1, 0, false},
+		{0, -1, false},
+		{-1, -1, false},
+	}
+
+	for _, tt := range tests {
+		err := Check(tt.index, tt.count)
+		if (err == nil) != tt.ok {
+			t.Errorf("Check(%d, %d) = %v", tt.index, tt.count, err)
+		}
+
+		if err != nil && !strings.Contains(err.Error(), fmt.Sprintf("invalid part %d/%d", tt.index, tt.count)) {
+			t.Errorf("Check(%d, %d): the error does not name the part: %v", tt.index, tt.count, err)
+		}
 	}
 }
 
@@ -75,6 +111,8 @@ func TestAssign(t *testing.T) {
 		{name: "uneven_rest", sizes: []int{1001}, count: 4, spread: []int{4}, loads: []int{250, 250, 250, 251}},
 		{name: "small_stays_whole", sizes: []int{2*minSlice - 1}, count: 4, spread: []int{1}, loads: []int{0, 0, 0, 39}},
 		{name: "two_slices", sizes: []int{2 * minSlice}, count: 4, spread: []int{2}, loads: []int{0, 0, 20, 20}},
+		// Dealt out in the order of their names, the loads would be 20 and 40.
+		{name: "largest_first", sizes: []int{10, 10, 10, 30}, count: 2, spread: []int{1, 1, 1, 1}, loads: []int{30, 30}},
 		{name: "small_ones_fill_in", sizes: []int{30, 30, 30, 30}, count: 4, spread: []int{1, 1, 1, 1}, loads: []int{30, 30, 30, 30}},
 		{name: "small_beside_large", sizes: []int{400, 5, 5, 5, 5}, count: 4, spread: []int{4, 1, 1, 1, 1}, loads: []int{105, 105, 105, 105}},
 		{name: "more_parts_than_mutants", sizes: []int{2}, count: 4, spread: []int{1}, loads: []int{0, 0, 0, 2}},

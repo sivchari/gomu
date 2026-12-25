@@ -434,3 +434,23 @@ func TestGitIntegration_GetChangedFilesSince_ShallowClone(t *testing.T) {
 		t.Error("expected merge-base based GetChangedFiles to fail on a shallow clone")
 	}
 }
+
+func TestGitIntegration_Head(t *testing.T) {
+	outside := t.TempDir()
+	if got := NewGitIntegration(outside).Head(); got != "" {
+		t.Errorf("Head() outside a repository = %q, want \"\"", got)
+	}
+
+	dir := t.TempDir()
+	runGit := initUnsignedRepo(t, dir)
+
+	if got := NewGitIntegration(dir).Head(); got != "" {
+		t.Errorf("Head() before the first commit = %q, want \"\"", got)
+	}
+
+	runGit("commit", "--allow-empty", "-m", "first")
+
+	if got, want := NewGitIntegration(dir).Head(), headSHA(t, dir); got != want {
+		t.Errorf("Head() = %q, want %q", got, want)
+	}
+}
