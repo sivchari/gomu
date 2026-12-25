@@ -12,6 +12,7 @@ import (
 
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/testenv"
 )
 
 // selfSignalTest ends its own process by a signal when Add is mutated, which
@@ -123,6 +124,10 @@ func TestReportedSignal(t *testing.T) {
 // of the compile check, as the OOM killer would: the mutant is not one that
 // does not compile, so it must not be stored as such.
 func TestRunMutation_CompileCheckKilledFromOutsideIsNoVerdict(t *testing.T) {
+	// The compiler must run to be killed: without -trimpath, no earlier build
+	// of the same sources in another directory answers in its place.
+	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
+
 	// The tool wrapper kills itself in place of compiling the package.
 	wrapper := filepath.Join(t.TempDir(), "kill-compile.sh")
 	script := "#!/bin/sh\ncase \"$1\" in *compile)\n" +

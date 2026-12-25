@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sivchari/gomu/internal/ci"
+	"github.com/sivchari/gomu/internal/testenv"
 )
 
 // binDir holds the gomu that the tests of the command run, once one of them
@@ -29,6 +30,7 @@ func TestMain(m *testing.M) {
 	// An empty value also replaces a token taken when this process started.
 	_ = os.Setenv(ci.TokenEnv, "")
 	ci.HideToken()
+	testenv.ShareBuilds()
 
 	code := m.Run()
 
@@ -48,12 +50,22 @@ var buildGomu = sync.OnceValues(func() (string, error) {
 	binDir = dir
 	bin := filepath.Join(dir, "gomu.exe")
 
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := buildSelf(bin).CombinedOutput(); err != nil {
 		return "", errors.New(string(out))
 	}
 
 	return bin, nil
 })
+
+// buildSelf returns the command that builds the gomu under test to bin. It
+// takes the GOFLAGS that the tests were started with: built with -trimpath,
+// gomu would not know its GOROOT and could not import the standard library.
+func buildSelf(bin string) *exec.Cmd {
+	cmd := exec.Command("go", "build", "-o", bin, ".")
+	cmd.Env = append(os.Environ(), "GOFLAGS="+testenv.OriginalGOFLAGS())
+
+	return cmd
+}
 
 // writeModule writes a module of the given files and returns its directory.
 func writeModule(t *testing.T, files map[string]string) string {
