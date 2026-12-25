@@ -25,6 +25,13 @@ var update = flag.Bool("update", false, "rewrite the files under testdata/ownbui
 const ownBuildHeader = "# What the tests print for each mutant built by itself: result, mutant, output.\n" +
 	"# Regenerate: go test ./internal/schemata -run '^TestOwnBuild_' -update\n"
 
+// The results a record can have.
+const (
+	recordPass    = "pass"
+	recordFail    = "fail"
+	recordNoBuild = "nobuild"
+)
+
 // ownBuildFixture is a module whose a.go is mutated and compared both ways.
 type ownBuildFixture struct {
 	// name is the file in testdata/ownbuild, without its extension.
@@ -113,13 +120,13 @@ type ownBuild struct {
 
 // line returns the record of b: the result and what was printed, around key.
 func (b ownBuild) line(key string) string {
-	status := "nobuild"
+	status := recordNoBuild
 
 	switch {
 	case b.built && b.ok:
-		status = "pass"
+		status = recordPass
 	case b.built:
-		status = "fail"
+		status = recordFail
 	}
 
 	return fmt.Sprintf("%s\t%s\t%s", status, key, strconv.Quote(b.lines))
@@ -166,13 +173,13 @@ func (f ownBuildFixture) recorded(t *testing.T, inputs []Input) map[int]ownBuild
 
 		status, rest, _ := strings.Cut(line, "\t")
 		key, quoted, _ := strings.Cut(rest, "\t")
-		printed, err := strconv.Unquote(quoted)
 
-		if _, twice := byKey[key]; err != nil || twice || status != "pass" && status != "fail" && status != "nobuild" {
+		printed, err := strconv.Unquote(quoted)
+		if _, twice := byKey[key]; err != nil || twice || status != recordPass && status != recordFail && status != recordNoBuild {
 			t.Fatalf("%s: bad or repeated line %q", f.path(), line)
 		}
 
-		byKey[key] = ownBuild{result: result{lines: printed, ok: status == "pass"}, built: status != "nobuild"}
+		byKey[key] = ownBuild{result: result{lines: printed, ok: status == recordPass}, built: status != recordNoBuild}
 	}
 
 	compared := f.compared(t, inputs)
