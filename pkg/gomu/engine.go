@@ -151,6 +151,8 @@ const (
 	formatConsole = "console"
 	// formatJSON is the Output that writes mutation-report.json.
 	formatJSON = "json"
+	// formatHTML is the Output that writes mutation-report.html.
+	formatHTML = "html"
 )
 
 // DefaultTimeout is the Timeout, in seconds, of a run that chooses none. It is
@@ -389,6 +391,12 @@ func (e *Engine) initializeCIComponents(opts *RunOptions) {
 		true, // enabled by default
 		threshold,
 	)
+
+	// The HTML report of a run lists every mutant, so the CI reporter leaves it
+	// alone and writes mutation-report.json, which the action reads, beside it.
+	if outputFormat == formatHTML {
+		outputFormat = formatJSON
+	}
 
 	// Initialize CI reporter
 	outputDir := "."
@@ -653,6 +661,12 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 // judge ends a run over all of its mutants: it writes the report and says
 // whether the run passes.
 func (e *Engine) judge(ctx context.Context, summary *report.Summary, outcome *outcome, opts *RunOptions, root string, start time.Time) error {
+	// Only mutation-report.json and the pull request comment say it, so a run
+	// without them does not read its sources again.
+	if opts.CIMode || opts.Output == formatJSON {
+		describeUndetected(summary.Results)
+	}
+
 	if err := e.reporter.Generate(summary); err != nil {
 		return fmt.Errorf("failed to generate report: %w", err)
 	}
@@ -1478,71 +1492,17 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 	return gateError(qualityResult, opts)
 }
 
-// convertToCISummary converts report.Summary to CI format.
+// convertToCISummary returns summary with the reports per file, and the counts
+// that follow from its results.
 func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
-	// Create file reports map
-	files := make(map[string]*report.FileReport)
+	converted := *summary
+	converted.Files = report.FileReports(summary.Results)
+	converted.TotalMutants = len(summary.Results)
+	converted.KilledMutants = 0
 
-	totalMutants := 0
-	killedMutants := 0
-
-	// Group results by file
-	fileResults := make(map[string][]mutation.Result)
-	for _, result := range summary.Results {
-		fileResults[result.Mutant.FilePath] = append(fileResults[result.Mutant.FilePath], result)
+	for _, file := range converted.Files {
+		converted.KilledMutants += file.KilledMutants
 	}
 
-	// Create file reports - only include files with actual mutations
-	for filePath, results := range fileResults {
-		// Skip files with no results (shouldn't happen but be defensive)
-		if len(results) == 0 {
-			continue
-		}
-
-		fileReport := &report.FileReport{
-			FilePath:      filePath,
-			TotalMutants:  len(results),
-			KilledMutants: 0,
-		}
-
-		for _, result := range results {
-			switch result.Status {
-			case mutation.StatusKilled:
-				fileReport.KilledMutants++
-				killedMutants++
-			case mutation.StatusNotCovered:
-				fileReport.NotCovered++
-			case mutation.StatusTimedOut:
-				fileReport.TimedOut++
-			case mutation.StatusError:
-				fileReport.Errors++
-			case mutation.StatusNotViable:
-				fileReport.NotViable++
-			}
-
-			totalMutants++
-		}
-
-		if fileReport.TotalMutants > 0 {
-			fileReport.MutationScore = report.MutationScore(report.ScoreInput{
-				Killed:    fileReport.KilledMutants,
-				TimedOut:  fileReport.TimedOut,
-				Total:     fileReport.TotalMutants,
-				NotViable: fileReport.NotViable,
-				Errors:    fileReport.Errors,
-			})
-			// Only add files with mutations to the report
-			files[filePath] = fileReport
-		}
-	}
-
-	return &report.Summary{
-		Files:         files,
-		TotalMutants:  totalMutants,
-		KilledMutants: killedMutants,
-		Duration:      summary.Duration,
-		Statistics:    summary.Statistics,
-
-		PackageFailures: summary.PackageFailures,
-	}
+	return &converted
 }
