@@ -188,6 +188,7 @@ func TestUndetected_Section_Unfolded(t *testing.T) {
 
 		got := collectUndetected(results).section(testSource, maxCommentBytes)
 		tag := map[bool]string{true: "<details open>\n", false: "<details>\n"}[want]
+
 		if !strings.Contains(got, tag) {
 			t.Errorf("%d survivors: no %q in:\n%s", count, tag, got)
 		}
