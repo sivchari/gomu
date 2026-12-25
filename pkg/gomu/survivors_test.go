@@ -484,11 +484,13 @@ func TestSurvivors_CheckCommandNamesTheModuleWhenRunFromElsewhere(t *testing.T) 
 	}
 }
 
-func TestSurvivors_AfterARunListsTheSurvivorAndRunOnlyChecksIt(t *testing.T) {
-	root := agentProject(t)
-	_, survivor := agentSurvivor(t, root)
+// checkSurvivorsListsTheSurvivor is a case of TestRunOnly_AfterAFullRun.
+func checkSurvivorsListsTheSurvivor(t *testing.T, project string, ran agentRun) {
+	t.Helper()
 
-	out, err := survivorsOf(t, root, "./...", "text")
+	survivor := ran.survivor
+
+	out, err := survivorsOf(t, project, "./...", "text")
 	if err != nil {
 		t.Fatal(err)
 	}

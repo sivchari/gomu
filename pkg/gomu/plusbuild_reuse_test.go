@@ -46,7 +46,7 @@ func TestRun_ReuseFollowsFunctionsBesideAPlusBuildFile(t *testing.T) {
 
 			editFile(t, project, tc.file, tc.old, tc.new)
 
-			requireRerun(t, runProject(t, project, &RunOptions{}), []string{tc.again}, []string{tc.kept})
+			requireRerun(t, planProject(t, project), []string{tc.again}, []string{tc.kept})
 		})
 	}
 }

@@ -59,8 +59,9 @@ type agentRun struct {
 	survivor results.Entry
 }
 
-// TestRunOnly_AfterAFullRun runs the fixture once and checks --only against
-// what that run stored, each case on a copy of its own.
+// TestRunOnly_AfterAFullRun runs the fixture once and checks --only, and what
+// survivors lists, against what that run stored, each case on a copy of its
+// own.
 func TestRunOnly_AfterAFullRun(t *testing.T) {
 	base := agentProject(t)
 
@@ -72,14 +73,13 @@ func TestRunOnly_AfterAFullRun(t *testing.T) {
 		name  string
 		check func(t *testing.T, project string, ran agentRun)
 	}{
+		{"survivors lists the survivor", checkSurvivorsListsTheSurvivor},
 		{"kills the mutant once a test catches it", checkOnlyKillsOnceCaught},
-		{"reports a survivor and fails with ErrMutantsRemain", checkOnlyReportsASurvivor},
+		{"reports a survivor, fails with ErrMutantsRemain and keeps the hashes", checkOnlyReportsASurvivor},
 		{"runs several mutants and names each result", checkOnlyRunsSeveral},
 		{"succeeds when all are killed", checkOnlyAllKilled},
 		{"rejects an unknown ID", checkOnlyRejectsAnUnknownID},
 		{"rejects a mutant that no longer exists", checkOnlyRejectsAGoneMutant},
-		{"keeps the hashes of the stored entries", checkOnlyKeepsHashes},
-		{"keeps what an updated verdict depends on", checkOnlyKeepsWhatTheVerdictDependsOn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.check(t, copyProject(t, base), ran)
@@ -91,6 +91,10 @@ func checkOnlyKillsOnceCaught(t *testing.T, project string, ran agentRun) {
 	t.Helper()
 
 	before, survivor := ran.all, ran.survivor
+
+	if survivor.Scope != results.ScopeFunction || len(survivor.Functions) == 0 {
+		t.Fatalf("the survivor of a run should follow functions: %+v", survivor)
+	}
 
 	testFile := filepath.Join(project, "limit", "limit_test.go")
 
@@ -129,6 +133,8 @@ func checkOnlyKillsOnceCaught(t *testing.T, project string, ran agentRun) {
 			t.Errorf("the entry of %s changed although it was not asked for:\nbefore %+v\nafter  %+v", after[i].ID, before[i], after[i])
 		}
 	}
+
+	requireVerdictDependencies(t, project, survivor)
 }
 
 func checkOnlyReportsASurvivor(t *testing.T, project string, ran agentRun) {
@@ -147,6 +153,16 @@ func checkOnlyReportsASurvivor(t *testing.T, project string, ran agentRun) {
 
 	if strings.Contains(out, "Processing") || strings.Contains(out, "Engine:") {
 		t.Errorf("the output carries the chatter of a full run:\n%s", out)
+	}
+
+	for _, e := range storedEntries(t, project) {
+		if e.InputHash == "" {
+			t.Errorf("%s has no input hash", e.ID)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(project, results.Dir, results.FileName)); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -255,47 +271,10 @@ func TestValidateOnly_RejectsOptionsThatContradictIt(t *testing.T) {
 	}
 }
 
-func checkOnlyKeepsHashes(t *testing.T, project string, ran agentRun) {
+// requireVerdictDependencies checks what the entry of survivor, which --only
+// has just updated to killed, depends on, and that a later run takes it over.
+func requireVerdictDependencies(t *testing.T, project string, survivor results.Entry) {
 	t.Helper()
-
-	survivor := ran.survivor
-
-	if _, err := runOnly(t, project, survivor.ID); !errors.Is(err, ErrMutantsRemain) {
-		t.Fatalf("err = %v", err)
-	}
-
-	for _, e := range storedEntries(t, project) {
-		if e.InputHash == "" {
-			t.Errorf("%s has no input hash", e.ID)
-		}
-	}
-
-	if _, err := os.Stat(filepath.Join(project, results.Dir, results.FileName)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func checkOnlyKeepsWhatTheVerdictDependsOn(t *testing.T, project string, ran agentRun) {
-	t.Helper()
-
-	survivor := ran.survivor
-
-	if survivor.Scope != results.ScopeFunction || len(survivor.Functions) == 0 {
-		t.Fatalf("the survivor of a run should follow functions: %+v", survivor)
-	}
-
-	testFile := filepath.Join(project, "limit", "limit_test.go")
-
-	src, err := os.ReadFile(testFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeFile(t, testFile, string(src)+agentBoundaryTest)
-
-	if out, err := runOnly(t, project, survivor.ID); err != nil {
-		t.Fatalf("run --only: %v\n%s", err, out)
-	}
 
 	var updated results.Entry
 

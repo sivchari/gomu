@@ -442,7 +442,8 @@ func sameStatuses(t *testing.T, got, want reuseRun) {
 }
 
 // TestRun_ReuseFollowsFunctions runs the fixture once and then makes changes to
-// copies of it, each of which says which mutants have to run again.
+// copies of it, each of which says which mutants have to run again. The cases
+// that only ask that are planned; the others run.
 func TestRun_ReuseFollowsFunctions(t *testing.T) {
 	base := funcProject(t)
 
@@ -473,7 +474,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 		editFile(t, project, "count.go", "// CountVerbose counts", "func Spare(x int) int {\n\treturn x + 1\n}\n\n// CountVerbose counts")
 
-		second := runProject(t, project, &RunOptions{})
+		second := planProject(t, project)
 		requireOK(t, second)
 
 		counts := rerun(second)
@@ -541,12 +542,17 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 		sameStatuses(t, second, fresh)
 	})
 
+	t.Run("a package variable changed reruns the package", func(t *testing.T) {
+		project := copyProject(t, base)
+
+		editFile(t, project, "point.go", "var limit = 10", "var limit = 5 + 5")
+
+		requireEverythingRerun(t, runProject(t, project, &RunOptions{}))
+	})
+
 	for name, change := range map[string]func(t *testing.T, project string){
 		"a method added to a type": func(t *testing.T, project string) {
 			editFile(t, project, "point.go", "var limit = 10", "func (p Point) Neg() Point {\n\treturn Point{-p.X, -p.Y}\n}\n\nvar limit = 10")
-		},
-		"a package variable changed": func(t *testing.T, project string) {
-			editFile(t, project, "point.go", "var limit = 10", "var limit = 5 + 5")
 		},
 		"an init function changed": func(t *testing.T, project string) {
 			editFile(t, project, "point.go", "registry[\"a\"] = 1", "registry[\"a\"] = 1\n\tregistry[\"b\"] = 2")
@@ -560,7 +566,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 			change(t, project)
 
-			requireEverythingRerun(t, runProject(t, project, &RunOptions{}))
+			requireEverythingRerun(t, planProject(t, project))
 		})
 	}
 
@@ -600,7 +606,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 		editFile(t, project, "dist.go", "\t\treturn 1\n", "\t\treturn 2 - 1\n")
 
-		second := runProject(t, project, &RunOptions{})
+		second := planProject(t, project)
 		requireRerun(t, second, []string{"Sign", "buildSquares", "init", ""}, nil)
 		requireFollowsTests(t, first, second, []string{"TestSign"}, false)
 	})

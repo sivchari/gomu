@@ -62,8 +62,8 @@ func TestRun_RejectsBadEngineOptions(t *testing.T) {
 }
 
 // runEngine runs mutation testing on a small project with the given engine
-// and returns the result of each mutant, by description and line.
-func runEngine(t *testing.T, engineName string, verify int) map[string]mutation.Result {
+// and returns the engine and the result of each mutant, by description and line.
+func runEngine(t *testing.T, engineName string, verify int) (*Engine, map[string]mutation.Result) {
 	t.Helper()
 
 	project := t.TempDir()
@@ -132,41 +132,44 @@ func TestClamp(t *testing.T) {
 		byDescription[key] = r
 	}
 
-	return byDescription
+	return engine, byDescription
 }
 
-// TestRun_EnginesProduceTheSameResults runs a project with each engine, and
-// with --verify, and compares what is recorded for every mutant.
+// TestRun_EnginesProduceTheSameResults runs a project with each engine, the
+// schemata one with --verify, and compares what is recorded for every mutant.
+// Without a mismatch --verify replaces no result, so those compared are the
+// schemata engine's own.
 func TestRun_EnginesProduceTheSameResults(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
 
-	overlay := runEngine(t, "overlay", 0)
-	schemata := runEngine(t, "schemata", 0)
-	verified := runEngine(t, "schemata", 3)
+	_, overlay := runEngine(t, "overlay", 0)
+	verified, schemata := runEngine(t, "schemata", 3)
 
 	if len(overlay) == 0 {
 		t.Fatal("no mutant was recorded")
 	}
 
+	if stats := verified.executor.Stats(); stats.Verified != 3 || stats.Mismatches != 0 {
+		t.Errorf("--verify=3 verified %d mutants with %d mismatches, want 3 and none", stats.Verified, stats.Mismatches)
+	}
+
 	switched := 0
 
 	for key, want := range overlay {
-		for name, got := range map[string]map[string]mutation.Result{"schemata": schemata, "schemata with verify": verified} {
-			r, ok := got[key]
-			if !ok {
-				t.Errorf("%s: %q is missing", name, key)
+		r, ok := schemata[key]
+		if !ok {
+			t.Errorf("schemata: %q is missing", key)
 
-				continue
-			}
-
-			if r.Status != want.Status {
-				t.Errorf("%s: %q is %s, the overlay says %s", name, key, r.Status, want.Status)
-			}
+			continue
 		}
 
-		if schemata[key].Engine == "schemata" {
+		if r.Status != want.Status {
+			t.Errorf("schemata: %q is %s, the overlay says %s", key, r.Status, want.Status)
+		}
+
+		if r.Engine == "schemata" {
 			switched++
 		}
 
