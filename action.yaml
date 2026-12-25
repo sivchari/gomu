@@ -186,14 +186,14 @@ runs:
 
     # gomu reuses a mutant's result when its package is unchanged, so the results
     # of the last run are restored before this one and saved after it. A key
-    # that is new for every run makes the cache always save the latest results.
+    # that is new for every attempt lets each of them save its results.
     # A part prefers what the merge job saved, which has every part's results,
     # then its own.
-    - name: Cache mutation results
-      uses: actions/cache@v3
+    - name: Restore mutation results
+      uses: actions/cache/restore@v4
       with:
         path: ${{ inputs.working-directory }}/.gomu
-        key: ${{ steps.names.outputs.cache }}${{ github.run_id }}
+        key: ${{ steps.names.outputs.cache }}${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
           ${{ steps.names.outputs.merged }}
           ${{ steps.names.outputs.own }}
@@ -265,6 +265,15 @@ runs:
         GITHUB_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
     
+    # Also after a run that failed the gate, was cancelled or hit the time limit:
+    # gomu stores each verdict as it is found, so the next run goes on from there.
+    - name: Save mutation results
+      if: ${{ always() && steps.mutation-test.outcome != 'skipped' }}
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ inputs.working-directory }}/.gomu
+        key: ${{ steps.names.outputs.cache }}${{ github.run_id }}-${{ github.run_attempt }}
+
     - name: Upload mutation report
       if: ${{ inputs.upload-artifacts == 'true' && always() }}
       uses: actions/upload-artifact@v4
