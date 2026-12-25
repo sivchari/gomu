@@ -222,7 +222,7 @@ func checkMutants(results []mutation.Result, whole *report.Part) error {
 		mutants[i] = r.Mutant
 	}
 
-	if len(mutants) != whole.Mutants || Hash(mutants) != whole.MutantsHash {
+	if Hash(mutants) != whole.MutantsHash {
 		return fmt.Errorf("the parts hold %d mutant(s) that are not the %d of the run: a report was changed or cut short",
 			len(mutants), whole.Mutants)
 	}

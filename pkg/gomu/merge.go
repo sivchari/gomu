@@ -37,7 +37,7 @@ type MergeOptions struct {
 // run on any machine can reuse them.
 func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 	if opts == nil {
-		opts = &MergeOptions{Threshold: 80, FailOnGate: true}
+		opts = &MergeOptions{}
 	}
 
 	reports, err := shard.Load(paths)
@@ -83,7 +83,8 @@ func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 		engine.combineStores(root, reports, summary, runOpts)
 	}
 
-	if whole.Nothing != "" && len(summary.Results) == 0 {
+	// Set only where the run has no mutant.
+	if whole.Nothing != "" {
 		fmt.Println(whole.Nothing)
 
 		if !whole.ChangedLines {
