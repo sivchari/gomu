@@ -4,6 +4,7 @@ package execution
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"syscall"
@@ -152,7 +153,8 @@ func TestRunAll_APackageThatHoldsMuchMemoryKeepsItsVerdicts(t *testing.T) {
 	}
 }
 
-// deadlockTest blocks for ever, with a child running, when Add is mutated.
+// deadlockTest blocks for ever, with a child running, when Add is mutated. It
+// is a format whose verb takes the directory that gets the pids.
 const deadlockTest = `package m
 
 import (
@@ -172,7 +174,7 @@ func TestAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	dir := os.Getenv("GOMU_HANG_DIR")
+	dir := %q
 	_ = os.WriteFile(dir+"/test.pid", []byte(strconv.Itoa(os.Getpid())), 0o600)
 	_ = os.WriteFile(dir+"/child.pid", []byte(strconv.Itoa(child.Process.Pid)), 0o600)
 
@@ -182,12 +184,17 @@ func TestAdd(t *testing.T) {
 `
 
 func TestRunAll_ADeadlockEndsAtTheTimeLimit(t *testing.T) {
+	// Both modes spend their time waiting for the limit, so they wait at once.
+	t.Parallel()
+
 	for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
 		t.Run(string(mode), func(t *testing.T) {
-			hangDir := t.TempDir()
-			t.Setenv("GOMU_HANG_DIR", hangDir)
+			t.Parallel()
 
-			bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": deadlockTest}, "a.go")
+			hangDir := t.TempDir()
+			test := fmt.Sprintf(deadlockTest, hangDir)
+
+			bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": test}, "a.go")
 
 			i := mutantAt(t, mutants, hangSrc, "func Add", "+", "-")
 
