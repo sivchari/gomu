@@ -74,7 +74,7 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 		t.Errorf("files = %v", got["files"])
 	}
 
-	if got["qualityGatePassed"] != false || got["qualityGateReason"] != "why" {
+	if passed, ok := got["qualityGatePassed"].(bool); !ok || passed || got["qualityGateReason"] != "why" {
 		t.Errorf("quality gate = %v, %v", got["qualityGatePassed"], got["qualityGateReason"])
 	}
 

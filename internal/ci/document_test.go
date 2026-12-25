@@ -61,7 +61,9 @@ func TestReporter_generateJSONReport_Document(t *testing.T) {
 				t.Errorf("results = %v", got["results"])
 			}
 
-			at, err := time.Parse(time.RFC3339, got["timestamp"].(string))
+			text, _ := got["timestamp"].(string)
+
+			at, err := time.Parse(time.RFC3339, text)
 			if err != nil || at.IsZero() || (!tt.timestamp.IsZero() && !at.Equal(tt.timestamp)) {
 				t.Errorf("timestamp = %v, %v", got["timestamp"], err)
 			}
