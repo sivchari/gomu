@@ -12,6 +12,7 @@ import (
 
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
+	"github.com/sivchari/gomu/internal/results"
 	"github.com/sivchari/gomu/internal/shard"
 )
 
@@ -158,6 +159,19 @@ func runEveryPart(t *testing.T, dir string, count int, want map[string]string) s
 	wantStored := storedIDs(t, dir)
 	wholeStore := filepath.Join(t.TempDir(), "results.json")
 	copyFile(t, stored, wholeStore)
+
+	// With the results CI restores comes one of a mutant that is no longer
+	// generated, which a part drops as a run on one machine does.
+	restored, err := results.Open(wholeStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	restored.Put([]results.Entry{{ID: "gone", File: "big/big.go", Status: mutation.StatusKilled, MinimalSet: true}})
+
+	if err := restored.Save(); err != nil {
+		t.Fatal(err)
+	}
 
 	reports := t.TempDir()
 	parts := make(map[string]string)
