@@ -30,6 +30,7 @@ func TestParse(t *testing.T) {
 		{in: "/4", wantErr: true},
 		{in: "1/4/2", wantErr: true},
 		{in: "1/99999999999999999999", wantErr: true},
+		{in: "99999999999999999999/99999999999999999999", wantErr: true},
 		{in: "", wantErr: true},
 	}
 
