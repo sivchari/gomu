@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/testenv"
 )
 
 // fixedDirTest makes a directory of a fixed name in the package directory and
@@ -231,7 +232,8 @@ func TestAdd(t *testing.T) {
 // source file, which it finds by runtime.Caller: the copy does not hold that
 // write, and the run says so.
 func TestRunAll_TestsThatWriteByFullPathRunOneAtATime(t *testing.T) {
-	t.Parallel()
+	// With -trimpath, runtime.Caller gives no full path to write by.
+	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
 
 	test := `package m
 

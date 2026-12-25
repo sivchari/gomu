@@ -56,7 +56,7 @@ func TestRun_SignalLeavesNoTestProcess(t *testing.T) {
 	}
 
 	bin := filepath.Join(t.TempDir(), "gomu")
-	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+	if out, err := buildSelf(bin).CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 
