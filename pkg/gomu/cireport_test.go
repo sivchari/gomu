@@ -117,6 +117,7 @@ func TestJudge_DescribesForTheReportsThatSayIt(t *testing.T) {
 func TestInitializeGitHubIntegration_SetsTheSource(t *testing.T) {
 	t.Setenv("CI_MODE", "true")
 	t.Setenv("GITHUB_PR_NUMBER", "5")
+	t.Setenv("GOMU_GITHUB_TOKEN", "")
 	t.Setenv("GITHUB_TOKEN", "token")
 	t.Setenv("GITHUB_REPOSITORY", "o/r")
 
@@ -141,5 +142,61 @@ func TestConvertToCISummary_CountsKilledFromResults(t *testing.T) {
 
 	if got.TotalMutants != 2 || got.KilledMutants != 1 || len(got.Results) != 2 {
 		t.Errorf("total, killed, results = %d, %d, %d", got.TotalMutants, got.KilledMutants, len(got.Results))
+	}
+}
+
+func TestInitializeGitHubIntegration_Token(t *testing.T) {
+	// Leaves no token behind for the tests that follow.
+	t.Cleanup(func() {
+		_ = os.Setenv("GOMU_GITHUB_TOKEN", "")
+
+		ci.HideToken()
+	})
+
+	tests := []struct {
+		name   string
+		own    string
+		shared string
+		want   string
+	}{
+		{name: "its own token comes first", own: "for-gomu", shared: "users-own", want: "for-gomu"},
+		{name: "GITHUB_TOKEN without one", shared: "users-own", want: "users-own"},
+		{name: "its own token alone", own: "for-gomu", want: "for-gomu"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CI_MODE", "true")
+			t.Setenv("GITHUB_PR_NUMBER", "5")
+			t.Setenv("GITHUB_REPOSITORY", "o/r")
+			t.Setenv("GOMU_GITHUB_TOKEN", tt.own)
+			t.Setenv("GITHUB_TOKEN", tt.shared)
+
+			want := ci.NewGitHubIntegration(tt.want, "o/r", 5)
+			want.SetSource(ci.SourceFromEnv("o/r"))
+
+			// A process may run gomu more than once.
+			for run := 1; run <= 2; run++ {
+				e := &Engine{}
+				e.initializeGitHubIntegration(&RunOptions{})
+
+				if !reflect.DeepEqual(e.github, want) {
+					t.Errorf("run %d does not use %q", run, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// A program that uses this package may set the token at any time.
+func TestNewEngine_HidesGomuToken(t *testing.T) {
+	t.Setenv("GOMU_GITHUB_TOKEN", "for-gomu")
+
+	if _, err := NewEngine(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := os.LookupEnv("GOMU_GITHUB_TOKEN"); ok {
+		t.Error("GOMU_GITHUB_TOKEN is still in the environment, for what gomu starts to inherit")
 	}
 }

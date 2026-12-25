@@ -312,7 +312,14 @@ func SupportedMutators() []MutatorInfo {
 }
 
 // NewEngine creates a new mutation testing engine.
+//
+// It removes GOMU_GITHUB_TOKEN from the environment of the process, as
+// importing this package does, so that the tests and mutants an engine runs do
+// not get it. Its value is kept for the pull request comment of CI mode.
 func NewEngine(opts *RunOptions) (*Engine, error) {
+	// For a program that set the variable after it started.
+	ci.HideToken()
+
 	// Create analyzer without ignore parser - it will be set later in Run
 	analyzer, err := analysis.New(analysis.WithIncludeGenerated(opts != nil && opts.IncludeGenerated))
 	if err != nil {
@@ -413,7 +420,7 @@ func (e *Engine) initializeGitHubIntegration(opts *RunOptions) {
 		return
 	}
 
-	token := os.Getenv("GITHUB_TOKEN")
+	token := ci.Token()
 	repo := os.Getenv("GITHUB_REPOSITORY")
 
 	if token != "" && repo != "" {

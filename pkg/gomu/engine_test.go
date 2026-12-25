@@ -196,7 +196,7 @@ func TestInitializeCIComponents(t *testing.T) {
 			// restores whatever ambient value a key had (e.g. GITHUB_REPOSITORY
 			// is always set on real GitHub Actions runners), unlike
 			// os.Unsetenv, so a prior subtest's value could otherwise leak in.
-			for _, k := range []string{"CI_MODE", "GITHUB_PR_NUMBER", "GITHUB_TOKEN", "GITHUB_REPOSITORY"} {
+			for _, k := range []string{"CI_MODE", "GITHUB_PR_NUMBER", "GOMU_GITHUB_TOKEN", "GITHUB_TOKEN", "GITHUB_REPOSITORY"} {
 				t.Setenv(k, "")
 			}
 
