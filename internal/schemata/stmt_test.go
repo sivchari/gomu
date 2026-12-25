@@ -358,28 +358,23 @@ type ownBuildResult struct {
 	original string
 }
 
-// compareWithOwnBuilds rewrites the module of src and test, and runs every
-// switched mutant of a.go that include accepts twice, switched on in the one
-// build and built by itself, comparing what the tests print.
-func compareWithOwnBuilds(t *testing.T, src, test string, include func(Input) bool) ownBuildResult {
+// compareWithOwnBuilds rewrites the module of f, and runs every switched mutant
+// that f compares with it switched on in the one build, comparing what the tests
+// print with what was recorded for the mutant built by itself.
+func compareWithOwnBuilds(t *testing.T, f ownBuildFixture) ownBuildResult {
 	t.Helper()
 
-	return compareWithOwnBuildsIn(t, testGoMod, src, test, include)
-}
+	_, dir, inputs, plan := buildPlan(t, f.files())
 
-// compareWithOwnBuildsIn is compareWithOwnBuilds for the module with go.mod.
-func compareWithOwnBuildsIn(t *testing.T, goMod, src, test string, include func(Input) bool) ownBuildResult {
-	t.Helper()
-
-	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": src, "a_test.go": test, "go.mod": goMod})
-
-	return comparePlan(t, src, dir, inputs, plan, include)
+	return comparePlan(t, f, dir, inputs, plan)
 }
 
 // comparePlan is compareWithOwnBuilds for a plan that is already built of the
-// package at dir, whose a.go holds src.
-func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, include func(Input) bool) ownBuildResult {
+// package at dir, which holds the module of f.
+func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, plan *Plan) ownBuildResult {
 	t.Helper()
+
+	recorded := f.recorded(t, inputs)
 
 	install(t, plan)
 
@@ -402,11 +397,7 @@ func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, incl
 
 	jobs := make([]job, 0, len(inputs))
 
-	for _, in := range inputs {
-		if !include(in) || filepath.Base(in.Path) != "a.go" {
-			continue
-		}
-
+	for _, in := range f.compared(t, inputs) {
 		id, ok := plan.ID[in.Index]
 		if !ok {
 			res.reasons[in.Mutant.Type] = append(res.reasons[in.Mutant.Type], plan.Fallback[in.Index])
@@ -430,8 +421,8 @@ func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, incl
 		wg.Go(func() {
 			defer func() { <-buildSlots }()
 
-			theirs, built := runOverlayWay(t, dir, src, j.in)
-			if !built {
+			theirs := recorded[j.in.Index]
+			if !theirs.built {
 				// Not a mutant the executor would run: it is NOT_VIABLE
 				// before any engine is asked.
 				return
@@ -478,12 +469,13 @@ func comparePlan(t *testing.T, src, dir string, inputs []Input, plan *Plan, incl
 }
 
 // TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds runs every mutant
-// that removes code or replaces a literal twice, switched on in the one build
-// and built by itself, and compares what the tests print.
+// that removes code or replaces a literal switched on in the one build, and
+// compares what the tests print with what was recorded for the mutant built by
+// itself.
 func TestBuild_StatementAndLiteralMutantsActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	res := compareWithOwnBuilds(t, stmtSrc, stmtTest, func(in Input) bool { return stmtTypes[in.Mutant.Type] })
+	res := compareWithOwnBuilds(t, statementsAndLiterals)
 
 	for typ := range stmtTypes {
 		if res.switched[typ] == 0 {

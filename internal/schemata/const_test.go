@@ -171,16 +171,12 @@ var constExprTypes = map[string]bool{
 }
 
 // TestBuild_ConstantExpressionsActLikeTheirOwnBuilds runs every mutant of a
-// constant expression twice, switched on in the one
-// build and built by itself, and compares what the tests print.
+// constant expression switched on in the one build, and compares what the tests
+// print with what was recorded for the mutant built by itself.
 func TestBuild_ConstantExpressionsActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	vars := lineOf(t, constExprSrc, "var zero, one")
-
-	res := compareWithOwnBuilds(t, constExprSrc, constExprTest, func(in Input) bool {
-		return constExprTypes[in.Mutant.Type] && in.Mutant.Line != vars
-	})
+	res := compareWithOwnBuilds(t, constExpressions)
 
 	// The shapes that are switched in place.
 	for _, tc := range []struct{ needle, original, mutated string }{

@@ -248,14 +248,12 @@ func TestAll(t *testing.T) {
 `
 
 // TestBuild_SwitchBodiesActLikeTheirOwnBuilds runs every mutant that empties
-// the body of a switch or select twice, switched on in the one build and built
-// by itself, and compares what the tests print.
+// the body of a switch or select switched on in the one build, and compares
+// what the tests print with what was recorded for the mutant built by itself.
 func TestBuild_SwitchBodiesActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	res := compareWithOwnBuilds(t, switchBodySrc, switchBodyTest, func(in Input) bool {
-		return in.Mutant.Type == typeEmptyBlock
-	})
+	res := compareWithOwnBuilds(t, switchBodies)
 
 	// The body of every switch is switched, but for the shapes that cannot be.
 	f, err := parser.ParseFile(token.NewFileSet(), "a.go", switchBodySrc, parser.SkipObjectResolution)
