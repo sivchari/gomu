@@ -242,7 +242,8 @@ runs:
           mutation_score=$(jq -r '.mutationScore // "n/a"' mutation-report.json)
           total_mutants=$(jq -r '.totalMutants // 0' mutation-report.json)
           killed_mutants=$(jq -r '.killedMutants // 0' mutation-report.json)
-          survived_mutants=$(jq -r '.survivedMutants // 0' mutation-report.json)
+          # The report of a part keeps the count under statistics.
+          survived_mutants=$(jq -r '.survivedMutants // .statistics.survived // 0' mutation-report.json)
           
           echo "mutation-score=$mutation_score" >> $GITHUB_OUTPUT
           echo "total-mutants=$total_mutants" >> $GITHUB_OUTPUT
@@ -274,10 +275,8 @@ runs:
       uses: actions/upload-artifact@v4
       with:
         name: ${{ steps.names.outputs.artifact }}
-        # A job that is run again uploads under the same name, and "gomu merge"
-        # takes the stored results of each part from the hidden directory.
+        # A job that is run again uploads under the same name.
         overwrite: ${{ inputs.shard != '' }}
-        include-hidden-files: ${{ inputs.shard != '' }}
         path: |
           ${{ inputs.working-directory }}/mutation-report.html
           ${{ inputs.working-directory }}/mutation-report.json
