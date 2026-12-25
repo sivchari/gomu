@@ -116,36 +116,33 @@ func summaryScore(summary *report.Summary) float64 {
 	})
 }
 
-// generateJSONReport generates a JSON report.
+// generateJSONReport writes mutation-report.json: the document of the run with
+// the verdict of the quality gate.
 func (r *Reporter) generateJSONReport(summary *report.Summary, qualityResult *QualityGateResult) error {
-	data := map[string]any{
-		"totalMutants":    summary.TotalMutants,
-		"killedMutants":   summary.KilledMutants,
-		"survivedMutants": summary.Statistics.Survived,
-		"files":           summary.Files,
-		"timestamp":       time.Now(),
+	doc := report.NewDocument(summary)
+
+	// A run without a file to mutate has no time of its own.
+	if doc.Timestamp.IsZero() {
+		doc.Timestamp = time.Now()
 	}
 
 	// Add quality gate results if available
 	if qualityResult != nil {
-		data["mutationScore"] = qualityResult.MutationScore
-		data["qualityGatePassed"] = qualityResult.Pass
-		data["qualityGateReason"] = qualityResult.Reason
+		doc.MutationScore = &qualityResult.MutationScore
+		doc.QualityGatePassed = qualityResult.Pass
+		doc.QualityGateReason = qualityResult.Reason
 	} else {
-		data["mutationScore"] = summaryScore(summary)
-		data["qualityGatePassed"] = "N/A"
-		data["qualityGateReason"] = noQualityGateMessage
+		score := summaryScore(summary)
+		doc.MutationScore = &score
+		doc.QualityGatePassed = "N/A"
+		doc.QualityGateReason = noQualityGateMessage
 	}
 
 	if qualityResult != nil && qualityResult.NoScore {
-		data["mutationScore"] = nil
+		doc.MutationScore = nil
 	}
 
-	if len(summary.PackageFailures) > 0 {
-		data["packageFailures"] = summary.PackageFailures
-	}
-
-	jsonData, err := json.MarshalIndent(data, "", "  ")
+	jsonData, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON: %w", err)
 	}

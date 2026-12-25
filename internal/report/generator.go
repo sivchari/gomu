@@ -53,6 +53,7 @@ type FileReport struct {
 	FilePath      string `json:"filePath"`
 	TotalMutants  int    `json:"totalMutants"`
 	KilledMutants int    `json:"killedMutants"`
+	Survived      int    `json:"survived"`
 	TimedOut      int    `json:"timedOut"`
 	Errors        int    `json:"errors"`
 	NotViable     int    `json:"notViable"`
@@ -246,7 +247,7 @@ func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
 }
 
 func (g *Generator) generateJSON(summary *Summary) error {
-	data, err := json.MarshalIndent(summary, "", "  ")
+	data, err := json.MarshalIndent(NewDocument(summary), "", "  ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal summary: %w", err)
 	}

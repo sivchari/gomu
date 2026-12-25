@@ -117,8 +117,11 @@ func (m Mutant) MutatorLabel() string {
 
 // Result represents the result of testing a mutant.
 type Result struct {
-	Mutant        Mutant     `json:"mutant"`
-	Status        Status     `json:"status"`
+	Mutant Mutant `json:"mutant"`
+	Status Status `json:"status"`
+	// Change says in words what the mutant does, for the reports. It is set
+	// for the mutants the tests did not catch.
+	Change        string     `json:"change,omitempty"`
 	Output        string     `json:"output,omitempty"`
 	Error         string     `json:"error,omitempty"`
 	ExecutionTime int64      `json:"executionTime,omitempty"` // Execution time in milliseconds

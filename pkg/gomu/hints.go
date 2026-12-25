@@ -5,10 +5,12 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"os"
 	"slices"
 	"strings"
 
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/report"
 )
 
 // hint is what `gomu survivors` says about a mutant in words.
@@ -63,8 +65,31 @@ func hintFor(src []byte, m mutation.Mutant, function string) hint {
 	}
 
 	return hint{
-		change:  fmt.Sprintf("`%s` became `%s`.", shorten(m.Original), shorten(m.Mutated)),
+		change:  fmt.Sprintf("%s became %s.", code(shorten(m.Original)), code(shorten(m.Mutated))),
 		missing: "no test checks this change.",
+	}
+}
+
+// describeUndetected sets Change of every result that the tests did not catch,
+// in the words of Survivors, from the source of its file.
+func describeUndetected(results []mutation.Result) {
+	sources := make(map[string][]byte)
+
+	for i := range results {
+		r := &results[i]
+		if r.Status != mutation.StatusSurvived && r.Status != mutation.StatusNotCovered {
+			continue
+		}
+
+		src, ok := sources[r.Mutant.FilePath]
+		if !ok {
+			// A file that cannot be read leaves a hint that names what the
+			// mutant changes.
+			src, _ = os.ReadFile(r.Mutant.FilePath)
+			sources[r.Mutant.FilePath] = src
+		}
+
+		r.Change = hintFor(src, r.Mutant, r.Mutant.Function).change
 	}
 }
 
@@ -126,7 +151,7 @@ func (r *sourceReader) raw(from, to int) string {
 	return string(r.src[from:to])
 }
 
-func code(s string) string { return "`" + s + "`" }
+func code(s string) string { return report.CodeSpan(s) }
 
 // describe returns the hint for the kind of m.
 func (r *sourceReader) describe(m mutation.Mutant, function string) (hint, bool) {
