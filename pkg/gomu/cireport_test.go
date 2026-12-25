@@ -82,6 +82,7 @@ func TestJudge_DescribesForTheReportsThatSayIt(t *testing.T) {
 	}{
 		{name: "ci", opts: RunOptions{CIMode: true, Output: formatConsole}, want: "`<` became `<=`."},
 		{name: "json", opts: RunOptions{Output: formatJSON}, want: "`<` became `<=`."},
+		{name: "ci with json, as the action runs", opts: RunOptions{CIMode: true, Output: formatJSON}, want: "`<` became `<=`."},
 		{name: "console", opts: RunOptions{Output: formatConsole}},
 	}
 
