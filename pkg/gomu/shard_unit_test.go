@@ -448,6 +448,7 @@ func TestStorePackage_AndRefreshReused(t *testing.T) {
 	// Without a store there is nothing to do.
 	engine := &Engine{}
 	engine.refreshReused(&reusePlan{packages: []*packageRun{{inputs: sampleInputs()}}}, "", false)
+	engine.refreshReused(&reusePlan{packages: []*packageRun{{inputs: sampleInputs()}}, partial: true}, "", false)
 	engine.storePackage(&packageRun{inputs: sampleInputs()}, &reusePlan{}, "", false)
 }
 
