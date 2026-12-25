@@ -135,7 +135,11 @@ func NewInputHasher(dir string, buildFlags, env []string, options string) (*Inpu
 
 // list reads the packages under dir and everything they are built from.
 func (h *InputHasher) list(dir string, buildFlags, env []string) error {
-	args := append([]string{"list", "-e", "-test", "-deps", "-json=" + listFields}, buildFlags...)
+	// The generated test mains are main packages, which the go command would
+	// otherwise stamp with the repository's state, at the cost of several git
+	// commands over the whole repository; nothing here reads the stamp. A
+	// -buildvcs of the caller comes later and so wins.
+	args := append([]string{"list", "-e", "-test", "-deps", "-buildvcs=false", "-json=" + listFields}, buildFlags...)
 	args = append(args, "./...")
 
 	cmd := exec.Command("go", args...)

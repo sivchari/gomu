@@ -208,6 +208,34 @@ func writeModuleFile(t *testing.T, path, content string) {
 	}
 }
 
+// Listing the inputs must not ask git about the repository: every run would pay
+// for a status of the whole of it.
+func TestNewInputHasher_ListsWithoutVCSStamping(t *testing.T) {
+	root := hashModule(t)
+	// A directory named .git is what makes the go command stamp a main package.
+	if err := os.Mkdir(filepath.Join(root, ".git"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	bin := t.TempDir()
+	called := filepath.Join(bin, "called")
+	writeModuleFile(t, filepath.Join(bin, "git"), "#!/bin/sh\necho \"$@\" >>\""+called+"\"\nexit 1\n")
+
+	if err := os.Chmod(filepath.Join(bin, "git"), 0o700); err != nil { //nolint:gosec // The test runs it.
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := NewInputHasher(root, nil, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := os.ReadFile(called); err == nil {
+		t.Errorf("git was run:\n%s", got)
+	}
+}
+
 func TestInputHasher_UnknownDirectoryHasNoHash(t *testing.T) {
 	root := hashModule(t)
 
