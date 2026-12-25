@@ -368,7 +368,7 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 	fmt.Fprintf(&buf, "**Errors:** %d\n", actualErrors)
 	fmt.Fprintf(&buf, "**Killed:** %d\n", actualKilledMutants)
 
-	if summary != nil && summary.Statistics.Survived > 0 {
+	if summary.Statistics.Survived > 0 {
 		fmt.Fprintf(&buf, "**Survived:** %d\n", summary.Statistics.Survived)
 	}
 
@@ -383,10 +383,8 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 
 	footer := "---\n*" + commentFooter + "*"
 
-	if summary != nil {
-		u := collectUndetected(summary.Results)
-		buf.WriteString(u.section(g.source, maxCommentBytes-buf.Len()-len(table)-len(footer)))
-	}
+	u := collectUndetected(summary.Results)
+	buf.WriteString(u.section(g.source, maxCommentBytes-buf.Len()-len(table)-len(footer)))
 
 	buf.WriteString(table)
 	buf.WriteString(footer)
