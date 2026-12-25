@@ -88,10 +88,12 @@ func TestMerge(t *testing.T) {
 
 	root := unitModule(t)
 	reports, scratch := t.TempDir(), t.TempDir()
+	// A file outside the module keeps the absolute name the parts report.
+	outside := filepath.ToSlash(filepath.Join(t.TempDir(), "o.go"))
 	writeParts(t, reports, []mutation.Result{
 		decided("m1", "p/a.go", 3, mutation.StatusKilled),
 		decided("m2", "p/a.go", 4, mutation.StatusSurvived),
-		decided("m3", "p/a.go", 5, mutation.StatusKilled),
+		decided("m3", outside, 5, mutation.StatusKilled),
 	}, [][]int{{0, 2}, {1}}, nil)
 	t.Setenv("TMPDIR", scratch)
 
@@ -110,10 +112,16 @@ func TestMerge(t *testing.T) {
 		t.Fatalf("merge: %v\n%s", err, out)
 	}
 
+	inside := filepath.Join(root, "p", "a.go")
+	want := map[string]string{"m1": inside, "m2": inside, "m3": outside}
+
+	got := make(map[string]string)
 	for _, r := range readReport(t).Results {
-		if want := filepath.Join(root, "p", "a.go"); r.Mutant.FilePath != want {
-			t.Errorf("file of %s = %q, want %q", r.Mutant.ID, r.Mutant.FilePath, want)
-		}
+		got[r.Mutant.ID] = r.Mutant.FilePath
+	}
+
+	if !maps.Equal(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
 	}
 
 	if left, err := os.ReadDir(scratch); err != nil || len(left) != 0 {
