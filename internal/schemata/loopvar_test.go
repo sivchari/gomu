@@ -392,9 +392,10 @@ func TestAll(t *testing.T) {
 `
 
 // TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds runs every
-// mutant of sites that span lines in the one build and built by itself, in a
-// module older than Go 1.22 whose compiler cannot take a line directive, and
-// checks that the rewrite has the lines of the original.
+// mutant of sites that span lines in the one build, in a module older than Go
+// 1.22 whose compiler cannot take a line directive, compares it with what was
+// recorded for the mutant built by itself, and checks that the rewrite has the
+// lines of the original.
 func TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
@@ -411,7 +412,7 @@ func TestBuild_MultiLineSitesKeepTheirLinesAndActLikeTheirOwnBuilds(t *testing.T
 		t.Errorf("%d line directives, want none:\n%s", directives, out)
 	}
 
-	res := comparePlan(t, multiLineSrc, dir, inputs, plan, func(Input) bool { return true })
+	res := comparePlan(t, multiLineSites, dir, inputs, plan)
 	if len(res.switched) == 0 {
 		t.Fatal("no mutant was switched")
 	}

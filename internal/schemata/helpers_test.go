@@ -14,8 +14,8 @@ import (
 const testGoMod = "module example.com/m\n\ngo 1.22\n"
 
 // fixtureTimeLimit is how long the tests of a fixture may run. They take
-// milliseconds, so it only ends the mutants that loop or block for good, which
-// the comparing tests wait for twice each.
+// milliseconds, so it only ends the mutants that loop or block for good, each
+// of which a comparing test waits for and its reference test waits for again.
 const fixtureTimeLimit = "3s"
 
 // buildSlots bounds the fixture builds that the parallel tests run at once,
