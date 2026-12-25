@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"context"
 	"fmt"
 	"io/fs"
 	"os"
@@ -248,19 +247,35 @@ var overlayParts = map[string]overlayPart{
 }
 
 func TestSchemata_MatchesOverlay_Statements(t *testing.T) {
-	matchOverlay(t, overlayParts["statements"])
+	matchOverlay(t, "statements")
 }
 
 func TestSchemata_MatchesOverlay_Operators(t *testing.T) {
-	matchOverlay(t, overlayParts["operators"])
+	matchOverlay(t, "operators")
 }
 
 func TestSchemata_MatchesOverlay_Loops(t *testing.T) {
-	matchOverlay(t, overlayParts["loops"])
+	matchOverlay(t, "loops")
 }
 
 func TestSchemata_MatchesOverlay_Conditions(t *testing.T) {
-	matchOverlay(t, overlayParts["conditions"])
+	matchOverlay(t, "conditions")
+}
+
+func TestOverlay_Statements(t *testing.T) {
+	checkOverlay(t, diffRun(t, "statements"))
+}
+
+func TestOverlay_Operators(t *testing.T) {
+	checkOverlay(t, diffRun(t, "operators"))
+}
+
+func TestOverlay_Loops(t *testing.T) {
+	checkOverlay(t, diffRun(t, "loops"))
+}
+
+func TestOverlay_Conditions(t *testing.T) {
+	checkOverlay(t, diffRun(t, "conditions"))
 }
 
 // TestSchemata_OverlayPartsCoverTheFixture checks that every package of the
@@ -302,10 +317,8 @@ func TestSchemata_OverlayPartsCoverTheFixture(t *testing.T) {
 	}
 }
 
-// matchOverlay runs every mutant of the part both ways: every mutant the
-// schemata engine decides must get the status the overlay engine gives it. It
-// also counts the builds.
-func matchOverlay(t *testing.T, part overlayPart) {
+// diffRun returns the run of one part of testdata/diff, on a fresh copy of it.
+func diffRun(t *testing.T, name string) comparedRun {
 	t.Helper()
 
 	if testing.Short() {
@@ -335,24 +348,29 @@ func matchOverlay(t *testing.T, part overlayPart) {
 	// switchedTypes show that mutants built on their own share a package with
 	// switched ones. The whole fixture is thinned before the part is taken, so
 	// that the parts together keep what one run of the fixture would.
+	part := overlayParts[name]
 	mutants = slices.DeleteFunc(thinOut(mutants, 12), func(m mutation.Mutant) bool {
 		return !slices.Contains(part.packages, filepath.Base(filepath.Dir(m.FilePath)))
 	})
 
+	return comparedRun{name: "diff_" + name, dir: dir, bc: bc, mutants: mutants, workers: 4, timeout: 30}
+}
+
+// matchOverlay runs every mutant of the part with the schemata engine: every
+// mutant it decides must get the status the overlay engine gives it, which
+// TestOverlay_ checks against the same file. It also counts the builds.
+func matchOverlay(t *testing.T, name string) {
+	t.Helper()
+
+	part := overlayParts[name]
+	c := diffRun(t, name)
+	mutants := c.mutants
+	want := c.verdicts(t)
+
 	log := goWrapper(t)
 
-	schemata, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer schemata.Close()
-
-	schemata.SetBuildContext(bc)
-
-	got, err := schemata.RunAll(context.Background(), mutants, 4, 30, nil)
-	if err != nil {
-		t.Fatalf("schemata RunAll: %v", err)
-	}
+	schemata := c.engine(t, ModeSchemata)
+	got := c.run(t, schemata)
 
 	stats := schemata.Stats()
 	testC, testRun, _ := goCalls(t, log)
@@ -384,20 +402,6 @@ func matchOverlay(t *testing.T, part overlayPart) {
 		t.Errorf("go test ran %d times, want a baseline for each of %d packages", testRun, len(withOverlaid))
 	}
 
-	overlay, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer overlay.Close()
-
-	overlay.SetBuildContext(bc)
-	overlay.SetMode(ModeOverlay)
-
-	want, err := overlay.RunAll(context.Background(), mutants, 4, 30, nil)
-	if err != nil {
-		t.Fatalf("overlay RunAll: %v", err)
-	}
-
 	switchedByType := map[string]int{}
 	statuses := map[mutation.Status]int{}
 	notViable := 0
@@ -406,11 +410,11 @@ func matchOverlay(t *testing.T, part overlayPart) {
 		// A mutant that does not compile on its own is NOT_VIABLE whichever
 		// way the package is built, even where a switch around the removed
 		// code would compile.
-		if (got[i].Status == mutation.StatusNotViable) != (want[i].Status == mutation.StatusNotViable) {
-			t.Errorf("%s:%d:%d %s (%s): schemata %s, overlay %s", filepath.Base(m.FilePath), m.Line, m.Column, m.Description, m.Type, got[i].Status, want[i].Status)
+		if (got[i].Status == mutation.StatusNotViable) != (want[i] == mutation.StatusNotViable) {
+			t.Errorf("%s:%d:%d %s (%s): schemata %s, overlay %s", filepath.Base(m.FilePath), m.Line, m.Column, m.Description, m.Type, got[i].Status, want[i])
 		}
 
-		if want[i].Status == mutation.StatusNotViable {
+		if want[i] == mutation.StatusNotViable {
 			notViable++
 		}
 
@@ -422,10 +426,10 @@ func matchOverlay(t *testing.T, part overlayPart) {
 		statuses[got[i].Status]++
 
 		// A mutant no test runs is not run, and the overlay lets it survive.
-		if !sameVerdict(got[i].Status, want[i].Status) {
-			t.Errorf("%s:%d:%d %s (%s): schemata %s, overlay %s\nschemata output: %s\noverlay output: %s",
+		if !sameVerdict(got[i].Status, want[i]) {
+			t.Errorf("%s:%d:%d %s (%s): schemata %s, overlay %s\nschemata output: %s",
 				filepath.Base(m.FilePath), m.Line, m.Column, m.Description, m.Type,
-				got[i].Status, want[i].Status, got[i].Output, want[i].Output)
+				got[i].Status, want[i], got[i].Output)
 		}
 	}
 

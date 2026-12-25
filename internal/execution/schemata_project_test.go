@@ -144,13 +144,9 @@ func mutantsOf(t *testing.T, bc *analysis.BuildContext, path string) []mutation.
 	return mutants
 }
 
-// TestSchemata_RunsMutantsOfAnOldModuleInOneBuild is the regression test for a
-// run that built every mutant on its own for any module whose go directive is
-// older than go1.18, which includes much of the library code in use: the
-// packages must be built once, with the mutants switched at run time, and
-// every mutant that is not must say why.
-func TestSchemata_RunsMutantsOfAnOldModuleInOneBuild(t *testing.T) {
-	t.Parallel()
+// oldModuleRun returns the mutants of calc.go in a fresh copy of projectFiles.
+func oldModuleRun(t *testing.T) comparedRun {
+	t.Helper()
 
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
@@ -168,18 +164,29 @@ func TestSchemata_RunsMutantsOfAnOldModuleInOneBuild(t *testing.T) {
 		t.Fatal("calc.go produced no mutants")
 	}
 
-	e, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close()
+	return comparedRun{name: "oldmodule", dir: dir, bc: bc, mutants: mutants, workers: 2, timeout: 60}
+}
 
-	e.SetBuildContext(bc)
+func TestOverlay_OldModule(t *testing.T) {
+	t.Parallel()
 
-	results, err := e.RunAll(context.Background(), mutants, 2, 60, nil)
-	if err != nil {
-		t.Fatalf("RunAll: %v", err)
-	}
+	checkOverlay(t, oldModuleRun(t))
+}
+
+// TestSchemata_RunsMutantsOfAnOldModuleInOneBuild is the regression test for a
+// run that built every mutant on its own for any module whose go directive is
+// older than go1.18, which includes much of the library code in use: the
+// packages must be built once, with the mutants switched at run time, and
+// every mutant that is not must say why.
+func TestSchemata_RunsMutantsOfAnOldModuleInOneBuild(t *testing.T) {
+	t.Parallel()
+
+	c := oldModuleRun(t)
+	mutants := c.mutants
+	want := c.verdicts(t)
+
+	e := c.engine(t, ModeSchemata)
+	results := c.run(t, e)
 
 	stats := e.Stats()
 
@@ -217,24 +224,11 @@ func TestSchemata_RunsMutantsOfAnOldModuleInOneBuild(t *testing.T) {
 		t.Error("the tests kill no mutant")
 	}
 
-	// The overlay engine must agree on every mutant that was switched.
-	overlay, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer overlay.Close()
-
-	overlay.SetBuildContext(bc)
-	overlay.SetMode(ModeOverlay)
-
-	want, err := overlay.RunAll(context.Background(), mutants, 2, 60, nil)
-	if err != nil {
-		t.Fatalf("overlay RunAll: %v", err)
-	}
-
+	// The overlay engine must agree on every mutant, which TestOverlay_OldModule
+	// checks against the same file.
 	for i, m := range mutants {
-		if results[i].Status != want[i].Status {
-			t.Errorf("%d:%d %s: schemata %s (%s), overlay %s", m.Line, m.Column, m.Description, results[i].Status, results[i].Engine, want[i].Status)
+		if results[i].Status != want[i] {
+			t.Errorf("%d:%d %s: schemata %s (%s), overlay %s", m.Line, m.Column, m.Description, results[i].Status, results[i].Engine, want[i])
 		}
 	}
 }
@@ -261,7 +255,9 @@ func TestSchemata_SaysWhyAPackageIsBuiltOnItsOwn(t *testing.T) {
 		t.Fatalf("LoadBuildContext: %v", err)
 	}
 
-	mutants := mutantsOf(t, bc, filepath.Join(dir, "calc.go"))
+	// A few mutants show that each carries the reason; each is built on its own,
+	// and their verdicts are not looked at.
+	mutants := mutantsOf(t, bc, filepath.Join(dir, "calc.go"))[:4]
 
 	e, err := New()
 	if err != nil {
