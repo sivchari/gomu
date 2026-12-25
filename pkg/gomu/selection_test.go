@@ -25,9 +25,7 @@ func gitProject(t *testing.T, branch string) (string, func(args ...string)) {
 	}
 
 	git("init", "-q", "-b", branch)
-	git("config", "user.email", "test@example.com")
-	git("config", "user.name", "Test")
-	git("config", "commit.gpgsign", "false")
+	setGitIdentity(t, root)
 	git("add", ".")
 	git("commit", "-q", "-m", "initial")
 

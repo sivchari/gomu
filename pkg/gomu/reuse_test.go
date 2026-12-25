@@ -81,6 +81,28 @@ func TestNeg(t *testing.T) {
 func reuseProject(t *testing.T) string {
 	t.Helper()
 
+	root := appProject(t)
+	writeProjectFile(t, root, "other/other.go", otherSource)
+	writeProjectFile(t, root, "other/other_test.go", otherTest)
+
+	return root
+}
+
+// appProject is libProject with app, which depends on lib.
+func appProject(t *testing.T) string {
+	t.Helper()
+
+	root := libProject(t)
+	writeProjectFile(t, root, "app/app.go", appSource)
+	writeProjectFile(t, root, "app/app_test.go", appTest)
+
+	return root
+}
+
+// libProject writes a module of one package, lib, with a test.
+func libProject(t *testing.T) string {
+	t.Helper()
+
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
@@ -90,17 +112,9 @@ func reuseProject(t *testing.T) string {
 		t.Fatal(err)
 	}
 
-	for name, content := range map[string]string{
-		"go.mod":              reuseModule,
-		"lib/lib.go":          libSource,
-		"lib/lib_test.go":     libTest,
-		"app/app.go":          appSource,
-		"app/app_test.go":     appTest,
-		"other/other.go":      otherSource,
-		"other/other_test.go": otherTest,
-	} {
-		writeProjectFile(t, root, name, content)
-	}
+	writeProjectFile(t, root, "go.mod", reuseModule)
+	writeProjectFile(t, root, "lib/lib.go", libSource)
+	writeProjectFile(t, root, "lib/lib_test.go", libTest)
 
 	return root
 }
@@ -201,6 +215,59 @@ func runProjectContext(ctx context.Context, t *testing.T, project string, opts *
 	}
 
 	return run
+}
+
+// planProject returns what a run of every file of project would take over from
+// the stored results, without running anything: in its results, a mutant that
+// would run is not marked as reused.
+//
+// The options are those of runProject, as stored verdicts hold only for them.
+// A test that uses it has to see something reused in one of its cases, or a
+// difference in options would pass for "everything runs again".
+func planProject(t *testing.T, project string) reuseRun {
+	t.Helper()
+
+	t.Chdir(t.TempDir())
+
+	opts := &RunOptions{Workers: 2, Timeout: 60, Output: "json"}
+
+	engine, err := NewEngine(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = engine.executor.Close() })
+
+	target, err := engine.resolveTarget([]string{project + "/..."}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	root := moduleRoot(target)
+	engine.mutator.SetRoot(root)
+
+	_, files, _, err := engine.discover(target, opts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	engine.openStore(root)
+
+	perFile := make([][]mutation.Mutant, len(files))
+
+	for i, file := range files {
+		generation, _, err := engine.generateSelected(file, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		perFile[i] = generation.Mutants
+	}
+
+	mutants, _, _ := gather(files, perFile, dirSet{})
+	plan := engine.planReuse(mutants, opts, scopeDir(target), root)
+
+	return reuseRun{engine: engine, summary: &report.Summary{Results: plan.results}}
 }
 
 func statuses(results []mutation.Result) map[string]mutation.Status {
@@ -337,7 +404,7 @@ func checkTestFileChange(t *testing.T, project string, _ reuseRun) {
 
 	writeProjectFile(t, project, "lib/lib_test.go", strings.Replace(libTest, "Add(2, 3) != 5", "Add(3, 2) != 5", 1))
 
-	second := runProject(t, project, &RunOptions{})
+	second := planProject(t, project)
 	requireOK(t, second)
 
 	for dir, wantReused := range map[string]bool{"lib": false, "app": true, "other": true} {
@@ -361,7 +428,7 @@ func checkUnrelatedChange(t *testing.T, project string, _ reuseRun) {
 
 	writeProjectFile(t, project, "other/other.go", strings.Replace(otherSource, "-x", "0 - x", 1))
 
-	second := runProject(t, project, &RunOptions{})
+	second := planProject(t, project)
 	requireOK(t, second)
 
 	for dir, wantReused := range map[string]bool{"lib": true, "app": true, "other": false} {
@@ -406,7 +473,7 @@ func checkFreshRerunsEverything(t *testing.T, project string, first reuseRun) {
 // each package finishes: a run cancelled after its first package leaves that
 // package's results behind, and the next run reuses them and runs the rest.
 func TestRun_InterruptKeepsTheFinishedPackages(t *testing.T) {
-	project := reuseProject(t)
+	project := appProject(t)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -434,7 +501,7 @@ func TestRun_InterruptKeepsTheFinishedPackages(t *testing.T) {
 	resumed := runProject(t, project, &RunOptions{})
 	requireOK(t, resumed)
 
-	for _, dir := range []string{"lib", "app", "other"} {
+	for _, dir := range []string{"lib", "app"} {
 		reused, total := resumed.reusedIn(dir)
 		if total == 0 {
 			t.Fatalf("%s has no results", dir)
@@ -450,6 +517,6 @@ func TestRun_InterruptKeepsTheFinishedPackages(t *testing.T) {
 	}
 
 	if resumed.executed() == 0 {
-		t.Error("the resumed run executed nothing, but two packages had no results")
+		t.Error("the resumed run executed nothing, but a package had no results")
 	}
 }

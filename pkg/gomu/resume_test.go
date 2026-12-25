@@ -14,7 +14,7 @@ import (
 // verdicts, in the middle of a package: those are kept, no mutant that was
 // still open is stored, and the next run runs only the rest.
 func TestRun_InterruptKeepsTheDecidedVerdicts(t *testing.T) {
-	project := reuseProject(t)
+	project := libProject(t)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -61,6 +61,10 @@ func TestRun_InterruptKeepsTheDecidedVerdicts(t *testing.T) {
 	if got := resumed.summary.ReusedMutants; got != len(decided) {
 		t.Errorf("the resumed run reused %d verdicts, want %d\n%s", got, len(decided), resumed.output)
 	}
+
+	if resumed.executed() == 0 {
+		t.Error("the resumed run executed nothing: no mutant was open when the run was cancelled")
+	}
 }
 
 // TestRun_MutantKilledFromOutsideRunsAgain checks that a test process that
@@ -70,7 +74,9 @@ func TestRun_MutantKilledFromOutsideRunsAgain(t *testing.T) {
 		t.Skip("no signals")
 	}
 
-	project := reuseProject(t)
+	project := libProject(t)
+	// Neg has a mutant that does get a verdict: a run that gets none fails.
+	writeProjectFile(t, project, "lib/neg.go", "package lib\n\nfunc Neg(x int) int {\n\treturn -x\n}\n")
 	writeProjectFile(t, project, "lib/lib_test.go", `package lib
 
 import (
@@ -84,6 +90,12 @@ func TestAdd(t *testing.T) {
 		p, _ := os.FindProcess(os.Getpid())
 		_ = p.Kill()
 		time.Sleep(time.Minute)
+	}
+}
+
+func TestNeg(t *testing.T) {
+	if Neg(4) != -4 {
+		t.Fatal("Neg(4)")
 	}
 }
 `)

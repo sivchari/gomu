@@ -46,14 +46,35 @@ func survivorOf(t *testing.T, root, mutated string) (results.Entry, bool) {
 	return results.Entry{}, false
 }
 
-func TestSurvivors_FollowTheMutantSetOfTheLastRun(t *testing.T) {
-	root := agentProject(t)
-	writeProjectFile(t, root, "order/order.go", orderSource)
-	writeProjectFile(t, root, "order/order_test.go", orderTest)
+// TestRun_AfterAllMutants runs both packages once with --all-mutants and checks
+// what follows such a run, each case on a copy of its own.
+func TestRun_AfterAllMutants(t *testing.T) {
+	base := agentProject(t)
+	writeProjectFile(t, base, "order/order.go", orderSource)
+	writeProjectFile(t, base, "order/order_test.go", orderTest)
 
-	if run := runProject(t, root, &RunOptions{AllMutants: true}); run.err != nil {
+	if run := runProject(t, base, &RunOptions{AllMutants: true}); run.err != nil {
 		t.Fatalf("run: %v\n%s", run.err, run.output)
 	}
+
+	t.Run("survivors follow the mutant set of the last run", func(t *testing.T) {
+		checkSurvivorsFollowTheMutantSet(t, copyProject(t, base))
+	})
+
+	t.Run("a run of the minimal set takes nothing over", func(t *testing.T) {
+		run := planProject(t, copyProject(t, base))
+		requireOK(t, run)
+
+		for _, r := range run.summary.Results {
+			if r.Reused {
+				t.Errorf("%s was taken over from a run with --all-mutants", r.Mutant.Description)
+			}
+		}
+	})
+}
+
+func checkSurvivorsFollowTheMutantSet(t *testing.T, root string) {
+	t.Helper()
 
 	fullOnly, ok := survivorOf(t, root, ">")
 	if !ok {
@@ -101,24 +122,5 @@ func TestSurvivors_FollowTheMutantSetOfTheLastRun(t *testing.T) {
 
 	if !strings.Contains(text, both.ID) || strings.Contains(text, "[stale]") {
 		t.Errorf("want the mutant of both sets and nothing stale:\n%s", text)
-	}
-}
-
-func TestPlanReuse_DoesNotTakeOverResultsOfTheOtherMutantSet(t *testing.T) {
-	root := agentProject(t)
-
-	if run := runProject(t, root, &RunOptions{AllMutants: true}); run.err != nil {
-		t.Fatalf("run: %v\n%s", run.err, run.output)
-	}
-
-	run := runProject(t, root, &RunOptions{})
-	if run.err != nil {
-		t.Fatalf("run: %v\n%s", run.err, run.output)
-	}
-
-	for _, r := range run.summary.Results {
-		if r.Reused {
-			t.Errorf("%s was taken over from a run with --all-mutants", r.Mutant.Description)
-		}
 	}
 }
