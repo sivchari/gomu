@@ -98,6 +98,10 @@ their results in .gomu/. The exit code is 0 if all of them were killed, 1 if at
 least one was not, and 2 if they could not be run (unknown ID, no stored
 results, code that changed since, tests that do not pass).
 
+With --ci-mode on a pull request, the comment is posted with the token in
+GOMU_GITHUB_TOKEN, else in GITHUB_TOKEN. The tests gomu runs do not get
+GOMU_GITHUB_TOKEN, but do get a GITHUB_TOKEN that is set.
+
 To split a run over several machines, give each one part, and combine the
 reports with "gomu merge":
 

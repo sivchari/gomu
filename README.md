@@ -610,6 +610,14 @@ In CI mode `mutation-report.json` is written for `--output` `json`, `html` and `
 `--output json` (with the verdict of each mutant under `results`, and `mutationScore`, `survivedMutants` and the other
 totals at the top) plus `qualityGatePassed` and `qualityGateReason`.
 
+The comment is posted when `CI_MODE=true`, `GITHUB_PR_NUMBER`, `GITHUB_REPOSITORY` and a token are set. The action
+sets them. When you run `gomu run --ci-mode` or `gomu merge --ci-mode` yourself, pass the token in `GOMU_GITHUB_TOKEN`:
+
+- gomu removes `GOMU_GITHUB_TOKEN` from its environment as it starts, so the tests it runs, and the mutants in them,
+  do not get it. This keeps a test from using it by accident; it is not a sandbox against code that goes looking for it.
+- `GITHUB_TOKEN` is used when `GOMU_GITHUB_TOKEN` is not set. It stays visible to the tests, as with `go test`.
+- gomu v0.3.0 and older read only `GITHUB_TOKEN`.
+
 ### Splitting a run over machines
 
 `--shard i/n` runs the i-th of n parts of a run, and `gomu merge` puts the reports of the parts together:
@@ -681,7 +689,7 @@ jobs:
         env:
           CI_MODE: true
           GITHUB_PR_NUMBER: ${{ github.event.number }}
-          GITHUB_TOKEN: ${{ github.token }}
+          GOMU_GITHUB_TOKEN: ${{ github.token }} # GITHUB_TOKEN for gomu v0.3.0 and older
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

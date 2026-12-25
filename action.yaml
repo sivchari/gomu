@@ -218,6 +218,14 @@ runs:
           shard=(--shard "$SHARD")
         fi
 
+        # Versions that do not name GOMU_GITHUB_TOKEN in their help only know
+        # GITHUB_TOKEN, and would leave the pull request without its comment.
+        help=$(gomu run --help)
+        if [[ "$help" != *GOMU_GITHUB_TOKEN* ]]; then
+          export GITHUB_TOKEN="$GOMU_GITHUB_TOKEN"
+          unset GOMU_GITHUB_TOKEN
+        fi
+
         # Pass all settings via CLI flags (no config file needed)
         gomu run \
           "${changed_lines[@]}" \
@@ -262,7 +270,8 @@ runs:
         GITHUB_PR_NUMBER: ${{ github.event.number }}
         GITHUB_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
         GITHUB_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
-        GITHUB_TOKEN: ${{ github.token }}
+        # Not GITHUB_TOKEN: the tests gomu runs would get it.
+        GOMU_GITHUB_TOKEN: ${{ github.token }}
         GITHUB_REPOSITORY: ${{ github.repository }}
     
     # Also after a run that failed the gate, was cancelled or hit the time limit:

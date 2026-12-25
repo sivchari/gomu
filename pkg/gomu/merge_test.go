@@ -21,7 +21,7 @@ import (
 func quietCI(t *testing.T) {
 	t.Helper()
 
-	for _, name := range []string{"CI_MODE", "GITHUB_TOKEN", "GITHUB_PR_NUMBER", "GITHUB_STEP_SUMMARY"} {
+	for _, name := range []string{"CI_MODE", "GOMU_GITHUB_TOKEN", "GITHUB_TOKEN", "GITHUB_PR_NUMBER", "GITHUB_STEP_SUMMARY"} {
 		t.Setenv(name, "")
 	}
 }
