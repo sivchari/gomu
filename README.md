@@ -676,7 +676,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           path: ./.gomu # the path the action caches, written the same way
-          key: ${{ runner.os }}-gomu-results-merged-${{ github.run_id }}
+          key: ${{ runner.os }}-gomu-results-merged-${{ github.run_id }}-${{ github.run_attempt }}
 ```
 
 The parts and the merge need the same gomu: `latest` can change between them, so name a version to be sure.
