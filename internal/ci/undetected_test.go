@@ -150,15 +150,30 @@ func TestUndetected_Section_OnlyOneKind(t *testing.T) {
 		}
 	}
 
-	for _, want := range []string{"Not detected: 1 mutant\n", "1 survived", "- L1 changed. `s`\n", "`mutation-report.json` of the run"} {
+	for _, want := range []string{"Not detected: 1 mutant\n", "1 survived (the tests", "- L1 changed. `s`\n", "`mutation-report.json` of the run"} {
 		if !strings.Contains(onlySurvived, want) {
 			t.Errorf("section misses %q:\n%s", want, onlySurvived)
 		}
 	}
 
 	onlyUncovered := collectUndetected([]mutation.Result{notCovered("a.go", 1)}).section(testSource, maxCommentBytes)
-	if strings.Contains(onlyUncovered, "survived (") || !strings.Contains(onlyUncovered, "Not covered: 1 mutant in 1 file") {
+	if strings.Contains(onlyUncovered, "survived (") || !strings.Contains(onlyUncovered, "Not covered: 1 mutant in 1 file") ||
+		!strings.Contains(onlyUncovered, "1 not covered (no test") {
 		t.Errorf("section of one mutant not covered:\n%s", onlyUncovered)
+	}
+
+	withoutID := collectUndetected([]mutation.Result{survived("a.go", 1, "string_literal", "")}).section(Source{}, maxCommentBytes)
+	if !strings.Contains(withoutID, "- L1 changed.\n") {
+		t.Errorf("a result without an ID must not show an empty one:\n%s", withoutID)
+	}
+
+	// The consecutive lines end the list, and the lines are in two files.
+	two := collectUndetected([]mutation.Result{notCovered("a.go", 1), notCovered("a.go", 2), notCovered("b.go", 4)}).
+		section(Source{}, maxCommentBytes)
+	for _, want := range []string{"in 2 files", "`a.go`: L1-L2 (2 mutants)\n", "`b.go`: L4 (1 mutant)\n"} {
+		if !strings.Contains(two, want) {
+			t.Errorf("section misses %q:\n%s", want, two)
+		}
 	}
 }
 
@@ -172,8 +187,9 @@ func TestUndetected_Section_Unfolded(t *testing.T) {
 		}
 
 		got := collectUndetected(results).section(testSource, maxCommentBytes)
-		if open := strings.Contains(got, "<details open>"); open != want {
-			t.Errorf("%d survivors: unfolded = %t, want %t", count, open, want)
+		tag := map[bool]string{true: "<details open>\n", false: "<details>\n"}[want]
+		if !strings.Contains(got, tag) {
+			t.Errorf("%d survivors: no %q in:\n%s", count, tag, got)
 		}
 	}
 }
@@ -205,6 +221,17 @@ func TestUndetected_Section_Budget(t *testing.T) {
 	}
 
 	// The last item replaces the note on what is left out, and may be shorter.
+	for n := range items {
+		exact := u.render(testSource, n)
+		if got := u.section(testSource, len(exact)); got != exact {
+			t.Errorf("with room for exactly %d items, got:\n%s", n, got)
+		}
+	}
+
+	if seven := u.render(testSource, 7); !strings.Contains(seven, "1 survived and 3 not covered.") {
+		t.Errorf("seven items leave one survivor out:\n%s", seven)
+	}
+
 	for n := range items - 1 {
 		want := u.render(testSource, n)
 
@@ -250,7 +277,7 @@ func TestUndetected_Section_Budget(t *testing.T) {
 func TestUndetected_Section_ManyRanges(t *testing.T) {
 	t.Parallel()
 
-	for places, want := range map[int]string{maxRanges: "", maxRanges + 1: " and 1 more"} {
+	for places, want := range map[int]string{maxRanges: "", maxRanges + 1: " and 1 more", maxRanges + 2: " and 2 more"} {
 		var results []mutation.Result
 		for i := range places {
 			results = append(results, notCovered("a.go", 2*i+1))
@@ -336,6 +363,17 @@ func TestFormatPRComment_Undetected(t *testing.T) {
 	}
 }
 
+func TestFormatPRComment_OneSurvivor(t *testing.T) {
+	t.Parallel()
+
+	summary := &report.Summary{Statistics: report.Statistics{Survived: 1}}
+
+	got := NewGitHubIntegration("token", "owner/repo", 1).formatPRComment(summary, nil)
+	if !strings.Contains(got, "**Survived:** 1\n") {
+		t.Errorf("one survivor is not counted:\n%s", got)
+	}
+}
+
 func TestFormatPRComment_FitsGitHubLimit(t *testing.T) {
 	t.Parallel()
 
@@ -374,7 +412,7 @@ func TestFilesTable_Limits(t *testing.T) {
 		return list
 	}
 
-	if got := filesTable(files(foldedRows)); strings.Contains(got, "<details>") {
+	if got := filesTable(files(foldedRows)); strings.Contains(got, "details>") {
 		t.Errorf("%d rows must not be folded:\n%s", foldedRows, got)
 	}
 
@@ -400,6 +438,15 @@ func TestFilesTable_Limits(t *testing.T) {
 
 	if got := filesTable(notCoveredCounts); !strings.Contains(got, "| f00.go |") || strings.Contains(got, "| f01.go |") {
 		t.Errorf("mutants not covered count as undetected:\n%s", got)
+	}
+
+	onlyNotCovered := files(maxRows + 1)
+	for _, f := range onlyNotCovered {
+		f.Survived, f.NotCovered = 0, f.Survived
+	}
+
+	if got := filesTable(onlyNotCovered); strings.Contains(got, "| f00.go |") || !strings.Contains(got, "| f01.go |") {
+		t.Errorf("the file with the fewest mutants not covered must be left out:\n%s", got)
 	}
 
 	if got := filesTable([]*report.FileReport{{FilePath: "ignored.go"}}); got != "No files analyzed.\n\n" {
