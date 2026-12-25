@@ -1,0 +1,28 @@
+### Not detected: 7 mutants
+
+3 survived (the tests pass with the change), 4 not covered (no test runs the code). Survivors come first: conditions, then results and errors, removed code, values, and strings last.
+
+<details open>
+<summary><code>internal/ci/github.go</code>: 2 survived</summary>
+
+- [L88](https://github.com/owner/repo/blob/0123456789abcdef0123456789abcdef01234567/internal/ci/github.go#L88) `len(comments) < commentsPerPage` became `len(comments) <= commentsPerPage`. `1b2c3d4e5f60`
+- [L120](https://github.com/owner/repo/blob/0123456789abcdef0123456789abcdef01234567/internal/ci/github.go#L120) `"token "` became `""`. `0a1b2c3d4e5f`
+
+</details>
+
+<details open>
+<summary><code>internal/report/part.go</code>: 1 survived</summary>
+
+- [L14](https://github.com/owner/repo/blob/0123456789abcdef0123456789abcdef01234567/internal/report/part.go#L14) returns `nil` instead of the error `err`. `2c3d4e5f6071`
+
+</details>
+
+<details>
+<summary>Not covered: 4 mutants in 1 file</summary>
+
+- `internal/ci/github.go`: [L40-L42](https://github.com/owner/repo/blob/0123456789abcdef0123456789abcdef01234567/internal/ci/github.go#L40-L42), [L55](https://github.com/owner/repo/blob/0123456789abcdef0123456789abcdef01234567/internal/ci/github.go#L55) (4 mutants)
+
+</details>
+
+Every mutant is in `mutation-report.json` in the artifacts of [this run](https://github.com/owner/repo/actions/runs/42). Locally, `gomu run` and then `gomu survivors` lists these.
+

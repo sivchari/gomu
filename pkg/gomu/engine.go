@@ -418,6 +418,8 @@ func (e *Engine) initializeGitHubIntegration(opts *RunOptions) {
 
 	if token != "" && repo != "" {
 		e.github = ci.NewGitHubIntegration(token, repo, ciConfig.PRNumber)
+		e.github.SetSource(ci.SourceFromEnv(repo))
+
 		if opts != nil && opts.Verbose {
 			log.Printf("Initialized GitHub integration for PR #%d", ciConfig.PRNumber)
 		}
@@ -1485,7 +1487,7 @@ func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary,
 		if err := e.github.CreatePRComment(ctx, ciSummary, qualityResult); err != nil {
 			fmt.Printf("Warning: Failed to create PR comment: %v\n", err)
 		} else {
-			fmt.Println("Created PR comment with mutation testing results")
+			fmt.Println("Posted the mutation testing results to the pull request")
 		}
 	}
 
