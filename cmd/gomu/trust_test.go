@@ -62,7 +62,7 @@ var buildGomu = sync.OnceValues(func() (string, error) {
 // gomu would not know its GOROOT and could not import the standard library.
 func buildSelf(bin string) *exec.Cmd {
 	cmd := exec.Command("go", "build", "-o", bin, ".")
-	cmd.Env = append(os.Environ(), "GOFLAGS="+testenv.OriginalGOFLAGS())
+	cmd.Env = append(cmd.Environ(), "GOFLAGS="+testenv.OriginalGOFLAGS())
 
 	return cmd
 }
