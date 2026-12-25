@@ -2,6 +2,7 @@ package report
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -51,7 +52,10 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 		Statistics: Statistics{Killed: 1, Survived: 1, Score: 50},
 	}
 
-	data, err := json.Marshal(NewDocument(summary))
+	doc := NewDocument(summary)
+	doc.QualityGatePassed, doc.QualityGateReason = false, "why"
+
+	data, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +69,18 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 		t.Errorf("mutationScore = %v, survivedMutants = %v", got["mutationScore"], got["survivedMutants"])
 	}
 
-	if files, _ := got["files"].(map[string]any); len(files) != 1 {
+	files, _ := got["files"].(map[string]any)
+	if file, _ := files["a.go"].(map[string]any); file["survived"] != 1.0 {
 		t.Errorf("files = %v", got["files"])
 	}
 
-	if _, ok := got["qualityGatePassed"]; ok {
-		t.Error("a run outside CI mode has no quality gate")
+	if got["qualityGatePassed"] != false || got["qualityGateReason"] != "why" {
+		t.Errorf("quality gate = %v, %v", got["qualityGatePassed"], got["qualityGateReason"])
+	}
+
+	outside, err := json.Marshal(NewDocument(summary))
+	if err != nil || strings.Contains(string(outside), "qualityGate") {
+		t.Errorf("a run outside CI mode has no quality gate: %s, %v", outside, err)
 	}
 
 	if summary.Files != nil {
@@ -81,6 +91,15 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 	var back Summary
 	if err := json.Unmarshal(data, &back); err != nil || len(back.Results) != 2 {
 		t.Errorf("Unmarshal into Summary = %d results, %v", len(back.Results), err)
+	}
+}
+
+func TestNewDocument_OneTested(t *testing.T) {
+	t.Parallel()
+
+	doc := NewDocument(&Summary{Statistics: Statistics{Killed: 1, Score: 100}})
+	if doc.MutationScore == nil || *doc.MutationScore != 100 {
+		t.Errorf("MutationScore = %v, want 100", doc.MutationScore)
 	}
 }
 
