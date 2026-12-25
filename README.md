@@ -599,6 +599,17 @@ jobs:
           mutation-report.json
 ```
 
+### The pull request comment and the report
+
+In CI mode on a pull request, gomu keeps one comment and updates it on every push. It lists the mutants the tests did
+not catch: the survivors by file, each with a link to its line at the head commit, what the mutant changes and its ID,
+conditions first and changed strings last; then the lines no test runs. A list too long for a GitHub comment is cut
+from the end, and the comment says how many are left out.
+
+In CI mode `mutation-report.json` is written for `--output` `json`, `html` and `text`. It is the report of
+`--output json` (with the verdict of each mutant under `results`, and `mutationScore`, `survivedMutants` and the other
+totals at the top) plus `qualityGatePassed` and `qualityGateReason`.
+
 ### Splitting a run over machines
 
 `--shard i/n` runs the i-th of n parts of a run, and `gomu merge` puts the reports of the parts together:
@@ -666,11 +677,16 @@ jobs:
         with:
           pattern: mutation-report-shard-*
           path: ${{ runner.temp }}/parts
-      - run: gomu merge --ci-mode --threshold 80 "$RUNNER_TEMP/parts"
+      - run: gomu merge --ci-mode --threshold 80 --output json "$RUNNER_TEMP/parts"
         env:
           CI_MODE: true
           GITHUB_PR_NUMBER: ${{ github.event.number }}
           GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: mutation-report
+          path: mutation-report.json
       # Every part restores this first, and so has the results of all of them.
       - uses: actions/cache/save@v4
         if: ${{ !cancelled() }}
