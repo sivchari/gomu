@@ -1,0 +1,26 @@
+# Verdicts of the overlay engine, the reference of the schemata engine.
+# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+KILLED     calc.go:11:11 boundary_value: Replace integer literal 0 with 1
+KILLED     calc.go:13:2 loop_condition: Replace loop condition "i < len(values)" with false
+KILLED     calc.go:13:2 loop_condition: Replace loop condition "i < len(values)" with true
+KILLED     calc.go:13:11 boundary_value: Replace integer literal 0 with 1
+KILLED     calc.go:13:14 conditional_binary: Replace < with <=
+KILLED     calc.go:13:31 arithmetic_incdec: Replace ++ with --
+TIMED_OUT  calc.go:13:31 statement_removal: Remove statement
+KILLED     calc.go:13:35 empty_block: Remove all statements in block
+KILLED     calc.go:14:3 arithmetic_assign: Replace += with -=
+KILLED     calc.go:14:3 arithmetic_assign: Replace += with *=
+KILLED     calc.go:14:3 arithmetic_assign: Replace += with /=
+KILLED     calc.go:14:3 remove_self_assignments: Replace += with =
+KILLED     calc.go:22:2 branch_condition: Replace branch condition "b == 0" with true
+KILLED     calc.go:22:2 branch_condition: Replace branch condition "b == 0" with false
+SURVIVED   calc.go:22:5 conditional_binary: Replace == with <=
+KILLED     calc.go:22:5 conditional_binary: Replace == with >=
+KILLED     calc.go:22:10 boundary_value: Replace integer literal 0 with 1
+NOT_VIABLE calc.go:22:12 empty_block: Remove all statements in block
+SURVIVED   calc.go:23:10 boundary_value: Replace integer literal 0 with 1
+SURVIVED   calc.go:23:24 string_literal: Replace string literal "division by zero" with ""
+KILLED     calc.go:26:9 arithmetic_binary: Replace / with +
+KILLED     calc.go:26:9 arithmetic_binary: Replace / with -
+KILLED     calc.go:26:9 arithmetic_binary: Replace / with *
+KILLED     calc.go:26:9 arithmetic_binary: Replace / with %

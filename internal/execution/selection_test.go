@@ -3,6 +3,7 @@ package execution
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -498,14 +499,66 @@ func TestSelection_StopsALoopWithoutWaitingForTheTimeout(t *testing.T) {
 	}
 }
 
-// TestSelection_VerifyAgreesWithTheOverlay checks the mutants decided with
-// selection against their own builds: a mutant no test runs survives there.
+// selectionComparison returns the mutants of the fixture that do not depend on
+// state one test leaves for another.
+func selectionComparison(t *testing.T) comparedRun {
+	t.Helper()
+
+	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
+
+	return comparedRun{
+		name:    "selection",
+		dir:     filepath.Dir(mutants[0].FilePath),
+		bc:      bc,
+		mutants: withoutSharedState(mutants),
+		workers: 4,
+		timeout: 60,
+	}
+}
+
+func TestOverlay_Selection(t *testing.T) {
+	t.Parallel()
+
+	checkOverlay(t, selectionComparison(t))
+}
+
+// TestSelection_AgreesWithTheOverlay checks the mutants decided with selection
+// against their own builds, which TestOverlay_Selection checks against the same
+// file: a mutant no test runs survives there.
+func TestSelection_AgreesWithTheOverlay(t *testing.T) {
+	t.Parallel()
+
+	c := selectionComparison(t)
+	want := c.verdicts(t)
+
+	e := c.engine(t, ModeSchemata)
+	got := c.run(t, e)
+
+	for i, m := range c.mutants {
+		if !sameVerdict(got[i].Status, want[i]) {
+			t.Errorf("%d:%d %s: schemata %s (%s), overlay %s\n%s", m.Line, m.Column, m.Description, got[i].Status, got[i].Engine, want[i], got[i].Output)
+		}
+	}
+
+	if stats := e.Stats(); stats.Switched == 0 || stats.NotCovered == 0 {
+		t.Errorf("stats = %+v", stats)
+	}
+}
+
+// TestSelection_VerifyAgreesWithTheOverlay runs verification on a mutant of each
+// verdict selection gives: one no test runs, which the overlay lets survive, one
+// killed, one survived and one that loops. None is a disagreement.
 func TestSelection_VerifyAgreesWithTheOverlay(t *testing.T) {
 	t.Parallel()
 
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
-	mutants = withoutSharedState(mutants)
+	mutants = []mutation.Mutant{
+		mutants[mutantAt(t, mutants, selectionSrc, "return a + 100", "+", "-")],
+		mutants[mutantAt(t, mutants, selectionSrc, "return a * 3", "*", "/")],
+		mutants[mutantAt(t, mutants, selectionSrc, "for i < n", "<", "!=")],
+		mutants[mutantAt(t, mutants, selectionSrc, "\ti++", "++", "--")],
+	}
 
 	e := engineFor(t, bc, ModeSchemata)
 	e.SetVerify(1000)
@@ -514,12 +567,21 @@ func TestSelection_VerifyAgreesWithTheOverlay(t *testing.T) {
 
 	e.SetWarnWriter(&warnings)
 
-	if _, err := e.RunAll(context.Background(), mutants, 4, 60, nil); err != nil {
+	results, err := e.RunAll(context.Background(), mutants, 4, 60, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 
+	for i, want := range []mutation.Status{
+		mutation.StatusNotCovered, mutation.StatusKilled, mutation.StatusSurvived, mutation.StatusTimedOut,
+	} {
+		if results[i].Status != want {
+			t.Errorf("%s: %s, want %s", results[i].Mutant.Description, results[i].Status, want)
+		}
+	}
+
 	stats := e.Stats()
-	if stats.Verified == 0 || stats.Mismatches != 0 || stats.NotCovered == 0 {
+	if stats.Verified != len(mutants) || stats.Mismatches != 0 || stats.NotCovered != 1 {
 		t.Errorf("stats = %+v\n%s", stats, warnings.String())
 	}
 }

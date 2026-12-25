@@ -1,0 +1,208 @@
+# Verdicts of the overlay engine, the reference of the schemata engine.
+# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+KILLED     app/main.go:5:33 arithmetic_binary: Replace + with -
+KILLED     app/main.go:5:33 arithmetic_binary: Replace + with *
+KILLED     app/main.go:5:33 arithmetic_binary: Replace + with /
+NOT_VIABLE app/main.go:7:13 empty_block: Remove all statements in block
+SURVIVED   app/main.go:8:21 boundary_value: Replace integer literal 2 with 3
+KILLED     stmts/stmts.go:20:21 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:23:18 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:24:2 expression_removal: Remove expression statement
+KILLED     stmts/stmts.go:24:7 string_literal: Replace string literal "proc" with ""
+KILLED     stmts/stmts.go:25:2 expression_removal: Remove expression statement
+NOT_VIABLE stmts/stmts.go:32:23 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:33:3 arithmetic_assign: Replace += with -=
+KILLED     stmts/stmts.go:33:3 arithmetic_assign: Replace += with *=
+KILLED     stmts/stmts.go:33:3 arithmetic_assign: Replace += with /=
+NOT_VIABLE stmts/stmts.go:33:3 assignment_removal: Remove assignment statement
+KILLED     stmts/stmts.go:33:3 remove_self_assignments: Replace += with =
+SURVIVED   stmts/stmts.go:34:3 expression_removal: Remove expression statement
+SURVIVED   stmts/stmts.go:34:8 string_literal: Replace string literal "range" with ""
+KILLED     stmts/stmts.go:37:2 loop_condition: Replace loop condition "i < 2" with false
+TIMED_OUT  stmts/stmts.go:37:2 loop_condition: Replace loop condition "i < 2" with true
+KILLED     stmts/stmts.go:37:14 conditional_binary: Replace < with <=
+KILLED     stmts/stmts.go:37:18 boundary_value: Replace integer literal 2 with 1
+TIMED_OUT  stmts/stmts.go:37:21 arithmetic_incdec: Replace ++ with --
+TIMED_OUT  stmts/stmts.go:37:21 statement_removal: Remove statement
+KILLED     stmts/stmts.go:37:25 empty_block: Remove all statements in block
+SURVIVED   stmts/stmts.go:38:3 expression_removal: Remove expression statement
+SURVIVED   stmts/stmts.go:38:8 string_literal: Replace string literal "for" with ""
+KILLED     stmts/stmts.go:39:3 arithmetic_incdec: Replace ++ with --
+KILLED     stmts/stmts.go:39:3 statement_removal: Remove statement
+KILLED     stmts/stmts.go:46:23 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:47:2 branch_condition: Replace branch condition "c" with true
+KILLED     stmts/stmts.go:47:2 branch_condition: Replace branch condition "c" with false
+KILLED     stmts/stmts.go:47:7 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:48:8 string_literal: Replace string literal "then" with ""
+KILLED     stmts/stmts.go:49:9 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:50:8 string_literal: Replace string literal "else" with ""
+KILLED     stmts/stmts.go:53:2 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:54:8 string_literal: Replace string literal "bare" with ""
+KILLED     stmts/stmts.go:57:2 expression_removal: Remove expression statement
+KILLED     stmts/stmts.go:57:9 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:58:8 string_literal: Replace string literal "lit" with ""
+KILLED     stmts/stmts.go:65:2 arithmetic_incdec: Replace ++ with --
+KILLED     stmts/stmts.go:65:2 statement_removal: Remove statement
+KILLED     stmts/stmts.go:66:2 arithmetic_assign: Replace += with -=
+SURVIVED   stmts/stmts.go:66:2 arithmetic_assign: Replace += with *=
+KILLED     stmts/stmts.go:66:2 arithmetic_assign: Replace += with /=
+KILLED     stmts/stmts.go:66:2 assignment_removal: Remove assignment statement
+KILLED     stmts/stmts.go:66:2 remove_self_assignments: Replace += with =
+KILLED     stmts/stmts.go:66:7 boundary_value: Replace integer literal 2 with 3
+KILLED     stmts/stmts.go:67:2 assignment_removal: Remove assignment statement
+KILLED     stmts/stmts.go:67:6 arithmetic_binary: Replace * with +
+KILLED     stmts/stmts.go:67:6 arithmetic_binary: Replace * with -
+KILLED     stmts/stmts.go:67:6 arithmetic_binary: Replace * with /
+KILLED     stmts/stmts.go:67:6 arithmetic_binary: Replace * with %
+KILLED     stmts/stmts.go:67:10 boundary_value: Replace integer literal 3 with 2
+SURVIVED   stmts/stmts.go:68:2 expression_removal: Remove expression statement
+SURVIVED   stmts/stmts.go:68:7 string_literal: Replace string literal "expr" with ""
+SURVIVED   stmts/stmts.go:70:2 statement_removal: Remove statement
+SURVIVED   stmts/stmts.go:70:13 string_literal: Replace string literal "deferred" with ""
+KILLED     stmts/stmts.go:72:2 statement_removal: Remove statement
+KILLED     stmts/stmts.go:79:11 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:80:2 switch_case_body_removal: Remove statements in "case 1" case
+KILLED     stmts/stmts.go:81:3 assignment_removal: Remove assignment statement
+KILLED     stmts/stmts.go:81:7 boundary_value: Replace integer literal 10 with 11
+KILLED     stmts/stmts.go:84:2 switch_case_body_removal: Remove statements in "case 2" case
+NOT_VIABLE stmts/stmts.go:84:7 boundary_value: Replace integer literal 2 with 1
+KILLED     stmts/stmts.go:85:3 arithmetic_assign: Replace += with -=
+KILLED     stmts/stmts.go:85:3 arithmetic_assign: Replace += with *=
+KILLED     stmts/stmts.go:85:3 arithmetic_assign: Replace += with /=
+KILLED     stmts/stmts.go:85:3 remove_self_assignments: Replace += with =
+KILLED     stmts/stmts.go:86:2 switch_case_body_removal: Remove statements in "case 3" case
+KILLED     stmts/stmts.go:86:7 boundary_value: Replace integer literal 3 with 4
+KILLED     stmts/stmts.go:87:7 boundary_value: Replace integer literal 30 with 29
+KILLED     stmts/stmts.go:88:2 switch_case_body_removal: Remove statements in "default" case
+KILLED     stmts/stmts.go:89:7 invert_negatives: Replace unary - with unary +
+SURVIVED   stmts/stmts.go:97:7 string_literal: Replace string literal "none" with ""
+NOT_VIABLE stmts/stmts.go:99:23 empty_block: Remove all statements in block
+NOT_VIABLE stmts/stmts.go:100:2 switch_case_body_removal: Remove statements in "case int" case
+KILLED     stmts/stmts.go:101:18 string_literal: Replace string literal "int" with ""
+KILLED     stmts/stmts.go:102:2 switch_case_body_removal: Remove statements in "case string" case
+KILLED     stmts/stmts.go:103:7 string_literal: Replace string literal "string" with ""
+NOT_VIABLE stmts/stmts.go:111:9 empty_block: Remove all statements in block
+NOT_VIABLE stmts/stmts.go:112:2 switch_case_body_removal: Remove statements in "case n > 0" case
+KILLED     stmts/stmts.go:112:7 conditional_binary: Replace > with >=
+SURVIVED   stmts/stmts.go:112:7 conditional_binary: Replace > with !=
+KILLED     stmts/stmts.go:112:7 conditional_binary: Replace > with false
+KILLED     stmts/stmts.go:112:11 boundary_value: Replace integer literal 0 with 1
+KILLED     stmts/stmts.go:113:3 return_zero_value: Replace return 1 with return 0
+NOT_VIABLE stmts/stmts.go:114:2 switch_case_body_removal: Remove statements in "default" case
+KILLED     stmts/stmts.go:115:3 return_zero_value: Replace return 2 with return 0
+KILLED     stmts/stmts.go:115:10 boundary_value: Replace integer literal 2 with 1
+KILLED     stmts/stmts.go:121:2 branch_condition: Replace branch condition "n > 0" with true
+KILLED     stmts/stmts.go:121:2 branch_condition: Replace branch condition "n > 0" with false
+KILLED     stmts/stmts.go:121:5 conditional_binary: Replace > with >=
+SURVIVED   stmts/stmts.go:121:5 conditional_binary: Replace > with !=
+NOT_VIABLE stmts/stmts.go:121:11 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:122:3 return_zero_value: Replace return 1 with return 0
+NOT_VIABLE stmts/stmts.go:123:9 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:124:3 return_zero_value: Replace return 2 with return 0
+KILLED     stmts/stmts.go:124:10 boundary_value: Replace integer literal 2 with 3
+SURVIVED   stmts/stmts.go:130:2 branch_condition: Replace branch condition "n > 0" with true
+SURVIVED   stmts/stmts.go:130:5 conditional_binary: Replace > with >=
+SURVIVED   stmts/stmts.go:130:5 conditional_binary: Replace > with !=
+KILLED     stmts/stmts.go:130:11 empty_block: Remove all statements in block
+NOT_VIABLE stmts/stmts.go:134:2 expression_removal: Remove expression statement
+SURVIVED   stmts/stmts.go:134:8 string_literal: Replace string literal "negative" with ""
+KILLED     stmts/stmts.go:139:2 return_zero_value: Replace return 1 with return 0
+KILLED     stmts/stmts.go:139:9 boundary_value: Replace integer literal 1 with 2
+SURVIVED   stmts/stmts.go:140:2 expression_removal: Remove expression statement
+SURVIVED   stmts/stmts.go:140:8 string_literal: Replace string literal "dead" with ""
+KILLED     stmts/stmts.go:145:2 return_zero_value: Replace return "x" with return ""
+KILLED     stmts/stmts.go:145:2 return_zero_value: Replace return 5 with return 0
+KILLED     stmts/stmts.go:145:2 return_bool_literal: Replace return true with return false
+KILLED     stmts/stmts.go:145:2 return_bool_literal: Replace return false with return true
+KILLED     stmts/stmts.go:145:2 return_zero_value: Replace return 1.5 with return 0
+KILLED     stmts/stmts.go:145:2 return_zero_value: Replace return 3 with return 0
+KILLED     stmts/stmts.go:145:2 return_zero_value: Replace return "n" with return ""
+KILLED     stmts/stmts.go:145:35 boundary_value: Replace integer literal 3 with 4
+KILLED     stmts/stmts.go:150:2 return_zero_value: Replace return 2.5 with return 0
+KILLED     stmts/stmts.go:150:2 return_zero_value: Replace return 3 with return 0
+KILLED     stmts/stmts.go:150:14 boundary_value: Replace integer literal 3 with 2
+KILLED     stmts/stmts.go:155:7 string_literal: Replace string literal "abc" with ""
+KILLED     stmts/stmts.go:157:7 arithmetic_binary: Replace * with +
+KILLED     stmts/stmts.go:157:7 arithmetic_binary: Replace * with -
+KILLED     stmts/stmts.go:157:7 arithmetic_binary: Replace * with /
+KILLED     stmts/stmts.go:157:7 arithmetic_binary: Replace * with %
+KILLED     stmts/stmts.go:157:7 boundary_value: Replace integer literal 5 with 6
+KILLED     stmts/stmts.go:158:13 boundary_value: Replace integer literal 2 with 1
+SURVIVED   stmts/stmts.go:162:7 arithmetic_binary: Replace * with +
+SURVIVED   stmts/stmts.go:162:7 arithmetic_binary: Replace * with -
+SURVIVED   stmts/stmts.go:162:7 arithmetic_binary: Replace * with /
+SURVIVED   stmts/stmts.go:162:11 boundary_value: Replace integer literal 3 with 4
+NOT_VIABLE stmts/stmts.go:164:2 assignment_removal: Remove assignment statement
+KILLED     stmts/stmts.go:166:2 branch_condition: Replace branch condition "i > 2" with true
+SURVIVED   stmts/stmts.go:166:5 conditional_binary: Replace > with >=
+KILLED     stmts/stmts.go:166:5 conditional_binary: Replace > with !=
+SURVIVED   stmts/stmts.go:166:11 empty_block: Remove all statements in block
+SURVIVED   stmts/stmts.go:167:7 boundary_value: Replace integer literal 1_000 with 1_001
+KILLED     stmts/stmts.go:170:13 string_literal: Replace string literal "!" with ""
+KILLED     stmts/stmts.go:170:18 arithmetic_binary: Replace + with -
+KILLED     stmts/stmts.go:170:18 arithmetic_binary: Replace + with *
+KILLED     stmts/stmts.go:170:22 boundary_value: Replace integer literal 1 with 0
+SURVIVED   stmts/stmts.go:176:10 boundary_value: Replace integer literal 4 with 5
+SURVIVED   stmts/stmts.go:180:8 string_literal: Replace string literal `json:"a"` with ""
+SURVIVED   stmts/stmts.go:185:11 empty_block: Remove all statements in block
+SURVIVED   stmts/stmts.go:186:2 switch_case_body_removal: Remove statements in "case 1" case
+SURVIVED   stmts/stmts.go:186:7 boundary_value: Replace integer literal 1 with 0
+SURVIVED   stmts/stmts.go:187:3 return_zero_value: Replace return 5 with return 0
+KILLED     stmts/stmts.go:190:22 boundary_value: Replace integer literal 4 with 5
+KILLED     stmts/stmts.go:190:25 string_literal: Replace string literal "four" with ""
+NOT_VIABLE stmts/stmts.go:191:19 boundary_value: Replace integer literal 2 with 1
+KILLED     stmts/stmts.go:191:22 string_literal: Replace string literal "two" with ""
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with -
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with *
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with /
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with - #2
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with * #2
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with / #2
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with - #3
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with * #3
+KILLED     stmts/stmts.go:193:9 arithmetic_binary: Replace + with / #3
+KILLED     stmts/stmts.go:193:28 boundary_value: Replace integer literal 4 with 5
+KILLED     stmts/stmts.go:193:40 boundary_value: Replace integer literal 2 with 1
+KILLED     stmts/stmts.go:206:7 arithmetic_binary: Replace + with -
+KILLED     stmts/stmts.go:206:7 arithmetic_binary: Replace + with *
+KILLED     stmts/stmts.go:206:7 arithmetic_binary: Replace + with /
+KILLED     stmts/stmts.go:209:2 arithmetic_incdec: Replace ++ with --
+KILLED     stmts/stmts.go:209:2 statement_removal: Remove statement
+SURVIVED   stmts/stmts.go:210:2 expression_removal: Remove expression statement
+SURVIVED   stmts/stmts.go:210:7 string_literal: Replace string literal "multi" with ""
+KILLED     stmts/stmts.go:212:9 arithmetic_binary: Replace + with -
+KILLED     stmts/stmts.go:212:9 arithmetic_binary: Replace + with *
+KILLED     stmts/stmts.go:212:9 arithmetic_binary: Replace + with /
+KILLED     stmts/stmts.go:216:2 expression_removal: Remove expression statement
+KILLED     stmts/stmts.go:216:7 string_literal: Replace string literal "probe" with ""
+KILLED     stmts/stmts.go:226:30 arithmetic_binary: Replace + with -
+KILLED     stmts/stmts.go:226:30 arithmetic_binary: Replace + with *
+KILLED     stmts/stmts.go:226:34 boundary_value: Replace integer literal 1 with 2
+KILLED     stmts/stmts.go:226:37 empty_block: Remove all statements in block
+SURVIVED   stmts/stmts.go:227:2 switch_case_body_removal: Remove statements in "case probe(4)" case
+SURVIVED   stmts/stmts.go:227:13 boundary_value: Replace integer literal 4 with 3
+KILLED     stmts/stmts.go:229:2 switch_case_body_removal: Remove statements in "case probe(5)" case
+KILLED     stmts/stmts.go:229:13 boundary_value: Replace integer literal 5 with 6
+KILLED     stmts/stmts.go:230:7 boundary_value: Replace integer literal 2 with 1
+NOT_VIABLE stmts/stmts.go:241:11 empty_block: Remove all statements in block
+NOT_VIABLE stmts/stmts.go:242:2 switch_case_body_removal: Remove statements in "case 1" case
+KILLED     stmts/stmts.go:242:7 boundary_value: Replace integer literal 1 with 0
+KILLED     stmts/stmts.go:243:3 loop_condition: Replace loop condition "i < 5" with false
+SURVIVED   stmts/stmts.go:243:3 loop_condition: Replace loop condition "i < 5" with true
+SURVIVED   stmts/stmts.go:243:15 conditional_binary: Replace < with <=
+TIMED_OUT  stmts/stmts.go:243:22 arithmetic_incdec: Replace ++ with --
+TIMED_OUT  stmts/stmts.go:243:22 statement_removal: Remove statement
+NOT_VIABLE stmts/stmts.go:243:26 empty_block: Remove all statements in block
+KILLED     stmts/stmts.go:244:4 arithmetic_incdec: Replace ++ with --
+KILLED     stmts/stmts.go:244:4 statement_removal: Remove statement
+KILLED     stmts/stmts.go:246:4 branch_condition: Replace branch condition "i == 2" with true
+KILLED     stmts/stmts.go:246:7 conditional_binary: Replace == with <=
+SURVIVED   stmts/stmts.go:246:7 conditional_binary: Replace == with >=
+KILLED     stmts/stmts.go:246:12 boundary_value: Replace integer literal 2 with 3
+NOT_VIABLE stmts/stmts.go:246:14 empty_block: Remove all statements in block
+SURVIVED   stmts/stmts.go:251:3 arithmetic_assign: Replace += with -=
+SURVIVED   stmts/stmts.go:251:3 arithmetic_assign: Replace += with *=
+SURVIVED   stmts/stmts.go:251:3 arithmetic_assign: Replace += with /=
+SURVIVED   stmts/stmts.go:251:3 assignment_removal: Remove assignment statement
+SURVIVED   stmts/stmts.go:251:3 remove_self_assignments: Replace += with =
+SURVIVED   stmts/stmts.go:251:8 boundary_value: Replace integer literal 100 with 99
