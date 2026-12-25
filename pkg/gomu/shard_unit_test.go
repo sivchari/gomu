@@ -164,6 +164,30 @@ func TestDescribeRun(t *testing.T) {
 	}
 }
 
+// Code that cannot be hashed leaves a part described all the same, for the
+// commit and the mutants to tell runs apart.
+func TestDescribeRun_Unhashable(t *testing.T) {
+	root := unitModule(t)
+	opts := &RunOptions{ShardIndex: 1, ShardCount: 2}
+	engine := unitEngine(t, opts)
+
+	for name, prepare := range map[string]func() []mutation.Mutant{
+		"no_such_package": func() []mutation.Mutant { return numbered(root, "absent/a.go", 1) },
+		"no_package_listed": func() []mutation.Mutant {
+			writeFile(t, "go.mod", "not a go.mod\n")
+
+			return numbered(root, "p/a.go", 1)
+		},
+	} {
+		engine.hasher = nil
+
+		mutants := prepare()
+		if part := engine.describeRun(opts, root, root, mutants); part.CodeHash == "" || part.Mutants != 1 {
+			t.Errorf("%s: %+v", name, part)
+		}
+	}
+}
+
 func TestConcludePart(t *testing.T) {
 	survivor := func(root string) []mutation.Result {
 		r := decided("m1", filepath.Join(root, "p", "a.go"), 3, mutation.StatusSurvived)
@@ -445,6 +469,7 @@ func TestPlanReuse_WhatTheRunCovers(t *testing.T) {
 		"changed_minimal": {opts: RunOptions{ChangedLines: true}, partial: true, before: true, after: true},
 		"changed_all":     {opts: RunOptions{ChangedLines: true, AllMutants: true}, partial: true, after: true},
 		"part":            {opts: RunOptions{ShardIndex: 1, ShardCount: 2}, partial: true, sharded: true, before: true},
+		"changed_part":    {opts: RunOptions{ShardIndex: 1, ShardCount: 2, ChangedLines: true}, partial: true, sharded: true, before: true, after: true},
 	}
 
 	for name, tt := range tests {
