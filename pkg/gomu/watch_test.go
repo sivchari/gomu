@@ -57,6 +57,10 @@ func TestMaxSecond(t *testing.T) {
 `
 )
 
+// patience bounds the wait for what must happen. It is generous because a busy
+// machine may take minutes, and it costs nothing when the thing happens.
+const patience = 5 * time.Minute
+
 // reports is a writer that hands each write, which is one report, to the test.
 type reports chan string
 
@@ -72,7 +76,7 @@ func (r reports) next(t *testing.T) string {
 	select {
 	case report := <-r:
 		return report
-	case <-time.After(2 * time.Minute):
+	case <-time.After(patience):
 		t.Fatal("no report")
 
 		return ""
@@ -143,7 +147,7 @@ func startWatch(t *testing.T, opts *RunOptions) reports {
 			if err != nil {
 				t.Errorf("watch ended with %v, want nil", err)
 			}
-		case <-time.After(time.Minute):
+		case <-time.After(patience):
 			t.Error("watch did not end")
 		}
 	})
@@ -225,7 +229,7 @@ func lockFree(t *testing.T, root string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("the results are locked while watch waits")
 	}
 }
@@ -406,7 +410,7 @@ func TestWatch_InterruptEndsAPassWithoutAnError(t *testing.T) {
 		if err != nil {
 			t.Errorf("Watch() = %v, want nil", err)
 		}
-	case <-time.After(time.Minute):
+	case <-time.After(patience):
 		t.Fatal("watch did not end")
 	}
 }

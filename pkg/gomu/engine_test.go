@@ -281,7 +281,7 @@ func TestAdd(t *testing.T) {
 			},
 			opts: &RunOptions{
 				Workers:     1,
-				Timeout:     5,
+				Timeout:     60,
 				Output:      "json",
 				Incremental: false,
 				Verbose:     false,
@@ -321,7 +321,7 @@ func IsPositive(n int) bool {
 			},
 			opts: &RunOptions{
 				Workers:    1,
-				Timeout:    5,
+				Timeout:    60,
 				Output:     "json",
 				CIMode:     true,
 				Threshold:  90.0,

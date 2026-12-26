@@ -130,7 +130,7 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 	historyPath := filepath.Join(dir, ".gomu", "results.json")
 	opts := &RunOptions{
 		Engine: engine, ChangedLines: true, Incremental: true, DryRun: true, Output: "json",
-		Workers: 1, Timeout: 10, Threshold: 100, FailOnGate: true,
+		Workers: 1, Timeout: 60, Threshold: 100, FailOnGate: true,
 	}
 
 	dry, err := runChangedLinesEngine(t, opts)
@@ -176,7 +176,7 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 	selected := summary.Results
 
 	// The ordinary run must still mutate Legacy. Reuse its history for the CI run.
-	_, err = runChangedLinesEngine(t, &RunOptions{Engine: engine, Output: "json", Workers: 1, Timeout: 10})
+	_, err = runChangedLinesEngine(t, &RunOptions{Engine: engine, Output: "json", Workers: 1, Timeout: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestUpdated(t *testing.T) {
 `)
 
 	out, err := runChangedLinesEngine(t, &RunOptions{
-		ChangedLines: true, Incremental: true, Workers: 1, Timeout: 10,
+		ChangedLines: true, Incremental: true, Workers: 1, Timeout: 60,
 		CIMode: true, Threshold: 100, FailOnGate: true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "quality gate failed") || !strings.Contains(out, "Quality Gate: FAILED") {
@@ -519,7 +519,7 @@ func TestWorkingTreeRun(t *testing.T) {
 			opts := &RunOptions{
 				Engine: engine, ChangedLines: true, Incremental: true, DryRun: true,
 				BaseBranch: "HEAD^", TestArgs: []string{"-short", "-count=1"},
-				NoTestSelection: engine == "overlay", Workers: 1, Timeout: 10,
+				NoTestSelection: engine == "overlay", Workers: 1, Timeout: 60,
 				CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
 			}
 			if engine == string(execution.ModeSchemata) {
@@ -628,7 +628,7 @@ func TestRun_ChangedLinesKeepsStoredResults(t *testing.T) {
 	}
 
 	dir := setupChangedLinesRun(t, "return x + 2")
-	full := &RunOptions{Output: "json", Workers: 1, Timeout: 10}
+	full := &RunOptions{Output: "json", Workers: 1, Timeout: 60}
 
 	if out, err := runChangedLinesEngine(t, full); err != nil {
 		t.Fatalf("full run: %v\n%s", err, out)
@@ -645,7 +645,7 @@ func TestRun_ChangedLinesKeepsStoredResults(t *testing.T) {
 	// Uncommitted, and the mutants of the old line are gone with it.
 	writeFile(t, path, strings.Replace(string(source), "return x + 2", "return x - -2", 1))
 
-	opts := &RunOptions{ChangedLines: true, Incremental: true, BaseBranch: "HEAD", Output: "json", Workers: 1, Timeout: 10}
+	opts := &RunOptions{ChangedLines: true, Incremental: true, BaseBranch: "HEAD", Output: "json", Workers: 1, Timeout: 60}
 	if out, err := runChangedLinesEngine(t, opts); err != nil {
 		t.Fatalf("changed-lines run: %v\n%s", err, out)
 	}

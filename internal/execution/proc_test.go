@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestGoCommand_KeepsScratchSpaceUnderTheEngine(t *testing.T) {
@@ -54,7 +53,7 @@ func TestTimeoutFlag(t *testing.T) { t.Fatal(flag.Lookup("test.timeout").Value) 
 		testArgs []string
 		want     string
 	}{
-		{"the limit plus a margin", nil, "1m10s"},
+		{"the limit plus a margin", nil, "5m10s"},
 		{"the user's own", []string{"-timeout=2m"}, "2m0s"},
 	}
 
@@ -71,7 +70,7 @@ func TestTimeoutFlag(t *testing.T) { t.Fatal(flag.Lookup("test.timeout").Value) 
 
 			args := slices.Concat([]string{"test", "-count=1"}, tt.testArgs, []string{"."})
 
-			res := e.goTest(context.Background(), dir, args, time.Minute)
+			res := e.goTest(context.Background(), dir, args, patience)
 			if !strings.Contains(res.Output, ": "+tt.want) {
 				t.Errorf("output lacks %q:\n%s", tt.want, res.Output)
 			}

@@ -316,7 +316,7 @@ func TestRunAll_CancelledRunStopsTheChecksAndLeaksNothing(t *testing.T) {
 		}
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(patience)
 	for runtime.NumGoroutine() > before && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

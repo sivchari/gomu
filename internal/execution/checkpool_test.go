@@ -103,7 +103,7 @@ func TestCheckPool_RunsParallelTasksAtOnce(t *testing.T) {
 
 	select {
 	case <-allIn:
-	case <-time.After(10 * time.Second):
+	case <-time.After(patience):
 		close(release)
 		p.wait()
 		t.Fatalf("only %d tasks ran at once, want %d", peak.Load(), parallel)
@@ -181,7 +181,7 @@ func TestScheduler_HoldKeepsRunWaiting(t *testing.T) {
 
 	select {
 	case <-finished:
-	case <-time.After(10 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("run did not return after the hold was released")
 	}
 

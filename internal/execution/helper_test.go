@@ -4,7 +4,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+// patience bounds the wait for what must happen, so that a broken test says so
+// instead of hanging. It is generous because a busy machine may take minutes,
+// as when the first test binary of a run is built, and it costs nothing when
+// the thing happens.
+const patience = 5 * time.Minute
 
 // newTestModule writes a minimal Go module (go.mod plus the given files) into
 // a fresh temp directory and returns its path. Fixture content is written

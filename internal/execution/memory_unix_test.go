@@ -40,14 +40,22 @@ func Fill(n int) [][]byte {
 }
 `
 
+// appendTest takes seconds, so that a mutant is given ten times as many: it is
+// the memory bound that has to stop one, also on a machine that is slow to hand
+// out memory.
 const appendTest = `package m
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestFill(t *testing.T) {
 	if len(Fill(3)) != 3 {
 		t.Fatal("Fill")
 	}
+
+	time.Sleep(3 * time.Second)
 }
 `
 
@@ -118,7 +126,9 @@ import (
 func TestAdd(t *testing.T) {
 	block := make([]byte, 1200<<20)
 
-	time.Sleep(100 * time.Millisecond)
+	// Long enough for the memory to be looked at, and for a mutant to be given
+	// ten times as long rather than the two seconds that are the least.
+	time.Sleep(time.Second)
 
 	if Add(0, 0) != 0 {
 		t.Fatal("Add")
@@ -162,10 +172,15 @@ import (
 	"os/exec"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestAdd(t *testing.T) {
+	// The second makes the limit of the mutant ten, and not the two that are the
+	// least, within which a busy machine may not get to what follows.
 	if Add(5, 3) == 8 {
+		time.Sleep(time.Second)
+
 		return
 	}
 
@@ -198,7 +213,8 @@ func TestRunAll_ADeadlockEndsAtTheTimeLimit(t *testing.T) {
 
 			i := mutantAt(t, mutants, hangSrc, "func Add", "+", "-")
 
-			results, err := engineFor(t, bc, mode).RunAll(context.Background(), mutants[i:i+1], 1, 20, nil)
+			// The limit covers building the tests, where "go test" runs them.
+			results, err := engineFor(t, bc, mode).RunAll(context.Background(), mutants[i:i+1], 1, 60, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

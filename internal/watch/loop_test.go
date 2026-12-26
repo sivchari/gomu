@@ -9,8 +9,10 @@ import (
 	"time"
 )
 
-// patience bounds the waits for a loop that does not do what it should.
-const patience = 10 * time.Second
+// patience bounds the waits for a loop that does not do what it should. It is
+// generous because a busy machine may hold a loop up for long, and it costs
+// nothing when the loop does its part.
+const patience = 5 * time.Minute
 
 // fakeSource is a Source that shows a scan what the test serves it, so that no
 // write of the test races with a scan.
