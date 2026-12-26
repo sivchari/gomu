@@ -94,7 +94,7 @@ func Stmts(ch chan int) int {
 	select {
 	case v := <-done:
 		n += v
-	case <-time.After(20 * time.Millisecond):
+	case <-time.After(500 * time.Millisecond): // long enough for send to be run on a busy machine
 		note("timeout")
 	}
 

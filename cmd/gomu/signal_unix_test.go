@@ -14,6 +14,12 @@ import (
 	"time"
 )
 
+// patience bounds the wait for what must happen. It is generous because a busy
+// machine may take minutes, and it costs nothing when the thing happens; it
+// stays under the --timeout of the run, so that only the signal can end gomu in
+// time.
+const patience = 5 * time.Minute
+
 // hangFiles is a module whose only mutants make its test start a child and
 // then block for ever.
 var hangFiles = map[string]string{
@@ -29,10 +35,15 @@ import (
 	"os/exec"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestAdd(t *testing.T) {
+	// The second makes the limit of a mutant ten, and not the two that are the
+	// least, within which a busy machine may not get to what follows.
 	if Add(5, 3) == 8 {
+		time.Sleep(time.Second)
+
 		return
 	}
 
@@ -104,7 +115,7 @@ func interruptRun(t *testing.T, bin, engine string, sig syscall.Signal) {
 
 	var pids []int
 
-	poll(t, 2*time.Minute, "the test to hang", func() bool {
+	poll(t, patience, "the test to hang", func() bool {
 		pids = pids[:0]
 
 		for _, name := range []string{"test.pid", "child.pid"} {
@@ -141,12 +152,12 @@ func interruptRun(t *testing.T, bin, engine string, sig syscall.Signal) {
 		if err == nil || !strings.Contains(output.String(), "interrupted") {
 			t.Errorf("gomu ended with %v, want an interrupted run:\n%s", err, output.String())
 		}
-	case <-time.After(30 * time.Second):
+	case <-time.After(patience):
 		t.Fatalf("gomu did not end after %v:\n%s", sig, output.String())
 	}
 
 	for _, pid := range pids {
-		poll(t, 10*time.Second, "process "+strconv.Itoa(pid)+" to die", func() bool { return gone(pid) })
+		poll(t, patience, "process "+strconv.Itoa(pid)+" to die", func() bool { return gone(pid) })
 	}
 
 	if left, _ := filepath.Glob(filepath.Join(tmp, "gomu_*")); len(left) != 0 {

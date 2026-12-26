@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
@@ -141,7 +140,7 @@ func TestRunMutation_CompileCheckKilledFromOutsideIsNoVerdict(t *testing.T) {
 	e := engineFor(t, bc, ModeOverlay, "-toolexec="+wrapper)
 
 	unknown := compilecheck.Result{Verdict: compilecheck.Unknown}
-	result := e.runMutation(context.Background(), mutants[0], time.Minute, &unknown)
+	result := e.runMutation(context.Background(), mutants[0], patience, &unknown)
 
 	if result.Status != mutation.StatusError || !strings.Contains(result.Error, "signal: killed") {
 		t.Errorf("status %s, error %q; want %s naming the signal", result.Status, result.Error, mutation.StatusError)

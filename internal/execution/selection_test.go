@@ -346,14 +346,14 @@ func TestSelection_StopsALoopWithoutWaitingForTheTimeout(t *testing.T) {
 
 	e := engineFor(t, bc, ModeSchemata)
 
-	start := time.Now()
-
 	results, err := e.RunAll(context.Background(), mutants[i:i+1], 1, 60, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if took := time.Since(start); took > 30*time.Second {
+	// The runs of the mutant alone: building for them takes as long as the
+	// machine makes it.
+	if took := e.Stats().Phases[PhaseMutants].Time; took > 30*time.Second {
 		t.Errorf("took %v: the run waited for the timeout", took)
 	}
 

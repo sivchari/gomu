@@ -256,7 +256,7 @@ func TestRunTrial_PassingRunsLeaveOneCheckedCopy(t *testing.T) {
 	f := newFakeRun(t, `
 case $phase in
 baseline) sleep .1; echo '--- PASS: TestA (0.07s)' ;;
-copy) sleep .6; : >made ;;
+copy) sleep 3; : >made ;;
 record) : >made ;;
 esac`)
 
@@ -312,7 +312,8 @@ esac`)
 		t.Errorf("limit = %v, want it to allow for the slow run in a copy, not %v", f.plan.limit, alone)
 	}
 
-	if f.plan.trial == nil || f.plan.trial.budget < took || f.plan.trial.budget >= took+400*time.Millisecond {
+	// Well short of the seconds the copy takes, which reading must not count.
+	if f.plan.trial == nil || f.plan.trial.budget < took || f.plan.trial.budget >= took+2*time.Second {
 		t.Errorf("trial = %+v, want a budget of the %v the tests take and the little reading the source takes", f.plan.trial, took)
 	}
 

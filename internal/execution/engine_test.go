@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sivchari/gomu/internal/mutation"
 )
@@ -312,7 +313,7 @@ func TestRunSingleMutation(t *testing.T) {
 				Original: "+",
 				Mutated:  "-",
 			},
-			timeout:      30,
+			timeout:      int(patience / time.Second),
 			expectStatus: mutation.StatusKilled,
 			expectError:  false,
 		},

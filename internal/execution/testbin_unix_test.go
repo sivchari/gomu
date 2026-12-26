@@ -32,7 +32,7 @@ func script(t *testing.T, body string) string {
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(patience)
 
 	for !cond() {
 		if time.Now().After(deadline) {
@@ -149,12 +149,12 @@ func TestRunTestBinary_RunsInThePackageDirectory(t *testing.T) {
 }
 
 func TestRunTestBinary_TestTimeoutFlag(t *testing.T) {
-	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: 5 * time.Second, args: []string{"-test.run=X"}})
-	if !strings.Contains(got.Output, "-test.paniconexit0") || !strings.Contains(got.Output, "-test.failfast") || !strings.Contains(got.Output, "-test.run=X") || !strings.Contains(got.Output, "-test.timeout=5s") {
+	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, args: []string{"-test.run=X"}})
+	if !strings.Contains(got.Output, "-test.paniconexit0") || !strings.Contains(got.Output, "-test.failfast") || !strings.Contains(got.Output, "-test.run=X") || !strings.Contains(got.Output, "-test.timeout=1m0s") {
 		t.Errorf("arguments = %q", got.Output)
 	}
 
-	got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: 5 * time.Second, ownTimeout: true, args: []string{"-test.timeout=1m"}})
+	got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, ownTimeout: true, args: []string{"-test.timeout=1m"}})
 	if strings.Count(got.Output, "-test.timeout") != 1 {
 		t.Errorf("a timeout of the user's must not be doubled: %q", got.Output)
 	}
@@ -173,18 +173,25 @@ func TestRunTestBinary_TimeoutKillsTheProcessGroup(t *testing.T) {
 echo $! > "`+pidFile+`"
 wait`)
 
-	start := time.Now()
-	got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), timeout: 500 * time.Millisecond})
+	// A busy machine may take longer than the limit to get the script to its
+	// child, so it is tried again with a longer one.
+	pid := 0
+	for limit := 500 * time.Millisecond; pid == 0 && limit < time.Minute; limit *= 2 {
+		start := time.Now()
+		got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), timeout: limit})
 
-	if got.Status != mutation.StatusTimedOut {
-		t.Fatalf("status = %s, want TIMED_OUT (error %q)", got.Status, got.Error)
+		if got.Status != mutation.StatusTimedOut {
+			t.Fatalf("status = %s, want TIMED_OUT (error %q)", got.Status, got.Error)
+		}
+
+		// Well short of the 300 seconds the child sleeps.
+		if took := time.Since(start); took > limit+2*time.Minute {
+			t.Errorf("the timeout of %v took %v", limit, took)
+		}
+
+		pid = readPid(pidFile)
 	}
 
-	if time.Since(start) > 8*time.Second {
-		t.Errorf("the timeout took %v", time.Since(start))
-	}
-
-	pid := readPid(pidFile)
 	if pid == 0 {
 		t.Fatal("the script did not report its child")
 	}

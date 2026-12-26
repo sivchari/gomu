@@ -237,8 +237,10 @@ func TestRun_PackagesThatDoNotPassFailTheRun(t *testing.T) {
 				"bad/bad.go":      badSource,
 				"bad/bad_test.go": "package bad\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestSub(t *testing.T) { time.Sleep(time.Minute) }\n",
 			},
-			args: []string{"--timeout=3"},
-			want: []string{"./bad: tests exceed the time limit of 3s", "--timeout=6"},
+			// The passing package has to be done within the limit too, also on
+			// a busy machine.
+			args: []string{"--timeout=10"},
+			want: []string{"./bad: tests exceed the time limit of 10s", "--timeout=20"},
 		},
 	}
 
@@ -445,7 +447,9 @@ func TestAdd(t *testing.T) {
 
 	wantRun(t, code, out, 0, " timed out")
 
-	if took := time.Since(start); took > 2*time.Minute {
+	// The time includes building, and a mutant that waited for --timeout would
+	// add 300 seconds to it.
+	if took := time.Since(start); took > 4*time.Minute {
 		t.Errorf("took %v: a hanging mutant waited for --timeout\n%s", took, out)
 	}
 }

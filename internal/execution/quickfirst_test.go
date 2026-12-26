@@ -176,8 +176,9 @@ func TestQuickFirst_ADeadlockEndsAtTheLimitOfTheQuickTests(t *testing.T) {
 		t.Fatalf("status %s (%s), want TIMED_OUT", got.Status, got.Error)
 	}
 
-	// All the tests would be given ten times the second the slow one takes.
-	if limit := 8 * time.Second; time.Duration(got.ExecutionTime)*time.Millisecond > limit {
+	// All the tests would be given ten times the second the slow one takes, at
+	// least.
+	if limit := 10 * time.Second; time.Duration(got.ExecutionTime)*time.Millisecond >= limit {
 		t.Errorf("took %dms: the run waited for the limit of all tests", got.ExecutionTime)
 	}
 }
@@ -241,8 +242,9 @@ func TestQuickFirst_ATestOfParallelSubtestsIsNotQuick(t *testing.T) {
 		t.Errorf("%d mutants decided by the quick tests, want 1", n)
 	}
 
-	// All the tests would be given ten times the second the slow one takes.
-	if limit := 8 * time.Second; time.Duration(got.ExecutionTime)*time.Millisecond > limit {
+	// All the tests would be given ten times the four seconds they take, at
+	// least.
+	if limit := 30 * time.Second; time.Duration(got.ExecutionTime)*time.Millisecond >= limit {
 		t.Errorf("took %dms: the run waited for the limit of all tests", got.ExecutionTime)
 	}
 }

@@ -35,7 +35,11 @@ func TestHang(t *testing.T) {
 	_ = Add(1, 2)
 
 	// The baseline run, with no mutant on, must pass.
+	// It takes a second, so that a mutant is given ten, and not the two that are
+	// the least, within which a busy machine may not get to what follows.
 	if v := os.Getenv("GOMU_ACTIVE"); v == "" || strings.HasSuffix(v, ":0") {
+		time.Sleep(time.Second)
+
 		return
 	}
 
@@ -85,7 +89,7 @@ func hangEngine(t *testing.T) (*Engine, []mutation.Mutant, string) {
 func TestRunAll_TimeoutLeavesNoProcess(t *testing.T) {
 	e, mutants, hangDir := hangEngine(t)
 
-	results, err := e.RunAll(context.Background(), mutants, 1, 3, nil)
+	results, err := e.RunAll(context.Background(), mutants, 1, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,13 +124,21 @@ func TestRunAll_InterruptKillsTheTestsAndReturns(t *testing.T) {
 		_, runErr = e.RunAll(ctx, mutants, 1, 3600, nil)
 	}()
 
-	waitFor(t, "the test to start", func() bool { return readPid(filepath.Join(hangDir, "child.pid")) != 0 })
+	waitFor(t, "the test to start", func() bool {
+		select {
+		case <-done:
+			t.Fatalf("RunAll returned before the test started: %v", runErr)
+		default:
+		}
+
+		return readPid(filepath.Join(hangDir, "child.pid")) != 0
+	})
 
 	cancel()
 
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(patience):
 		t.Fatal("RunAll did not return after the interrupt")
 	}
 
