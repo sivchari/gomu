@@ -3,143 +3,21 @@ package execution
 import (
 	"bytes"
 	"context"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/execution/internal/verdicts"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/schemata"
 )
 
-// selectionSrc has a site for each way a test can come to run code: through
-// init and TestMain (every test runs it), through a goroutine, a parallel
-// subtest, an example and a fuzz seed, through state an earlier test left, and
-// through none at all.
-const selectionSrc = `package m
-
-var cfg = initCfg()
-
-func initCfg() int {
-	k := 4
-
-	return k + 1
-}
-
-var booted int
-
-func setup() {
-	n := 2
-	booted = n + 3
-}
-
-var state int
-
-func Set(v int) { state = v * 2 }
-
-func Get() int { return state / 2 }
-
-func Par(a int) int { return a * 3 }
-
-func Async() int {
-	ch := make(chan int)
-	k := 5
-
-	go func() { ch <- k + 1 }()
-
-	return <-ch
-}
-
-func Hello() string { return "hi" }
-
-func Double(x int) int { return x + x }
-
-func Never(a int) int { return a + 100 }
-
-func Spin(n int) int {
-	i := 0
-	for i < n {
-		i++
-	}
-
-	return i
-}
-`
-
-const selectionTest = `package m
-
-import (
-	"fmt"
-	"os"
-	"testing"
+const (
+	selectionSrc  = verdicts.SelectionSrc
+	selectionTest = verdicts.SelectionTest
 )
-
-func TestMain(m *testing.M) {
-	setup()
-	os.Exit(m.Run())
-}
-
-func TestBoot(t *testing.T) {
-	if booted != 5 || cfg != 5 {
-		t.Fatalf("booted %d, cfg %d", booted, cfg)
-	}
-}
-
-func TestSet(t *testing.T) { Set(3) }
-
-// TestGet passes alone, where state is 0, and with TestSet before it, where
-// state is 6, so it can only tell the mutant of Get from the original after
-// TestSet has run.
-func TestGet(t *testing.T) {
-	if Get()*2 != state {
-		t.Fatalf("Get() = %d, state %d", Get(), state)
-	}
-}
-
-func TestPar(t *testing.T) {
-	t.Run("a", func(t *testing.T) {
-		t.Parallel()
-
-		if Par(2) != 6 {
-			t.Fatal("Par")
-		}
-	})
-}
-
-func TestAsync(t *testing.T) {
-	if Async() != 6 {
-		t.Fatal("Async")
-	}
-}
-
-func ExampleHello() {
-	fmt.Println(Hello())
-	// Output: hi
-}
-
-func TestHello(t *testing.T) {
-	if Hello() != "hi" {
-		t.Fatal("Hello")
-	}
-}
-
-func FuzzDouble(f *testing.F) {
-	f.Add(2)
-	f.Fuzz(func(t *testing.T, x int) {
-		if Double(x) != 2*x {
-			t.Fatal("Double")
-		}
-	})
-}
-
-func TestSpin(t *testing.T) {
-	if Spin(10) != 10 {
-		t.Fatal("Spin")
-	}
-}
-`
 
 // mutantAt returns the index of the mutant at the line of src that contains
 // where, which changes original into mutated.
@@ -257,21 +135,6 @@ func TestSelection_RunsOnlyTheTestsThatReachAMutant(t *testing.T) {
 	}
 }
 
-// withoutSharedState drops the mutants of Set and Get, which only a test that
-// runs after TestSet can tell from the original; they are the subject of
-// TestSelection_StateLeftByAnEarlierTest.
-func withoutSharedState(mutants []mutation.Mutant) []mutation.Mutant {
-	var lines []int
-
-	for i, l := range strings.Split(selectionSrc, "\n") {
-		if strings.HasPrefix(l, "func Set(") || strings.HasPrefix(l, "func Get(") {
-			lines = append(lines, i+1)
-		}
-	}
-
-	return slices.DeleteFunc(slices.Clone(mutants), func(m mutation.Mutant) bool { return slices.Contains(lines, m.Line) })
-}
-
 // sameSet reports whether a and b hold the same strings, in any order.
 func sameSet(a, b []string) bool {
 	a, b = slices.Clone(a), slices.Clone(b)
@@ -291,7 +154,7 @@ func TestSelection_OnlyUncoveredSurvivorsChange(t *testing.T) {
 
 	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
 
-	mutants = withoutSharedState(mutants)
+	mutants = verdicts.WithoutSharedState(mutants)
 
 	with, _, _ := selectionRun(t, bc, mutants, true)
 	without, _, _ := selectionRun(t, bc, mutants, false)
@@ -499,42 +362,18 @@ func TestSelection_StopsALoopWithoutWaitingForTheTimeout(t *testing.T) {
 	}
 }
 
-// selectionComparison returns the mutants of the fixture that do not depend on
-// state one test leaves for another.
-func selectionComparison(t *testing.T) comparedRun {
-	t.Helper()
-
-	bc, mutants := module(t, map[string]string{"a.go": selectionSrc, "a_test.go": selectionTest}, "a.go")
-
-	return comparedRun{
-		name:    "selection",
-		dir:     filepath.Dir(mutants[0].FilePath),
-		bc:      bc,
-		mutants: withoutSharedState(mutants),
-		workers: 4,
-		timeout: 60,
-	}
-}
-
-func TestOverlay_Selection(t *testing.T) {
-	t.Parallel()
-
-	checkOverlay(t, selectionComparison(t))
-}
-
 // TestSelection_AgreesWithTheOverlay checks the mutants decided with selection
-// against their own builds, which TestOverlay_Selection checks against the same
-// file: a mutant no test runs survives there.
+// against their own builds, which TestOverlay_Selection of the package
+// overlayverdicts checks against the same file: a mutant no test runs survives
+// there.
 func TestSelection_AgreesWithTheOverlay(t *testing.T) {
 	t.Parallel()
 
-	c := selectionComparison(t)
-	want := c.verdicts(t)
+	c := testdata.Selection(t)
+	want := c.Verdicts(t)
+	got, e := runSchemata(t, c)
 
-	e := c.engine(t, ModeSchemata)
-	got := c.run(t, e)
-
-	for i, m := range c.mutants {
+	for i, m := range c.Mutants {
 		if !sameVerdict(got[i].Status, want[i]) {
 			t.Errorf("%d:%d %s: schemata %s (%s), overlay %s\n%s", m.Line, m.Column, m.Description, got[i].Status, got[i].Engine, want[i], got[i].Output)
 		}

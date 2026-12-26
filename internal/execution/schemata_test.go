@@ -1,139 +1,16 @@
 package execution
 
 import (
-	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"testing"
 
-	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/execution/internal/verdicts"
 	"github.com/sivchari/gomu/internal/mutation"
 )
-
-// copyTree copies the fixture module src into a fresh temporary directory and
-// returns it with symlinks resolved, so paths match what the go tool reports.
-func copyTree(t *testing.T, src string) string {
-	t.Helper()
-
-	dst := t.TempDir()
-
-	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return fmt.Errorf("rel %s: %w", path, err)
-		}
-
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o750)
-		}
-
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-
-		return os.WriteFile(target, data, 0o600)
-	})
-	if err != nil {
-		t.Fatalf("copy %s: %v", src, err)
-	}
-
-	resolved, err := filepath.EvalSymlinks(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return resolved
-}
-
-// fixtureMutants generates the mutants of every production file under dir.
-func fixtureMutants(t *testing.T, dir string, bc *analysis.BuildContext) []mutation.Mutant {
-	t.Helper()
-
-	gen, err := mutation.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	gen.SetBuildContext(bc)
-
-	var files []string
-
-	err = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, "_test.go") {
-			files = append(files, path)
-		}
-
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	sort.Strings(files)
-
-	var mutants []mutation.Mutant
-
-	for _, file := range files {
-		generated, err := gen.GenerateMutants(file)
-		if err != nil {
-			t.Fatalf("GenerateMutants(%s): %v", file, err)
-		}
-
-		mutants = append(mutants, generated...)
-	}
-
-	return mutants
-}
-
-// switchedTypes are the kinds of mutant that can be switched at run time.
-var switchedTypes = []string{
-	"arithmetic_binary", "arithmetic_assign", "arithmetic_incdec", "bitwise_binary",
-	"conditional_binary", "logical_binary", "logical_not_removal", "invert_negatives",
-	"remove_self_assignments", "branch_condition", "loop_condition", "break_continue", "error_nilify",
-	"empty_block", "statement_removal", "expression_removal", "assignment_removal",
-	"switch_case_body_removal", "string_literal", "boundary_value", "return_zero_value", "return_bool_literal",
-}
-
-// thinOut keeps every mutant of the kinds that can be switched at run time,
-// except that only every third mutant that shifts an integer literal is kept:
-// there are many, and each is also built on its own to compare. Of the other
-// kinds, the first keep are kept.
-func thinOut(mutants []mutation.Mutant, keep int) []mutation.Mutant {
-	var (
-		out        []mutation.Mutant
-		boundaries int
-	)
-
-	for _, m := range mutants {
-		switch {
-		case m.Type == "boundary_value":
-			if boundaries%3 == 0 {
-				out = append(out, m)
-			}
-
-			boundaries++
-		case slices.Contains(switchedTypes, m.Type):
-			out = append(out, m)
-		case keep > 0:
-			out = append(out, m)
-			keep--
-		}
-	}
-
-	return out
-}
 
 // goWrapper puts a "go" in front of PATH that logs its arguments and runs the
 // real one. It returns the log's path.
@@ -187,65 +64,6 @@ func goCalls(t *testing.T, log string) (testC, testRun, other int) {
 	return testC, testRun, other
 }
 
-// overlayPart is the part of testdata/diff that one test compares: some of its
-// packages, several so that one run still has more than one package to build,
-// and what must come out of them.
-type overlayPart struct {
-	packages []string
-	// types are the kinds that must have a mutant switched at run time.
-	types []string
-	// fallsBack is set where some mutants must be built on their own.
-	fallsBack bool
-}
-
-// overlayParts divide testdata/diff. Each is compared by a test of its own, so
-// that gomu selects and fails them one by one; TestSchemata_OverlayPartsCoverTheFixture
-// checks that together they leave nothing out.
-var overlayParts = map[string]overlayPart{
-	"statements": {
-		packages: []string{"app", "stmts"},
-		types: []string{
-			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
-			"boundary_value", "branch_condition", "conditional_binary", "empty_block",
-			"expression_removal", "invert_negatives", "loop_condition", "remove_self_assignments",
-			"return_bool_literal", "return_zero_value", "statement_removal", "string_literal",
-			"switch_case_body_removal",
-		},
-		fallsBack: true,
-	},
-	"operators": {
-		packages: []string{"calc", "gen", "notest"},
-		types: []string{
-			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
-			"bitwise_binary", "boundary_value", "branch_condition", "break_continue",
-			"conditional_binary", "empty_block", "invert_negatives", "logical_binary",
-			"loop_condition", "remove_self_assignments", "statement_removal", "string_literal",
-		},
-		fallsBack: true,
-	},
-	"loops": {
-		packages: []string{"loops", "multi"},
-		types: []string{
-			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
-			"boundary_value", "branch_condition", "break_continue", "conditional_binary",
-			"empty_block", "expression_removal", "loop_condition", "remove_self_assignments",
-			"statement_removal",
-		},
-	},
-	"conditions": {
-		packages: []string{"cases", "consts", "logic"},
-		types: []string{
-			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
-			"bitwise_binary", "boundary_value", "branch_condition", "break_continue",
-			"conditional_binary", "empty_block", "error_nilify", "invert_negatives",
-			"logical_binary", "logical_not_removal", "loop_condition", "remove_self_assignments",
-			"return_bool_literal", "return_zero_value", "statement_removal", "string_literal",
-			"switch_case_body_removal",
-		},
-		fallsBack: true,
-	},
-}
-
 func TestSchemata_MatchesOverlay_Statements(t *testing.T) {
 	matchOverlay(t, "statements")
 }
@@ -262,26 +80,10 @@ func TestSchemata_MatchesOverlay_Conditions(t *testing.T) {
 	matchOverlay(t, "conditions")
 }
 
-func TestOverlay_Statements(t *testing.T) {
-	checkOverlay(t, diffRun(t, "statements"))
-}
-
-func TestOverlay_Operators(t *testing.T) {
-	checkOverlay(t, diffRun(t, "operators"))
-}
-
-func TestOverlay_Loops(t *testing.T) {
-	checkOverlay(t, diffRun(t, "loops"))
-}
-
-func TestOverlay_Conditions(t *testing.T) {
-	checkOverlay(t, diffRun(t, "conditions"))
-}
-
 // TestSchemata_OverlayPartsCoverTheFixture checks that every package of the
 // fixture is compared by exactly one part and every switched kind by some part.
 func TestSchemata_OverlayPartsCoverTheFixture(t *testing.T) {
-	entries, err := os.ReadDir(filepath.Join("testdata", "diff"))
+	entries, err := os.ReadDir(testdata.DiffDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,10 +98,10 @@ func TestSchemata_OverlayPartsCoverTheFixture(t *testing.T) {
 
 	fallsBack := false
 
-	for _, part := range overlayParts {
-		compared = append(compared, part.packages...)
-		types = append(types, part.types...)
-		fallsBack = fallsBack || part.fallsBack
+	for _, part := range verdicts.Parts {
+		compared = append(compared, part.Packages...)
+		types = append(types, part.Types...)
+		fallsBack = fallsBack || part.FallsBack
 	}
 
 	if !fallsBack {
@@ -310,67 +112,27 @@ func TestSchemata_OverlayPartsCoverTheFixture(t *testing.T) {
 		t.Errorf("the parts compare the packages %v, the fixture has %v", compared, packages)
 	}
 
-	for _, typ := range switchedTypes {
+	for _, typ := range verdicts.SwitchedTypes {
 		if !slices.Contains(types, typ) {
 			t.Errorf("no part requires a switched %s mutant", typ)
 		}
 	}
 }
 
-// diffRun returns the run of one part of testdata/diff, on a fresh copy of it.
-func diffRun(t *testing.T, name string) comparedRun {
-	t.Helper()
-
-	if testing.Short() {
-		t.Skip("spawns the Go toolchain")
-	}
-
-	if runtime.GOOS == "windows" {
-		t.Skip("the go wrapper is a shell script")
-	}
-
-	// A GOMU_ACTIVE left by an outer gomu run must reach nothing.
-	t.Setenv("GOMU_ACTIVE", "outer:1")
-
-	dir := copyTree(t, filepath.Join("testdata", "diff"))
-
-	bc, err := analysis.LoadBuildContext(dir, nil, nil)
-	if err != nil {
-		t.Fatalf("LoadBuildContext: %v", err)
-	}
-
-	mutants := fixtureMutants(t, dir, bc)
-	if len(mutants) == 0 {
-		t.Fatal("the fixture produced no mutants")
-	}
-
-	// Every mutator can be switched at run time; the few that are not in
-	// switchedTypes show that mutants built on their own share a package with
-	// switched ones. The whole fixture is thinned before the part is taken, so
-	// that the parts together keep what one run of the fixture would.
-	part := overlayParts[name]
-	mutants = slices.DeleteFunc(thinOut(mutants, 12), func(m mutation.Mutant) bool {
-		return !slices.Contains(part.packages, filepath.Base(filepath.Dir(m.FilePath)))
-	})
-
-	return comparedRun{name: "diff_" + name, dir: dir, bc: bc, mutants: mutants, workers: 4, timeout: 30}
-}
-
 // matchOverlay runs every mutant of the part with the schemata engine: every
 // mutant it decides must get the status the overlay engine gives it, which
-// TestOverlay_ checks against the same file. It also counts the builds.
+// the package overlayverdicts checks against the same file. It also counts the builds.
 func matchOverlay(t *testing.T, name string) {
 	t.Helper()
 
-	part := overlayParts[name]
-	c := diffRun(t, name)
-	mutants := c.mutants
-	want := c.verdicts(t)
+	part := verdicts.Parts[name]
+	c := testdata.Diff(t, name)
+	mutants := c.Mutants
+	want := c.Verdicts(t)
 
 	log := goWrapper(t)
 
-	schemata := c.engine(t, ModeSchemata)
-	got := c.run(t, schemata)
+	got, schemata := runSchemata(t, c)
 
 	stats := schemata.Stats()
 	testC, testRun, _ := goCalls(t, log)
@@ -441,7 +203,7 @@ func matchOverlay(t *testing.T, name string) {
 		len(mutants), stats.Switched, stats.Overlaid, stats.Packages, stats.Builds)
 	t.Logf("switched by type: %v; statuses of switched mutants: %v", switchedByType, statuses)
 
-	for _, typ := range part.types {
+	for _, typ := range part.Types {
 		if switchedByType[typ] == 0 {
 			t.Errorf("no %s mutant was switched at run time", typ)
 		}
@@ -463,7 +225,7 @@ func matchOverlay(t *testing.T, name string) {
 
 	t.Logf("built on their own: %v", fallbackReasons(stats.Fallbacks))
 
-	if part.fallsBack && stats.Overlaid == 0 {
+	if part.FallsBack && stats.Overlaid == 0 {
 		t.Error("the fixture has constant expressions and loop posts; some mutants must fall back")
 	}
 }

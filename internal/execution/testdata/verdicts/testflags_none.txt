@@ -1,5 +1,5 @@
 # Verdicts of the overlay engine, the reference of the schemata engine.
-# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+# Regenerate: go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 ERROR      a.go:3:33 arithmetic_binary: Replace + with -
 ERROR      a.go:3:33 arithmetic_binary: Replace + with *
 ERROR      a.go:3:33 arithmetic_binary: Replace + with /

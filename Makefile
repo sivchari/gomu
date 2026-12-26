@@ -17,7 +17,7 @@ test-short: ## Run tests, skipping the ones that spawn the Go toolchain
 .PHONY: golden-update
 golden-update: ## Regenerate golden test files under testdata/
 	go test ./internal/mutation ./internal/report ./internal/ci ./pkg/gomu -update
-	go test ./internal/execution -run '^TestOverlay_' -update
+	go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 	go test ./internal/schemata -run '^TestOwnBuild_' -update
 
 .PHONY: golangci-lint

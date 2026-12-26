@@ -1,5 +1,5 @@
 # Verdicts of the overlay engine, the reference of the schemata engine.
-# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+# Regenerate: go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 KILLED     cases/cases.go:9:11 empty_block: Remove all statements in block
 KILLED     cases/cases.go:10:2 switch_case_body_removal: Remove statements in "case \"bool\", \"boolfunc\"" case
 KILLED     cases/cases.go:10:7 string_literal: Replace string literal "bool" with ""

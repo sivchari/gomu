@@ -1,5 +1,5 @@
 # Verdicts of the overlay engine, the reference of the schemata engine.
-# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+# Regenerate: go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 KILLED     a.go:6:7 boundary_value: Replace integer literal 4 with 5
 KILLED     a.go:6:7 boundary_value: Replace integer literal 4 with 3
 KILLED     a.go:8:9 arithmetic_binary: Replace + with -
