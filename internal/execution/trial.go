@@ -275,9 +275,9 @@ func (r *run) cheap(g *pkgRun, plan *builtPlan) bool {
 			return false
 		}
 
-		key := plan.rewritten.Key[k]
-		if len(plan.sel.passes[key]) > 0 {
-			own := plan.sel.startup + time.Duration(r.expectedCost(plan, g.members[k], key))*time.Millisecond
+		id, key := plan.ids[k], plan.rewritten.Key[k]
+		if len(plan.sel.runners(plan.rewritten, id, key, r.e.priorKillers[r.mutants[g.members[k]].ID])) > 0 {
+			own := plan.sel.startup + time.Duration(r.expectedCost(plan, g.members[k], id, key))*time.Millisecond
 			// One that alone outlasts the check, such as one expected to run
 			// to its time limit, keeps the others waiting.
 			if own > plan.trial.budget {

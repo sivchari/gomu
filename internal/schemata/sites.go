@@ -66,6 +66,7 @@ const (
 	formCaseBreak                 // case x: if gomuRT.Active == id { break }; ...
 	formSel                       // gomuRT.Sel[T](id, orig, alt)
 	formSwitchEmpty               // if gomuRT.Active == id { switch init; tag {} } else { switch ... }
+	formObserve                   // (gomuRT.Rec() && gomuRT.Observe(...) || (expr)), with no mutant of its own
 )
 
 // variant is one mutant of a site.
@@ -135,6 +136,10 @@ type site struct {
 	// post is set for the post statement of a for loop, which is written as the
 	// call of a function literal that holds the statements of the site.
 	post bool
+	// obs are the mutants a recording run compares at a formObserve site, and
+	// watch those compared at the operator of the site.
+	obs   []observed
+	watch []watched
 
 	kids  []*site // directly nested live sites, ordered by start
 	spans []span  // where the site was written in the rewritten file

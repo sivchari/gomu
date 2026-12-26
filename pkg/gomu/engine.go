@@ -1226,6 +1226,10 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 		fmt.Println()
 	}
 
+	if stats.Unchanged > 0 {
+		fmt.Printf("%d mutant(s) survived without a run: in no test did their expression take another value\n", stats.Unchanged)
+	}
+
 	for p, s := range stats.Phases {
 		if s.Processes > 0 {
 			fmt.Printf("  %-8s %5d test process(es), %v in all\n", execution.Phase(p), s.Processes, s.Time.Round(time.Millisecond))

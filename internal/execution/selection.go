@@ -46,6 +46,14 @@ import (
 // function, an Example with an output comment, or a Fuzz target, whose seed
 // corpus is what runs. Benchmarks do not run.
 //
+// A record also says in which tests the expression of a mutant gave another
+// value than the original's (see schemata.Plan.Value). The others take the same
+// steps with the mutant on as without it, so only those tests run, and a mutant
+// with none survives without a run. It remains covered by every test that
+// passes its site. A value may depend on what the tests before left, so where
+// the tests were recorded one by one, the values are recorded in one run of all
+// of them as well, and a test that sees another value in either runs.
+//
 // Recording the tests together does not show that each passes alone, which the
 // selected tests will have to: when a test is found to have killed a mutant,
 // it is run alone with no mutant on, once, and if it fails then the mutant is
@@ -103,6 +111,9 @@ type selection struct {
 	// recordedTogether is set when the units ran in one process, so that it is
 	// not known that each of them passes alone.
 	recordedTogether bool
+	// valued is set when passes says where values differ in a run of all units
+	// in one process, without which no unit is left out for its values.
+	valued bool
 	// ran is what -test.v says each unit took in the baseline, without
 	// recording; it is set where the units were recorded one by one.
 	ran map[string]time.Duration
@@ -215,7 +226,7 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 
 	sel := &selection{
 		units: sorted, passes: make(map[int][]pass), total: rec.Count,
-		recordedTogether: true, alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
+		recordedTogether: true, valued: true, alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
 	}
 
 	// An entry into a function that is passed from a subtest no one names is
@@ -438,6 +449,72 @@ func (s *selection) names(ps []pass) []string {
 	return out
 }
 
+// differing returns those of passes, the units that pass the site of the mutant
+// id, in which it may give another value than the original.
+func (s *selection) differing(plan *schemata.Plan, id int, passes []pass) []pass {
+	key, ok := plan.Value[id]
+	if !ok || !s.valued {
+		return passes
+	}
+
+	in := make(map[int]bool, len(s.passes[key]))
+	for _, p := range s.passes[key] {
+		in[p.unit] = true
+	}
+
+	return slices.DeleteFunc(slices.Clone(passes), func(p pass) bool { return !in[p.unit] })
+}
+
+// addValues adds to the values that the units recorded one by one saw those of
+// rec, the record of one run of all of them.
+func (s *selection) addValues(plan *schemata.Plan, rec *schemata.Record) {
+	for _, key := range plan.Value {
+		everyone := rec.Global[key] || rec.Hot[key] || rec.Descendant[key] || rec.Ambiguous[key]
+		seen := make(map[int]bool, len(s.passes[key]))
+
+		for _, p := range s.passes[key] {
+			seen[p.unit] = true
+		}
+
+		for n, u := range s.units {
+			if !seen[n] && (everyone || rec.Units[key][u.name]) {
+				s.passes[key] = append(s.passes[key], pass{unit: n})
+			}
+		}
+	}
+
+	s.valued = true
+}
+
+// narrows reports whether some mutant of plan is told apart by fewer of the
+// units than pass its site.
+func (s *selection) narrows(plan *schemata.Plan) bool {
+	for index, id := range plan.ID {
+		if key, ok := plan.Value[id]; ok && len(s.passes[key]) < len(s.passes[plan.Key[index]]) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// runners returns the units that the mutant id, whose site is recorded as key,
+// is run against. prior is the test that killed it in an earlier run, which runs
+// whatever the values say: a failure seen outweighs one recording.
+func (s *selection) runners(plan *schemata.Plan, id, key int, prior string) []pass {
+	reach := s.passes[key]
+	passes := s.differing(plan, id, reach)
+
+	named := func(p pass) bool { return s.units[p.unit].name == prior }
+
+	if at := slices.IndexFunc(reach, named); at >= 0 && !slices.ContainsFunc(passes, named) {
+		passes = append(slices.Clone(passes), reach[at])
+		slices.SortFunc(passes, func(a, b pass) int { return cmp.Compare(a.unit, b.unit) })
+	}
+
+	return passes
+}
+
 // unitName matches what -test.list prints for a unit.
 var unitName = regexp.MustCompile(`^(Test|Example|Fuzz)\S*$`)
 
@@ -584,7 +661,9 @@ func (rc *recorder) read(names []string, file string, res mutation.Result) (*sel
 	}
 
 	for key := range rec.Ambiguous {
-		if first := rc.plan.rewritten.FuncFirst; first == 0 || key < first {
+		// Above the sites come the functions and the values, which may be
+		// given to every test.
+		if key <= rc.plan.rewritten.IDs {
 			return nil, "a test of the package runs code from a subtest that is not written in the test itself"
 		}
 	}
@@ -745,8 +824,37 @@ func (rc *recorder) finish() {
 	sel := newSelection(rc.units, rc.records)
 	sel.ran, sel.startup = rc.plan.ran, rc.startup
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
+	rc.recordValues(sel)
 
 	rc.done(sel)
+}
+
+// recordValues runs every test in one process for the values its mutants see,
+// where that could leave a test out. Without a run that passes, sel keeps
+// leaving none out for its values.
+func (rc *recorder) recordValues(sel *selection) {
+	if !sel.narrows(rc.plan.rewritten) {
+		return
+	}
+
+	file := filepath.Join(rc.g.stageDir, "record_values")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		return
+	}
+
+	// To the end, unlike the run that asks whether the tests can be told apart.
+	all := rc.recordAllRun(file)
+	all.record = rc.plan.rewritten.RecordValue(file)
+
+	if res := rc.r.runBinary(PhaseRecord, all); res.Status != mutation.StatusSurvived {
+		return
+	}
+
+	if rec, err := schemata.ReadRecord(file); err == nil {
+		sel.addValues(rc.plan.rewritten, rec)
+	}
+
+	_ = os.Remove(file)
 }
 
 // giveUp says why every test of the package runs for every mutant.
@@ -774,23 +882,24 @@ func loopLimit(count int64) int64 {
 	return max(loopFloor, loopFactor*count)
 }
 
-// runSelected runs the tests that pass key against the mutant id, in one
-// process, which ends at the first that fails, after the quick ones among them
-// if those are worth running ahead. With no test to run the mutant is not
-// covered.
+// runSelected runs the tests that pass key and can tell the mutant id from the
+// original against it, in one process, which ends at the first that fails,
+// after the quick ones among them if those are worth running ahead. With no
+// test that passes key the mutant is not covered; with none that can tell it
+// apart it survives.
 func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
 	sel := plan.sel
 	m := r.mutants[i]
-	passes := sel.passes[key]
+	reach := sel.passes[key]
 
 	result := mutation.Result{
 		Mutant:    m,
 		Engine:    string(ModeSchemata),
-		CoveredBy: sel.names(passes),
-		Functions: sel.functionsFor(m.Function, passes, false),
+		CoveredBy: sel.names(reach),
+		Functions: sel.functionsFor(m.Function, reach, false),
 	}
 
-	if len(passes) == 0 {
+	if len(reach) == 0 {
 		result.Status = mutation.StatusNotCovered
 
 		r.e.stats.notCovered.Add(1)
@@ -798,9 +907,18 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		return result
 	}
 
+	passes := sel.runners(plan.rewritten, id, key, r.e.priorKillers[m.ID])
+	if len(passes) == 0 {
+		result.Status = mutation.StatusSurvived
+
+		r.e.stats.unchanged.Add(1)
+
+		return result
+	}
+
 	names := sel.names(passes)
 
-	if decided, ok := r.killerFirst(g, plan, id, key, result, names); ok {
+	if decided, ok := r.killerFirst(g, plan, id, key, result, passes); ok {
 		return decided
 	}
 
@@ -933,7 +1051,9 @@ func (r *run) passTogether(g *pkgRun, plan *builtPlan, pattern string, limit tim
 // failing test is all it takes to kill. In every other case the selected tests
 // run as usual, all of them: when the killer survives or times out this time
 // they are what decides, in the order the binary has them.
-func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, names []string) (mutation.Result, bool) {
+func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, passes []pass) (mutation.Result, bool) {
+	names := plan.sel.names(passes)
+
 	prior := r.e.priorKillers[result.Mutant.ID]
 	if prior == "" || len(names) < 2 {
 		return mutation.Result{}, false
@@ -951,7 +1071,7 @@ func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutati
 		dir:        g.dir,
 		args:       append(slices.Clone(r.testBinArgs), runPattern(prior)),
 		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-		timeout:    r.selectedLimit(plan, sel.units[sel.passes[key][at].unit].took),
+		timeout:    r.selectedLimit(plan, sel.units[passes[at].unit].took),
 		ownTimeout: r.ownTimeout,
 		memory:     plan.memory,
 	})

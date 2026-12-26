@@ -136,6 +136,9 @@ type Stats struct {
 	RecordedEach int
 	// NotCovered is the number of mutants no test runs.
 	NotCovered int
+	// Unchanged is the number of mutants that survive without a run: in every
+	// test that runs them their expression had the original's value.
+	Unchanged int
 	// Restored is the number of test processes that left the copy of the
 	// module they ran in changed.
 	Restored int
@@ -155,6 +158,7 @@ type Fallback struct {
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
 	selected, selectionFailures, notCovered, recordedEach, killerFirst, restored, quickFirst    atomic.Int64
+	unchanged                                                                                   atomic.Int64
 
 	phases [numPhases]phaseCounter
 
@@ -191,6 +195,7 @@ func (e *Engine) Stats() Stats {
 		Selected:          int(e.stats.selected.Load()),
 		SelectionFailures: int(e.stats.selectionFailures.Load()),
 		NotCovered:        int(e.stats.notCovered.Load()),
+		Unchanged:         int(e.stats.unchanged.Load()),
 		RecordedEach:      int(e.stats.recordedEach.Load()),
 		KillerFirst:       int(e.stats.killerFirst.Load()),
 		QuickFirst:        int(e.stats.quickFirst.Load()),
@@ -969,7 +974,7 @@ func (r *run) switched(g *pkgRun, plan *builtPlan) []switched {
 		}
 
 		i, key := g.members[k], plan.rewritten.Key[k]
-		out = append(out, switched{i: i, id: id, key: key, cost: r.expectedCost(plan, i, key)})
+		out = append(out, switched{i: i, id: id, key: key, cost: r.expectedCost(plan, i, id, key)})
 	}
 
 	return out
@@ -996,14 +1001,14 @@ func (r *run) submitSwitched(g *pkgRun, plan *builtPlan, m switched, release fun
 // milliseconds, before its tests.
 const buildCost = 1500
 
-// expectedCost returns how long the run of the switched mutant i, whose site is
-// recorded as key, is expected to take, in milliseconds. It only orders the
-// runs.
-func (r *run) expectedCost(plan *builtPlan, i, key int) int64 {
+// expectedCost returns how long the run of the switched mutant i, which is id
+// in its binary and whose site is recorded as key, is expected to take, in
+// milliseconds. It only orders the runs.
+func (r *run) expectedCost(plan *builtPlan, i, id, key int) int64 {
 	var cost time.Duration
 
 	if plan.sel != nil {
-		passes := plan.sel.passes[key]
+		passes := plan.sel.runners(plan.rewritten, id, key, r.e.priorKillers[r.mutants[i].ID])
 		if len(passes) == 0 {
 			return 0
 		}
@@ -1081,6 +1086,12 @@ func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 	}
 
 	var opts []schemata.Option
+
+	// The values of a shuffled run say nothing about another order, and the race
+	// detector would report what only a comparison reads.
+	if buildflags.HasTestFlag(r.e.testArgs, "race") || buildflags.HasTestFlag(r.e.testArgs, "shuffle") {
+		opts = append(opts, schemata.WithoutValues())
+	}
 
 	if tests, tracked := r.e.tracked[g.dir]; tracked && r.selecting {
 		opts = append(opts, schemata.WithFunctions(tests))

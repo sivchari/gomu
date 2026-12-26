@@ -77,6 +77,9 @@ func TestSelectionStages_SplitsOnlyWhenTheTimesDiffer(t *testing.T) {
 // quickSrc has a function for each way the tests that run ahead can meet a
 // mutant: Add is caught by a quick test, Twice only by the slow one, Same not
 // at all, Wait blocks a mutant in a quick test.
+//
+// The tests of this file also call Same(5, 2) without looking at the result,
+// so that they see another value from its mutant and run against it.
 const quickSrc = `package m
 
 func Add(a, b int) int { return a + b }
@@ -106,6 +109,7 @@ import (
 
 func TestSlow(t *testing.T) {
 	time.Sleep(time.Second)
+	Same(5, 2)
 
 	if Add(2, 3) != 5 || Twice(3) != 6 || Same(5, 1) != 5 || Wait(0, 1) != 1 {
 		t.Fatal("TestSlow")
@@ -113,6 +117,8 @@ func TestSlow(t *testing.T) {
 }
 
 func TestQuick(t *testing.T) {
+	Same(5, 2)
+
 	if Add(1, 2) != 3 || Twice(2) != 4 && Twice(2) < 0 || Same(5, 1) != 5 || Wait(0, 1) != 1 {
 		t.Fatal("TestQuick")
 	}
@@ -197,6 +203,7 @@ func TestSlow(t *testing.T) {
 	time.Sleep(time.Second)
 
 	made, seen = 1, Dbl(3)
+	Same(5, 2)
 
 	if Same(5, 1) != 5 {
 		t.Fatal("TestSlow")
@@ -204,6 +211,8 @@ func TestSlow(t *testing.T) {
 }
 
 func TestQuick(t *testing.T) {
+	Same(5, 2)
+
 	if made != 1 || Same(5, 1) != 5 || Dbl(3) != seen || seen != 6 {
 		t.Fatal("TestQuick")
 	}
@@ -257,6 +266,7 @@ var dirty int
 
 func TestDirty(t *testing.T) {
 	dirty = 1
+	Same(5, 2)
 
 	if Same(5, 1) != 5 {
 		t.Fatal("TestDirty")
@@ -267,6 +277,7 @@ func TestSlow(t *testing.T) {
 	time.Sleep(time.Second)
 
 	dirty = 0
+	Same(5, 2)
 
 	if Same(5, 1) != 5 {
 		t.Fatal("TestSlow")
@@ -274,6 +285,8 @@ func TestSlow(t *testing.T) {
 }
 
 func TestClean(t *testing.T) {
+	Same(5, 2)
+
 	if dirty != 0 || Same(5, 1) != 5 {
 		t.Fatal("TestClean")
 	}
