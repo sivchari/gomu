@@ -90,11 +90,9 @@ func (b *builder) observe(fi *fileInfo, points map[ast.Expr]*site, nc nodeContex
 			point = e
 		}
 
-		// The ancestors of a condition are statements.
-		e = nil
-		if target == nc.node {
-			e, _ = nc.ancestor(i).(ast.Expr)
-		}
+		// Where target is a condition, nc is its statement, and the ancestors
+		// of a statement start with another: the walk ends at the condition.
+		e, _ = nc.ancestor(i).(ast.Expr)
 	}
 
 	if point == nil {
@@ -128,7 +126,7 @@ func replacement(fi *fileInfo, node ast.Node, typ, original, mutated string) (as
 	case *ast.IfStmt:
 		return n.Cond, mutated, typ == typeBranchCond
 	case *ast.ForStmt:
-		return n.Cond, mutated, typ == typeLoopCond && n.Cond != nil
+		return n.Cond, mutated, typ == typeLoopCond
 	case *ast.BasicLit:
 		return n, mutated, typ == typeBoundary || typ == typeStringLit
 	case *ast.UnaryExpr:
@@ -162,7 +160,7 @@ func replacement(fi *fileInfo, node ast.Node, typ, original, mutated string) (as
 // boolean reports whether e is a bool that is not constant.
 func (b *builder) boolean(e ast.Expr) bool {
 	tv := b.pkg.Info.Types[e]
-	if tv.Value != nil || tv.Type == nil {
+	if tv.Value != nil {
 		return false
 	}
 
@@ -224,11 +222,8 @@ func (b *builder) quiet(call *ast.CallExpr) bool {
 		return true
 	}
 
-	id, ok := ast.Unparen(call.Fun).(*ast.Ident)
-	if !ok {
-		return false
-	}
-
+	// What is no identifier leaves id nil, which names nothing.
+	id, _ := ast.Unparen(call.Fun).(*ast.Ident)
 	builtin, ok := b.pkg.Info.Uses[id].(*types.Builtin)
 
 	return ok && slices.Contains([]string{"len", "cap", "min", "max"}, builtin.Name())
@@ -271,11 +266,7 @@ func (b *builder) linkObservations() {
 
 			for i := range s.vars {
 				v := &s.vars[i]
-				if pointed[v.in.Index] {
-					continue
-				}
-
-				if kind, ok := b.comparable(s, v); ok {
+				if kind, ok := b.comparable(s, v); ok && !pointed[v.in.Index] {
 					s.watch = append(s.watch, watched{id: v.id, kind: kind})
 				}
 			}
@@ -291,10 +282,10 @@ func (b *builder) comparable(s *site, v *variant) (int, bool) {
 		return kindValue, true
 	case formCmp:
 		// != gives another value than == every time, so there is nothing to
-		// learn.
+		// learn. That is all CmpE, whose helper compares nothing, can be asked.
 		negation := s.orig == token.EQL && v.tok == token.NEQ || s.orig == token.NEQ && v.tok == token.EQL
 
-		return kindValue, v.tok != token.ILLEGAL && !negation && s.fn == rtAlias+".CmpO"
+		return kindValue, v.tok != token.ILLEGAL && !negation
 	case formNeg:
 		return kindValue, true
 	case formReturn:
