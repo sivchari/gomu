@@ -2,6 +2,7 @@ package execution
 
 import (
 	"cmp"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -291,7 +292,6 @@ func (r *run) cheap(g *pkgRun, plan *builtPlan) bool {
 // that goes with it, after which the mutants of plan are no longer run one at a
 // time. No mutant of g may be running.
 func (r *run) checkCopies(g *pkgRun, plan *builtPlan) mutation.Result {
-	one := r.e.isolationOf(g.dir)
 	r.e.setIsolation(g.dir, nil)
 
 	unmutated := r.unmutatedRun(g, plan)
@@ -305,11 +305,6 @@ func (r *run) checkCopies(g *pkgRun, plan *builtPlan) mutation.Result {
 
 	if base.Status == mutation.StatusSurvived {
 		plan.limit = max(plan.limit, r.limit(time.Duration(max(base.ExecutionTime, slowest.Load()))*time.Millisecond))
-	}
-
-	// A check that did not get as far as to decide leaves the one copy.
-	if r.e.isolationOf(g.dir) == nil && base.Status == mutation.StatusSurvived {
-		r.e.setIsolation(g.dir, one)
 	}
 
 	plan.trial = nil
@@ -356,13 +351,23 @@ func (r *run) runSerially(g *pkgRun, plan *builtPlan, release func()) {
 
 	for n, m := range rest {
 		if spent > budget && len(rest)-n > 1 && r.ctx.Err() == nil {
+			one := r.e.isolationOf(g.dir)
 			r.checkCopies(g, plan)
 
-			for _, m := range rest[n:] {
-				r.submitSwitched(g, plan, m, release)
+			if r.e.isolationOf(g.dir) != nil {
+				for _, m := range rest[n:] {
+					r.submitSwitched(g, plan, m, release)
+				}
+
+				return
 			}
 
-			return
+			// A check that did not get as far as to decide, as when the tests
+			// fail by then, leaves the one copy: without it the mutants would
+			// run in the source directory, all at once.
+			r.e.setIsolation(g.dir, one)
+
+			budget = math.MaxInt64
 		}
 
 		start := time.Now()
