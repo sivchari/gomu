@@ -1,0 +1,133 @@
+# Verdicts of the overlay engine, the reference of the schemata engine.
+# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+SURVIVED   calc/calc.go:13:14 arithmetic_binary: Replace * with +
+NOT_VIABLE calc/calc.go:13:14 arithmetic_binary: Replace * with -
+SURVIVED   calc/calc.go:13:14 arithmetic_binary: Replace * with /
+SURVIVED   calc/calc.go:13:14 arithmetic_binary: Replace * with %
+SURVIVED   calc/calc.go:13:14 boundary_value: Replace integer literal 4 with 3
+SURVIVED   calc/calc.go:16:11 arithmetic_binary: Replace / with +
+SURVIVED   calc/calc.go:16:11 arithmetic_binary: Replace / with -
+SURVIVED   calc/calc.go:16:11 arithmetic_binary: Replace / with *
+SURVIVED   calc/calc.go:16:11 arithmetic_binary: Replace / with %
+SURVIVED   calc/calc.go:16:18 boundary_value: Replace integer literal 2 with 3
+KILLED     calc/calc.go:18:33 arithmetic_binary: Replace + with -
+KILLED     calc/calc.go:18:33 arithmetic_binary: Replace + with *
+KILLED     calc/calc.go:18:33 arithmetic_binary: Replace + with /
+KILLED     calc/calc.go:21:2 branch_condition: Replace branch condition "b == 0" with true
+SURVIVED   calc/calc.go:21:5 conditional_binary: Replace == with <=
+KILLED     calc/calc.go:21:5 conditional_binary: Replace == with >=
+KILLED     calc/calc.go:21:12 empty_block: Remove all statements in block
+KILLED     calc/calc.go:22:10 boundary_value: Replace integer literal 0 with 1
+KILLED     calc/calc.go:25:9 arithmetic_binary: Replace / with +
+KILLED     calc/calc.go:25:9 arithmetic_binary: Replace / with -
+KILLED     calc/calc.go:25:9 arithmetic_binary: Replace / with *
+KILLED     calc/calc.go:25:9 arithmetic_binary: Replace / with %
+NOT_VIABLE calc/calc.go:30:23 empty_block: Remove all statements in block
+KILLED     calc/calc.go:31:3 arithmetic_assign: Replace += with -=
+KILLED     calc/calc.go:31:3 arithmetic_assign: Replace += with *=
+KILLED     calc/calc.go:31:3 arithmetic_assign: Replace += with /=
+KILLED     calc/calc.go:31:3 remove_self_assignments: Replace += with =
+KILLED     calc/calc.go:34:5 conditional_binary: Replace == with >=
+SURVIVED   calc/calc.go:34:18 empty_block: Remove all statements in block
+KILLED     calc/calc.go:38:9 arithmetic_binary: Replace / with +
+KILLED     calc/calc.go:38:9 arithmetic_binary: Replace / with -
+KILLED     calc/calc.go:38:9 arithmetic_binary: Replace / with *
+KILLED     calc/calc.go:41:43 arithmetic_binary: Replace + with -
+KILLED     calc/calc.go:41:43 arithmetic_binary: Replace + with *
+KILLED     calc/calc.go:41:43 arithmetic_binary: Replace + with /
+KILLED     calc/calc.go:41:43 arithmetic_binary: Replace * with +
+KILLED     calc/calc.go:41:43 arithmetic_binary: Replace * with -
+KILLED     calc/calc.go:41:43 arithmetic_binary: Replace * with /
+KILLED     calc/calc.go:41:49 boundary_value: Replace integer literal 32 with 33
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace - with +
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace - with *
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace - with /
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace * with +
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace * with -
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace * with /
+KILLED     calc/calc.go:43:54 arithmetic_binary: Replace * with %
+KILLED     calc/calc.go:43:56 boundary_value: Replace integer literal 2 with 1
+KILLED     calc/calc.go:49:2 loop_condition: Replace loop condition "i < n" with false
+KILLED     calc/calc.go:49:2 loop_condition: Replace loop condition "i < n" with true
+KILLED     calc/calc.go:49:14 conditional_binary: Replace < with <=
+SURVIVED   calc/calc.go:49:14 conditional_binary: Replace < with !=
+KILLED     calc/calc.go:49:21 arithmetic_incdec: Replace ++ with --
+TIMED_OUT  calc/calc.go:49:21 statement_removal: Remove statement
+KILLED     calc/calc.go:49:25 empty_block: Remove all statements in block
+KILLED     calc/calc.go:50:3 arithmetic_incdec: Replace ++ with --
+KILLED     calc/calc.go:50:3 statement_removal: Remove statement
+KILLED     calc/calc.go:52:3 branch_condition: Replace branch condition "i > 1000 || i < -1000" with true
+SURVIVED   calc/calc.go:52:6 logical_binary: Replace || with left operand
+SURVIVED   calc/calc.go:52:6 logical_binary: Replace || with right operand
+SURVIVED   calc/calc.go:52:6 conditional_binary: Replace > with >=
+KILLED     calc/calc.go:52:6 conditional_binary: Replace > with !=
+SURVIVED   calc/calc.go:52:6 conditional_binary: Replace > with false
+SURVIVED   calc/calc.go:52:10 boundary_value: Replace integer literal 1000 with 1001
+SURVIVED   calc/calc.go:52:18 conditional_binary: Replace < with <=
+KILLED     calc/calc.go:52:18 conditional_binary: Replace < with !=
+SURVIVED   calc/calc.go:52:18 conditional_binary: Replace < with false
+KILLED     calc/calc.go:52:22 invert_negatives: Replace unary - with unary +
+SURVIVED   calc/calc.go:52:28 empty_block: Remove all statements in block
+SURVIVED   calc/calc.go:53:4 break_continue: Replace break with continue
+KILLED     calc/calc.go:57:2 arithmetic_assign: Replace += with -=
+KILLED     calc/calc.go:57:2 arithmetic_assign: Replace += with *=
+KILLED     calc/calc.go:57:2 arithmetic_assign: Replace += with /=
+KILLED     calc/calc.go:57:2 assignment_removal: Remove assignment statement
+KILLED     calc/calc.go:57:2 remove_self_assignments: Replace += with =
+KILLED     calc/calc.go:57:7 boundary_value: Replace integer literal 2 with 3
+KILLED     calc/calc.go:58:2 arithmetic_assign: Replace -= with +=
+KILLED     calc/calc.go:58:2 arithmetic_assign: Replace -= with *=
+KILLED     calc/calc.go:58:2 arithmetic_assign: Replace -= with /=
+KILLED     calc/calc.go:58:2 assignment_removal: Remove assignment statement
+KILLED     calc/calc.go:58:2 remove_self_assignments: Replace -= with =
+KILLED     calc/calc.go:58:7 boundary_value: Replace integer literal 1 with 0
+KILLED     calc/calc.go:63:46 bitwise_binary: Replace ^ with &
+KILLED     calc/calc.go:63:46 bitwise_binary: Replace ^ with |
+SURVIVED   calc/calc.go:63:46 bitwise_binary: Replace ^ with &^
+KILLED     calc/calc.go:63:46 bitwise_binary: Replace | with &
+SURVIVED   calc/calc.go:63:46 bitwise_binary: Replace | with ^
+KILLED     calc/calc.go:63:46 bitwise_binary: Replace | with &^
+KILLED     calc/calc.go:63:47 bitwise_binary: Replace << with >>
+SURVIVED   calc/calc.go:63:62 bitwise_binary: Replace & with |
+KILLED     calc/calc.go:63:62 bitwise_binary: Replace & with ^
+KILLED     calc/calc.go:63:62 bitwise_binary: Replace & with &^
+KILLED     calc/calc.go:63:74 boundary_value: Replace integer literal 1 with 2
+KILLED     calc/calc.go:65:30 invert_negatives: Replace unary - with unary +
+KILLED     calc/calc.go:68:2 branch_condition: Replace branch condition "x < lo" with true
+SURVIVED   calc/calc.go:68:5 conditional_binary: Replace < with <=
+KILLED     calc/calc.go:68:5 conditional_binary: Replace < with !=
+KILLED     calc/calc.go:68:12 empty_block: Remove all statements in block
+KILLED     calc/calc.go:72:2 branch_condition: Replace branch condition "x > hi" with true
+SURVIVED   calc/calc.go:72:5 conditional_binary: Replace > with >=
+KILLED     calc/calc.go:72:5 conditional_binary: Replace > with !=
+KILLED     calc/calc.go:72:12 empty_block: Remove all statements in block
+KILLED     calc/calc.go:79:35 logical_binary: Replace || with left operand
+SURVIVED   calc/calc.go:79:35 logical_binary: Replace || with right operand
+SURVIVED   calc/calc.go:79:35 logical_binary: Replace || with true
+KILLED     calc/calc.go:79:35 logical_binary: Replace || with !=
+SURVIVED   calc/calc.go:79:35 conditional_binary: Replace == with <=
+SURVIVED   calc/calc.go:79:35 conditional_binary: Replace == with >=
+SURVIVED   calc/calc.go:79:35 conditional_binary: Replace == with false
+SURVIVED   calc/calc.go:79:40 string_literal: Replace string literal "a" with ""
+KILLED     calc/calc.go:79:47 conditional_binary: Replace != with <
+SURVIVED   calc/calc.go:79:47 conditional_binary: Replace != with >
+SURVIVED   calc/calc.go:79:47 conditional_binary: Replace != with true
+SURVIVED   calc/calc.go:79:52 string_literal: Replace string literal "b" with ""
+KILLED     calc/calc.go:81:36 conditional_binary: Replace == with false
+KILLED     calc/calc.go:81:36 conditional_binary: Replace == with true
+KILLED     calc/calc.go:83:35 conditional_binary: Replace == with false
+KILLED     calc/calc.go:83:35 conditional_binary: Replace == with true
+NOT_VIABLE gen/gen.go:4:24 bitwise_binary: Replace | with &
+NOT_VIABLE gen/gen.go:4:24 bitwise_binary: Replace | with ^
+NOT_VIABLE gen/gen.go:4:24 bitwise_binary: Replace | with &^
+NOT_VIABLE gen/gen.go:10:23 empty_block: Remove all statements in block
+KILLED     gen/gen.go:11:3 remove_self_assignments: Replace += with =
+KILLED     gen/gen.go:18:47 conditional_binary: Replace == with false
+KILLED     gen/gen.go:18:47 conditional_binary: Replace == with true
+KILLED     gen/gen.go:21:32 arithmetic_binary: Replace * with +
+KILLED     gen/gen.go:21:32 arithmetic_binary: Replace * with -
+KILLED     gen/gen.go:21:32 arithmetic_binary: Replace * with /
+KILLED     gen/gen.go:21:32 arithmetic_binary: Replace * with %
+SURVIVED   notest/notest.go:3:33 arithmetic_binary: Replace + with -
+SURVIVED   notest/notest.go:3:33 arithmetic_binary: Replace + with *
+SURVIVED   notest/notest.go:3:33 arithmetic_binary: Replace + with /

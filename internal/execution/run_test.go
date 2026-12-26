@@ -131,49 +131,78 @@ func TestParseMode(t *testing.T) {
 	}
 }
 
+// testFlagRuns are flags after -- that select tests, each with the verdicts it
+// must lead to.
+var testFlagRuns = []struct {
+	name string
+	// verdicts names the file of the overlay engine's verdicts.
+	verdicts string
+	args     []string
+	// want is the status of every mutant of Add.
+	want mutation.Status
+}{
+	{
+		name:     "-run selects the tests",
+		verdicts: "testflags_run",
+		args:     []string{"-run", "^TestAdd$"},
+		want:     mutation.StatusKilled,
+	},
+	{
+		name:     "-short skips the failing test",
+		verdicts: "testflags_short",
+		args:     []string{"-short", "-count=1"},
+		want:     mutation.StatusKilled,
+	},
+	{
+		name:     "no test runs, so nothing was tested",
+		verdicts: "testflags_none",
+		args:     []string{"-run", "^TestNothing$"},
+		want:     mutation.StatusError,
+	},
+}
+
+// testFlagRun returns the mutants of addSrc to run with args.
+func testFlagRun(t *testing.T, name string, args []string) comparedRun {
+	t.Helper()
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
+
+	return comparedRun{
+		name:     name,
+		dir:      filepath.Dir(mutants[0].FilePath),
+		bc:       bc,
+		mutants:  mutants,
+		testArgs: args,
+		workers:  4,
+		timeout:  60,
+	}
+}
+
+func TestOverlay_TestFlags(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range testFlagRuns {
+		t.Run(tt.name, func(t *testing.T) {
+			c := testFlagRun(t, tt.verdicts, tt.args)
+			// Where no test runs, an error is the verdict.
+			c.errorIsVerdict = tt.want == mutation.StatusError
+
+			checkOverlay(t, c)
+		})
+	}
+}
+
 // TestRunAll_TestFlagsReachTheTestBinary checks that flags after -- select
 // tests when the test binary is run directly, as go test would.
 func TestRunAll_TestFlagsReachTheTestBinary(t *testing.T) {
 	t.Parallel()
 
-	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
-
-	tests := []struct {
-		name string
-		args []string
-		// want is the status of every mutant of Add.
-		want mutation.Status
-	}{
-		{
-			name: "-run selects the tests",
-			args: []string{"-run", "^TestAdd$"},
-			want: mutation.StatusKilled,
-		},
-		{
-			name: "-short skips the failing test",
-			args: []string{"-short", "-count=1"},
-			want: mutation.StatusKilled,
-		},
-		{
-			name: "no test runs, so nothing was tested",
-			args: []string{"-run", "^TestNothing$"},
-			want: mutation.StatusError,
-		},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range testFlagRuns {
 		t.Run(tt.name, func(t *testing.T) {
-			want, err := engineFor(t, bc, ModeOverlay, tt.args...).RunAll(context.Background(), mutants, 4, 60, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			e := engineFor(t, bc, ModeSchemata, tt.args...)
-
-			got, err := e.RunAll(context.Background(), mutants, 4, 60, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			c := testFlagRun(t, tt.verdicts, tt.args)
+			mutants := c.mutants
+			want := c.verdicts(t)
+			got := c.run(t, c.engine(t, ModeSchemata))
 
 			switched := 0
 
@@ -181,8 +210,8 @@ func TestRunAll_TestFlagsReachTheTestBinary(t *testing.T) {
 				if got[i].Engine == string(ModeSchemata) {
 					switched++
 
-					if got[i].Status != want[i].Status {
-						t.Errorf("%s: schemata %s, overlay %s\n%s", m.Description, got[i].Status, want[i].Status, got[i].Output)
+					if got[i].Status != want[i] {
+						t.Errorf("%s: schemata %s, overlay %s\n%s", m.Description, got[i].Status, want[i], got[i].Output)
 					}
 				}
 

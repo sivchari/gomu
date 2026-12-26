@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/ci"
+	"github.com/sivchari/gomu/internal/testenv"
 )
 
 // TestMain keeps the tests from reaching GitHub, whatever environment they run
@@ -17,6 +18,7 @@ func TestMain(m *testing.M) {
 	// An empty value also replaces a token taken when this process started.
 	_ = os.Setenv(ci.TokenEnv, "")
 	ci.HideToken()
+	testenv.ShareBuilds()
 
 	os.Exit(m.Run())
 }

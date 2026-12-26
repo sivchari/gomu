@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/testenv"
 	"github.com/sivchari/gomu/internal/workspace"
 )
 
@@ -54,7 +55,8 @@ func TestProbe_JudgesWritesFromBeforeRunsThatDecidedNothing(t *testing.T) {
 // TestRunAll_TestsThatWriteOneFileBothWaysRunOneAtATime writes a file both in
 // the directory the tests run in and beside its own source file.
 func TestRunAll_TestsThatWriteOneFileBothWaysRunOneAtATime(t *testing.T) {
-	t.Parallel()
+	// With -trimpath, runtime.Caller gives no full path to write by.
+	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
 
 	test := `package m
 

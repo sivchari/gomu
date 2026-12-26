@@ -1,0 +1,179 @@
+# Verdicts of the overlay engine, the reference of the schemata engine.
+# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+KILLED     cases/cases.go:9:11 empty_block: Remove all statements in block
+KILLED     cases/cases.go:10:2 switch_case_body_removal: Remove statements in "case \"bool\", \"boolfunc\"" case
+KILLED     cases/cases.go:10:7 string_literal: Replace string literal "bool" with ""
+KILLED     cases/cases.go:10:15 string_literal: Replace string literal "boolfunc" with ""
+KILLED     cases/cases.go:11:10 string_literal: Replace string literal "" with "mutated"
+KILLED     cases/cases.go:12:2 switch_case_body_removal: Remove statements in "case \"count\"" case
+KILLED     cases/cases.go:12:7 string_literal: Replace string literal "count" with ""
+KILLED     cases/cases.go:13:3 return_zero_value: Replace return "n" with return ""
+KILLED     cases/cases.go:21:11 empty_block: Remove all statements in block
+KILLED     cases/cases.go:22:2 switch_case_body_removal: Remove statements in "case \"a\"" case
+KILLED     cases/cases.go:22:7 string_literal: Replace string literal "a" with ""
+KILLED     cases/cases.go:23:3 return_zero_value: Replace return 1 with return 0
+KILLED     cases/cases.go:26:11 empty_block: Remove all statements in block
+KILLED     cases/cases.go:27:2 switch_case_body_removal: Remove statements in "case 3" case
+KILLED     cases/cases.go:27:7 boundary_value: Replace integer literal 3 with 4
+KILLED     cases/cases.go:28:3 return_zero_value: Replace return 2 with return 0
+KILLED     cases/cases.go:28:10 boundary_value: Replace integer literal 2 with 1
+KILLED     cases/cases.go:29:2 switch_case_body_removal: Remove statements in "case 5" case
+KILLED     cases/cases.go:30:3 return_zero_value: Replace return 3 with return 0
+KILLED     cases/cases.go:30:10 boundary_value: Replace integer literal 3 with 4
+KILLED     cases/cases.go:38:18 empty_block: Remove all statements in block
+KILLED     cases/cases.go:39:2 switch_case_body_removal: Remove statements in "case int" case
+KILLED     cases/cases.go:40:3 return_zero_value: Replace return 1 with return 0
+KILLED     cases/cases.go:40:10 boundary_value: Replace integer literal 1 with 2
+KILLED     cases/cases.go:41:2 switch_case_body_removal: Remove statements in "case [2]string" case
+KILLED     cases/cases.go:42:3 return_zero_value: Replace return 2 with return 0
+KILLED     cases/cases.go:42:10 boundary_value: Replace integer literal 2 with 3
+KILLED     consts/consts.go:15:11 empty_block: Remove all statements in block
+KILLED     consts/consts.go:16:2 switch_case_body_removal: Remove statements in "case 2 * 3" case
+KILLED     consts/consts.go:16:7 arithmetic_binary: Replace * with +
+NOT_VIABLE consts/consts.go:16:7 arithmetic_binary: Replace * with -
+KILLED     consts/consts.go:16:7 arithmetic_binary: Replace * with /
+KILLED     consts/consts.go:16:7 arithmetic_binary: Replace * with %
+KILLED     consts/consts.go:16:7 boundary_value: Replace integer literal 2 with 3
+KILLED     consts/consts.go:16:11 boundary_value: Replace integer literal 3 with 2
+KILLED     consts/consts.go:17:3 return_zero_value: Replace return 1 with return 0
+KILLED     consts/consts.go:18:2 switch_case_body_removal: Remove statements in "case -1" case
+KILLED     consts/consts.go:18:7 invert_negatives: Replace unary - with unary +
+KILLED     consts/consts.go:18:8 boundary_value: Replace integer literal 1 with 0
+KILLED     consts/consts.go:19:3 return_zero_value: Replace return 2 with return 0
+KILLED     consts/consts.go:22:9 boundary_value: Replace integer literal 0 with 1
+SURVIVED   consts/consts.go:27:46 invert_negatives: Replace unary - with unary +
+KILLED     consts/consts.go:27:50 boundary_value: Replace integer literal 32 with 31
+KILLED     consts/consts.go:32:24 arithmetic_binary: Replace * with +
+KILLED     consts/consts.go:32:24 arithmetic_binary: Replace * with -
+KILLED     consts/consts.go:32:24 arithmetic_binary: Replace * with /
+KILLED     consts/consts.go:32:24 arithmetic_binary: Replace * with %
+KILLED     consts/consts.go:34:21 arithmetic_binary: Replace / with +
+KILLED     consts/consts.go:34:21 arithmetic_binary: Replace / with -
+KILLED     consts/consts.go:34:21 arithmetic_binary: Replace / with *
+KILLED     consts/consts.go:34:21 arithmetic_binary: Replace / with %
+KILLED     consts/consts.go:34:21 boundary_value: Replace integer literal 1 with 2
+KILLED     consts/consts.go:34:25 boundary_value: Replace integer literal 2 with 1
+KILLED     consts/consts.go:36:15 bitwise_binary: Replace | with &
+KILLED     consts/consts.go:36:15 bitwise_binary: Replace | with &^
+KILLED     consts/consts.go:36:15 bitwise_binary: Replace << with >>
+KILLED     consts/consts.go:36:18 boundary_value: Replace integer literal 2 with 3
+KILLED     consts/consts.go:36:22 boundary_value: Replace integer literal 1 with 0
+KILLED     consts/consts.go:38:21 arithmetic_binary: Replace + with -
+KILLED     consts/consts.go:38:21 arithmetic_binary: Replace + with *
+KILLED     consts/consts.go:38:21 arithmetic_binary: Replace + with /
+KILLED     consts/consts.go:38:26 arithmetic_binary: Replace * with +
+KILLED     consts/consts.go:38:26 arithmetic_binary: Replace * with -
+KILLED     consts/consts.go:38:26 arithmetic_binary: Replace * with /
+KILLED     consts/consts.go:38:26 arithmetic_binary: Replace * with %
+KILLED     consts/consts.go:38:30 boundary_value: Replace integer literal 3 with 4
+SURVIVED   consts/consts.go:42:11 arithmetic_binary: Replace * with +
+SURVIVED   consts/consts.go:42:11 arithmetic_binary: Replace * with -
+SURVIVED   consts/consts.go:42:11 arithmetic_binary: Replace * with /
+SURVIVED   consts/consts.go:42:11 arithmetic_binary: Replace * with %
+SURVIVED   consts/consts.go:42:11 boundary_value: Replace integer literal 2 with 1
+KILLED     consts/consts.go:45:10 arithmetic_binary: Replace + with -
+KILLED     consts/consts.go:45:10 arithmetic_binary: Replace + with *
+KILLED     consts/consts.go:45:14 boundary_value: Replace integer literal 1 with 2
+KILLED     consts/consts.go:49:9 bitwise_binary: Replace << with >>
+NOT_VIABLE consts/consts.go:49:15 arithmetic_binary: Replace + with -
+KILLED     consts/consts.go:49:15 arithmetic_binary: Replace + with *
+KILLED     consts/consts.go:49:15 arithmetic_binary: Replace + with /
+KILLED     consts/consts.go:49:15 boundary_value: Replace integer literal 1 with 0
+KILLED     consts/consts.go:54:9 arithmetic_binary: Replace + with -
+KILLED     consts/consts.go:54:9 arithmetic_binary: Replace + with *
+KILLED     consts/consts.go:54:9 arithmetic_binary: Replace + with /
+KILLED     consts/consts.go:54:9 bitwise_binary: Replace >> with <<
+KILLED     consts/consts.go:54:12 boundary_value: Replace integer literal 1 with 2
+KILLED     consts/consts.go:54:20 bitwise_binary: Replace >> with <<
+KILLED     consts/consts.go:54:23 boundary_value: Replace integer literal 1 with 0
+SURVIVED   logic/logic.go:10:27 string_literal: Replace string literal "empty" with ""
+KILLED     logic/logic.go:20:2 branch_condition: Replace branch condition "n != nil && n.val > 0" with true
+KILLED     logic/logic.go:20:5 logical_binary: Replace && with left operand
+KILLED     logic/logic.go:20:5 logical_binary: Replace && with right operand
+KILLED     logic/logic.go:20:5 logical_binary: Replace && with ==
+KILLED     logic/logic.go:20:5 conditional_binary: Replace != with true
+KILLED     logic/logic.go:20:5 conditional_binary: Replace != with false
+SURVIVED   logic/logic.go:20:17 conditional_binary: Replace > with >=
+KILLED     logic/logic.go:20:17 conditional_binary: Replace > with !=
+KILLED     logic/logic.go:20:17 conditional_binary: Replace > with false
+SURVIVED   logic/logic.go:20:25 boundary_value: Replace integer literal 0 with 1
+KILLED     logic/logic.go:20:27 empty_block: Remove all statements in block
+KILLED     logic/logic.go:24:9 invert_negatives: Replace unary - with unary +
+KILLED     logic/logic.go:27:36 logical_binary: Replace && with left operand
+KILLED     logic/logic.go:27:36 logical_binary: Replace && with right operand
+KILLED     logic/logic.go:27:36 logical_binary: Replace && with false
+SURVIVED   logic/logic.go:27:36 logical_binary: Replace && with ==
+KILLED     logic/logic.go:29:38 logical_binary: Replace || with left operand
+KILLED     logic/logic.go:29:38 logical_binary: Replace || with right operand
+KILLED     logic/logic.go:29:38 logical_binary: Replace || with true
+SURVIVED   logic/logic.go:29:38 logical_binary: Replace || with !=
+KILLED     logic/logic.go:31:32 logical_not_removal: Remove ! operator
+KILLED     logic/logic.go:36:2 arithmetic_incdec: Replace ++ with --
+KILLED     logic/logic.go:36:2 statement_removal: Remove statement
+KILLED     logic/logic.go:38:2 return_bool_literal: Replace return true with return false
+KILLED     logic/logic.go:43:2 assignment_removal: Remove assignment statement
+KILLED     logic/logic.go:43:10 boundary_value: Replace integer literal 0 with 1
+KILLED     logic/logic.go:44:2 branch_condition: Replace branch condition "ok && side()" with true
+KILLED     logic/logic.go:44:2 branch_condition: Replace branch condition "ok && side()" with false
+KILLED     logic/logic.go:44:5 logical_binary: Replace && with left operand
+KILLED     logic/logic.go:44:5 logical_binary: Replace && with right operand
+KILLED     logic/logic.go:44:5 logical_binary: Replace && with ==
+KILLED     logic/logic.go:44:18 empty_block: Remove all statements in block
+SURVIVED   logic/logic.go:48:9 invert_negatives: Replace unary - with unary +
+NOT_VIABLE logic/logic.go:52:23 empty_block: Remove all statements in block
+NOT_VIABLE logic/logic.go:53:3 branch_condition: Replace branch condition "x < 0" with true
+NOT_VIABLE logic/logic.go:53:3 branch_condition: Replace branch condition "x < 0" with false
+SURVIVED   logic/logic.go:53:6 conditional_binary: Replace < with <=
+KILLED     logic/logic.go:53:6 conditional_binary: Replace < with !=
+NOT_VIABLE logic/logic.go:53:12 empty_block: Remove all statements in block
+KILLED     logic/logic.go:58:9 invert_negatives: Replace unary - with unary +
+KILLED     logic/logic.go:62:11 boundary_value: Replace integer literal 0 with 1
+NOT_VIABLE logic/logic.go:64:23 empty_block: Remove all statements in block
+KILLED     logic/logic.go:65:3 branch_condition: Replace branch condition "x == stop" with true
+KILLED     logic/logic.go:65:6 conditional_binary: Replace == with <=
+SURVIVED   logic/logic.go:65:6 conditional_binary: Replace == with >=
+KILLED     logic/logic.go:65:16 empty_block: Remove all statements in block
+KILLED     logic/logic.go:66:4 break_continue: Replace break with continue
+KILLED     logic/logic.go:69:3 branch_condition: Replace branch condition "x < 0" with true
+SURVIVED   logic/logic.go:69:6 conditional_binary: Replace < with <=
+KILLED     logic/logic.go:69:6 conditional_binary: Replace < with !=
+KILLED     logic/logic.go:69:12 empty_block: Remove all statements in block
+KILLED     logic/logic.go:70:4 break_continue: Replace continue with break
+KILLED     logic/logic.go:73:3 arithmetic_assign: Replace += with -=
+KILLED     logic/logic.go:73:3 arithmetic_assign: Replace += with *=
+KILLED     logic/logic.go:73:3 arithmetic_assign: Replace += with /=
+KILLED     logic/logic.go:73:3 assignment_removal: Remove assignment statement
+KILLED     logic/logic.go:73:3 remove_self_assignments: Replace += with =
+KILLED     logic/logic.go:83:2 loop_condition: Replace loop condition "k < 100 && i < n" with false
+KILLED     logic/logic.go:83:2 loop_condition: Replace loop condition "k < 100 && i < n" with true
+KILLED     logic/logic.go:83:14 logical_binary: Replace && with left operand
+SURVIVED   logic/logic.go:83:14 logical_binary: Replace && with right operand
+SURVIVED   logic/logic.go:83:14 logical_binary: Replace && with ==
+SURVIVED   logic/logic.go:83:14 conditional_binary: Replace < with <=
+SURVIVED   logic/logic.go:83:14 conditional_binary: Replace < with !=
+KILLED     logic/logic.go:83:14 conditional_binary: Replace < with false
+SURVIVED   logic/logic.go:83:18 boundary_value: Replace integer literal 100 with 99
+SURVIVED   logic/logic.go:83:25 conditional_binary: Replace < with <=
+KILLED     logic/logic.go:83:25 conditional_binary: Replace < with !=
+KILLED     logic/logic.go:83:25 conditional_binary: Replace < with false
+SURVIVED   logic/logic.go:83:32 arithmetic_incdec: Replace ++ with --
+SURVIVED   logic/logic.go:83:32 statement_removal: Remove statement
+KILLED     logic/logic.go:83:36 empty_block: Remove all statements in block
+KILLED     logic/logic.go:84:3 arithmetic_assign: Replace += with -=
+KILLED     logic/logic.go:84:3 arithmetic_assign: Replace += with *=
+KILLED     logic/logic.go:84:3 arithmetic_assign: Replace += with /=
+KILLED     logic/logic.go:84:3 assignment_removal: Remove assignment statement
+KILLED     logic/logic.go:84:3 remove_self_assignments: Replace += with =
+KILLED     logic/logic.go:86:3 branch_condition: Replace branch condition "k > 1000" with true
+SURVIVED   logic/logic.go:86:6 conditional_binary: Replace > with >=
+KILLED     logic/logic.go:86:6 conditional_binary: Replace > with !=
+SURVIVED   logic/logic.go:86:10 boundary_value: Replace integer literal 1000 with 1001
+SURVIVED   logic/logic.go:86:15 empty_block: Remove all statements in block
+SURVIVED   logic/logic.go:87:4 break_continue: Replace break with continue
+KILLED     logic/logic.go:95:5 conditional_binary: Replace == with >=
+SURVIVED   logic/logic.go:95:10 string_literal: Replace string literal "" with "mutated"
+SURVIVED   logic/logic.go:95:13 empty_block: Remove all statements in block
+KILLED     logic/logic.go:96:3 error_nilify: Replace return errEmpty with return nil
+KILLED     logic/logic.go:100:2 branch_condition: Replace branch condition "err != nil" with true
+SURVIVED   logic/logic.go:100:16 empty_block: Remove all statements in block
+SURVIVED   logic/logic.go:101:3 error_nilify: Replace return err with return nil
