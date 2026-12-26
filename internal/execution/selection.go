@@ -618,16 +618,43 @@ func (rc *recorder) read(names []string, file string, res mutation.Result) (*sel
 	return sel, ""
 }
 
-// testTime matches the line of a test that ran, with how long it took.
-var testTime = regexp.MustCompile(`(?m)^--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
+// testTime matches the line of a test or subtest that ran, with how long it
+// took.
+var testTime = regexp.MustCompile(`(?m)^ *--- (?:PASS|FAIL|SKIP): (\S+) \(([0-9.]+)s\)`)
 
 // durations returns how long each top-level test of the -test.v output took.
+// The time a test reports ends before its parallel subtests run, so it took at
+// least what its subtests took together.
 func durations(output string) map[string]time.Duration {
-	out := make(map[string]time.Duration)
+	reported := make(map[string]time.Duration)
 
 	for _, m := range testTime.FindAllStringSubmatch(output, -1) {
 		if secs, err := strconv.ParseFloat(m[2], 64); err == nil {
-			out[m[1]] = time.Duration(secs * float64(time.Second))
+			reported[m[1]] = time.Duration(secs * float64(time.Second))
+		}
+	}
+
+	out := make(map[string]time.Duration)
+	below := make(map[string]time.Duration)
+
+	// Backwards in order, a subtest comes before the tests it is part of.
+	for _, name := range slices.Backward(slices.Sorted(maps.Keys(reported))) {
+		took := max(reported[name], below[name])
+
+		parent := name
+		for i := strings.LastIndexByte(parent, '/'); i >= 0; i = strings.LastIndexByte(parent, '/') {
+			parent = parent[:i]
+
+			// A name may hold a slash of its own, so not every prefix is a test.
+			if _, ran := reported[parent]; ran {
+				break
+			}
+		}
+
+		if parent == name {
+			out[name] = took
+		} else {
+			below[parent] += took
 		}
 	}
 
