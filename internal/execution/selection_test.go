@@ -3,6 +3,7 @@ package execution
 import (
 	"bytes"
 	"context"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -592,6 +593,60 @@ func TestRunPatternOf(t *testing.T) {
 		t.Errorf("two names: %q, want %q", got, want)
 	}
 }
+func TestDurations_CountsParallelSubtests(t *testing.T) {
+	output := "--- PASS: TestSerial (1.00s)\n    --- PASS: TestSerial/a (0.50s)\n    --- PASS: TestSerial/b/c (0.50s)\n" +
+		"--- PASS: TestParallel (0.00s)\n    --- PASS: TestParallel/group (0.00s)\n" +
+		"        --- PASS: TestParallel/group/a (2.00s)\n    --- PASS: TestParallel/b (1.00s)\n" +
+		"--- SKIP: TestOne (0.25s)\n"
+
+	want := map[string]time.Duration{"TestSerial": time.Second, "TestParallel": 3 * time.Second, "TestOne": 250 * time.Millisecond}
+
+	if got := durations(output); !maps.Equal(got, want) {
+		t.Errorf("durations = %v, want %v", got, want)
+	}
+}
+
+// stepsSrc has a count whose mutants make the test slower.
+const stepsSrc = `package m
+
+func Steps() int { return 8 / 2 }
+`
+
+// stepsTest spends all of its time in parallel subtests, for which it reports
+// none.
+const stepsTest = `package m
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSteps(t *testing.T) {
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			time.Sleep(time.Duration(Steps()) * 250 * time.Millisecond)
+		})
+	}
+}
+`
+
+func TestSelection_GivesParallelSubtestsTheTimeTheyTake(t *testing.T) {
+	bc, mutants := module(t, map[string]string{"a.go": stepsSrc, "a_test.go": stepsTest}, "a.go")
+
+	// A second without the mutant, four with it.
+	i := mutantAt(t, mutants, stepsSrc, "func Steps", "/", "*")
+
+	results, e, warnings := selectionRun(t, bc, mutants[i:i+1], true)
+	if warnings != "" || e.Stats().Selected != 1 {
+		t.Fatalf("tests were not selected: %s", warnings)
+	}
+
+	if got := results[0]; got.Status != mutation.StatusSurvived {
+		t.Errorf("status %s (%s), want SURVIVED", got.Status, got.Error)
+	}
+}
+
 func TestSelectedLimit_IsNeverMoreThanTheWholePackage(t *testing.T) {
 	r := &run{e: &Engine{}, timeout: 30}
 
