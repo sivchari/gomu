@@ -4,69 +4,21 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/execution/internal/verdicts"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
-// module writes files as a module in a temporary directory and returns its
-// build context and the mutants of the files named mutate.
+// module is verdicts.Module.
 func module(t *testing.T, files map[string]string, mutate ...string) (*analysis.BuildContext, []mutation.Mutant) {
 	t.Helper()
 
-	if testing.Short() {
-		t.Skip("spawns the Go toolchain")
-	}
-
-	dir := t.TempDir()
-
-	dir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	files["go.mod"] = "module example.com/m\n\ngo 1.22\n"
-
-	for name, content := range files {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o750); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	bc, err := analysis.LoadBuildContext(dir, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	gen, err := mutation.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	gen.SetBuildContext(bc)
-
-	var mutants []mutation.Mutant
-
-	for _, name := range mutate {
-		generated, err := gen.GenerateMutants(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-
-		mutants = append(mutants, generated...)
-	}
-
-	return bc, mutants
+	return verdicts.Module(t, files, mutate...)
 }
 
 // engineFor returns an engine for bc, closed when the test ends.
@@ -87,37 +39,10 @@ func engineFor(t *testing.T, bc *analysis.BuildContext, mode Mode, testArgs ...s
 	return e
 }
 
-const addSrc = `package m
-
-func Add(a, b int) int { return a + b }
-
-func Sub(a, b int) int { return a - b }
-`
-
-const addTest = `package m
-
-import "testing"
-
-func TestAdd(t *testing.T) {
-	if Add(1, 2) != 3 {
-		t.Fatal("Add")
-	}
-}
-
-func TestSub(t *testing.T) {
-	if Sub(3, 1) != 2 {
-		t.Fatal("Sub")
-	}
-}
-
-func TestAlwaysFails(t *testing.T) {
-	if testing.Short() {
-		t.Skip("short")
-	}
-
-	t.Fatal("always")
-}
-`
+const (
+	addSrc  = verdicts.AddSrc
+	addTest = verdicts.AddTest
+)
 
 func TestParseMode(t *testing.T) {
 	for name, want := range map[string]Mode{"": ModeSchemata, "schemata": ModeSchemata, "overlay": ModeOverlay} {
@@ -131,78 +56,17 @@ func TestParseMode(t *testing.T) {
 	}
 }
 
-// testFlagRuns are flags after -- that select tests, each with the verdicts it
-// must lead to.
-var testFlagRuns = []struct {
-	name string
-	// verdicts names the file of the overlay engine's verdicts.
-	verdicts string
-	args     []string
-	// want is the status of every mutant of Add.
-	want mutation.Status
-}{
-	{
-		name:     "-run selects the tests",
-		verdicts: "testflags_run",
-		args:     []string{"-run", "^TestAdd$"},
-		want:     mutation.StatusKilled,
-	},
-	{
-		name:     "-short skips the failing test",
-		verdicts: "testflags_short",
-		args:     []string{"-short", "-count=1"},
-		want:     mutation.StatusKilled,
-	},
-	{
-		name:     "no test runs, so nothing was tested",
-		verdicts: "testflags_none",
-		args:     []string{"-run", "^TestNothing$"},
-		want:     mutation.StatusError,
-	},
-}
-
-// testFlagRun returns the mutants of addSrc to run with args.
-func testFlagRun(t *testing.T, name string, args []string) comparedRun {
-	t.Helper()
-
-	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
-
-	return comparedRun{
-		name:     name,
-		dir:      filepath.Dir(mutants[0].FilePath),
-		bc:       bc,
-		mutants:  mutants,
-		testArgs: args,
-		workers:  4,
-		timeout:  60,
-	}
-}
-
-func TestOverlay_TestFlags(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range testFlagRuns {
-		t.Run(tt.name, func(t *testing.T) {
-			c := testFlagRun(t, tt.verdicts, tt.args)
-			// Where no test runs, an error is the verdict.
-			c.errorIsVerdict = tt.want == mutation.StatusError
-
-			checkOverlay(t, c)
-		})
-	}
-}
-
 // TestRunAll_TestFlagsReachTheTestBinary checks that flags after -- select
 // tests when the test binary is run directly, as go test would.
 func TestRunAll_TestFlagsReachTheTestBinary(t *testing.T) {
 	t.Parallel()
 
-	for _, tt := range testFlagRuns {
-		t.Run(tt.name, func(t *testing.T) {
-			c := testFlagRun(t, tt.verdicts, tt.args)
-			mutants := c.mutants
-			want := c.verdicts(t)
-			got := c.run(t, c.engine(t, ModeSchemata))
+	for _, tt := range verdicts.FlagRuns {
+		t.Run(tt.Name, func(t *testing.T) {
+			c := testdata.TestFlags(t, tt)
+			mutants := c.Mutants
+			want := c.Verdicts(t)
+			got, _ := runSchemata(t, c)
 
 			switched := 0
 
@@ -215,8 +79,8 @@ func TestRunAll_TestFlagsReachTheTestBinary(t *testing.T) {
 					}
 				}
 
-				if m.Line == 3 && m.Type == "arithmetic_binary" && got[i].Status != tt.want {
-					t.Errorf("%s: %s, want %s\n%s", m.Description, got[i].Status, tt.want, got[i].Output)
+				if m.Line == 3 && m.Type == "arithmetic_binary" && got[i].Status != tt.Want {
+					t.Errorf("%s: %s, want %s\n%s", m.Description, got[i].Status, tt.Want, got[i].Output)
 				}
 			}
 

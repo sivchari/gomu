@@ -1,5 +1,5 @@
 # Verdicts of the overlay engine, the reference of the schemata engine.
-# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+# Regenerate: go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 SURVIVED   calc/calc.go:13:14 arithmetic_binary: Replace * with +
 NOT_VIABLE calc/calc.go:13:14 arithmetic_binary: Replace * with -
 SURVIVED   calc/calc.go:13:14 arithmetic_binary: Replace * with /
