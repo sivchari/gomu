@@ -182,6 +182,71 @@ func TestQuickFirst_ADeadlockEndsAtTheLimitOfTheQuickTests(t *testing.T) {
 	}
 }
 
+// wideSrc has a count whose mutants keep a test waiting for ever.
+const wideSrc = `package m
+
+func Ready() int { return 3 - 2 }
+`
+
+// wideTest has a test that reports no time, as its parallel subtests take all
+// of it, which is longer than the quick tests are given.
+const wideTest = `package m
+
+import (
+	"testing"
+	"time"
+)
+
+func TestSlow(t *testing.T) {
+	_ = Ready()
+	time.Sleep(time.Second)
+}
+
+func TestWide(t *testing.T) {
+	for _, name := range []string{"a", "b"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_ = Ready()
+			time.Sleep(3 * time.Second)
+		})
+	}
+}
+
+func TestReady(t *testing.T) {
+	ready := make(chan struct{})
+	if Ready() == 1 {
+		close(ready)
+	}
+
+	<-ready
+}
+`
+
+func TestQuickFirst_ATestOfParallelSubtestsIsNotQuick(t *testing.T) {
+	bc, mutants := module(t, map[string]string{"a.go": wideSrc, "a_test.go": wideTest}, "a.go")
+
+	i := mutantAt(t, mutants, wideSrc, "func Ready", "-", "+")
+
+	results, e, warnings := selectionRun(t, bc, mutants[i:i+1], true)
+	if warnings != "" || e.Stats().Selected != 1 {
+		t.Fatalf("tests were not selected: %s", warnings)
+	}
+
+	got := results[0]
+	if got.Status != mutation.StatusTimedOut {
+		t.Fatalf("status %s (%s), want TIMED_OUT", got.Status, got.Error)
+	}
+
+	if n := e.Stats().QuickFirst; n != 1 {
+		t.Errorf("%d mutants decided by the quick tests, want 1", n)
+	}
+
+	// All the tests would be given ten times the second the slow one takes.
+	if limit := 8 * time.Second; time.Duration(got.ExecutionTime)*time.Millisecond > limit {
+		t.Errorf("took %dms: the run waited for the limit of all tests", got.ExecutionTime)
+	}
+}
+
 // quickDependentTest has a quick test that fails unless the slow one ran before
 // it, and a slow one whose work the quick one needs to see the mutant of Dbl.
 const quickDependentTest = `package m
