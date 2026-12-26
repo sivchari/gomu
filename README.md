@@ -369,6 +369,22 @@ testdata/
   test that does not reach it exposes (a global one test sets and another reads) survives with selection and is killed
   without it; `--verify` reports such mutants as disagreements. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test
   flag leaves the choice of tests to you, and then every test runs for each mutant.
+- **Not at all, where the change never shows.** A test can only catch a mutant if the changed expression gives another
+  value than the original at least once: `<` turned into `<=` only matters when both sides are equal. The run that
+  records all tests together also notes which mutants ever differed, in any test, goroutine, child process, `init` or
+  `TestMain`. A mutant that never did is reported `SURVIVED` without a run, since the tests would do the same with it
+  on (`coveredBy` still lists the tests that reach it, and `-v` says how many mutants this decided). One that differed
+  anywhere, if only in one test, runs against every test that reaches it: a test that sees another value and still
+  passes may leave behind what a later test fails on. Values are compared for comparisons, `&&` and `||`, arithmetic
+  and bit operators, `!` and `-`, literals, conditions and returned errors. Operands that call functions, receive from
+  channels or read maps are never run a second time, and in a package that imports `unsafe` or `C` neither is anything
+  else the program would skip; where the answer would need that, the mutant counts as different. A panic counts as a
+  difference. Nothing is compared with `-race` or `-shuffle`, given on the command line or in `GOFLAGS`. Comparing adds
+  function literals to the code, which renames your own (`pkg.F.func1` may become `pkg.F.func3`), so a package whose
+  tests fail on such a build and pass on the original is built once more without it. This rests on one recording: a
+  value that depends on time or chance may differ in a later run although it did not in that one. A mutant an earlier
+  run saw killed therefore runs anyway, `--verify` checks such verdicts against a build of the mutant on its own, and
+  `--select-tests=false` runs every test.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
