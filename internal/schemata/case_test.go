@@ -146,16 +146,12 @@ func TestAll(t *testing.T) {
 `
 
 // TestBuild_CaseValuesActLikeTheirOwnBuilds runs every mutant of a case value
-// twice, switched on in the one build and built by itself, and compares what
-// the tests print.
+// switched on in the one build, and compares what the tests print with what was
+// recorded for the mutant built by itself.
 func TestBuild_CaseValuesActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	vars := lineOf(t, caseSrc, "var zero, one")
-
-	res := compareWithOwnBuilds(t, caseSrc, caseTest, func(in Input) bool {
-		return in.Mutant.Line != vars && (in.Mutant.Type == typeStringLit || in.Mutant.Type == typeBoundary)
-	})
+	res := compareWithOwnBuilds(t, caseValues)
 
 	for _, tc := range []struct{ needle, original, mutated string }{
 		{`case "bool", "boolfunc":`, `"bool"`, `""`},

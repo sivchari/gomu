@@ -61,8 +61,8 @@ func TestAll(t *testing.T) {
 
 // TestBuild_MinimalOperatorsInConstantsAndCasesActLikeTheirOwnBuilds runs every
 // relational and logical mutant of the minimal set of a constant expression or
-// a case value twice, switched on in the one build and built by itself, and
-// compares what the tests print.
+// a case value switched on in the one build, and compares what the tests print
+// with what was recorded for the mutant built by itself.
 func TestBuild_MinimalOperatorsInConstantsAndCasesActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
@@ -73,9 +73,7 @@ func TestBuild_MinimalOperatorsInConstantsAndCasesActLikeTheirOwnBuilds(t *testi
 		t.Fatalf("Build: %v", err)
 	}
 
-	res := comparePlan(t, minimalConstSrc, dir, inputs, plan, func(in Input) bool {
-		return in.Mutant.Type == typeCondBinary || in.Mutant.Type == typeLogicBinary
-	})
+	res := comparePlan(t, minimalConstants, dir, inputs, plan)
 
 	for _, tc := range []struct{ needle, original, mutated string }{
 		{"lt := big < 5", "<", litFalse},

@@ -150,14 +150,15 @@ var statementTypes = map[string]bool{
 }
 
 // TestBuild_PostStatementsActLikeTheirOwnBuilds runs every mutant of the post
-// statement of a for loop twice, switched on in the one build and built by
-// itself, and compares what the tests print. The loop variables of a module
-// of Go 1.22 are those of the iteration, those of an older one are shared by
-// all of them, and the post statement must see the same ones either way.
+// statement of a for loop switched on in the one build, and compares what the
+// tests print with what was recorded for the mutant built by itself. The loop
+// variables of a module of Go 1.22 are those of the iteration, those of an
+// older one are shared by all of them, and the post statement must see the same
+// ones either way.
 func TestBuild_PostStatementsActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	comparePostStatements(t, testGoMod, "R: Funcs [[0 1 2]]")
+	comparePostStatements(t, postStatements, "R: Funcs [[0 1 2]]")
 }
 
 // TestBuild_PostStatementsOfAnOldModuleActLikeTheirOwnBuilds is
@@ -166,15 +167,15 @@ func TestBuild_PostStatementsActLikeTheirOwnBuilds(t *testing.T) {
 func TestBuild_PostStatementsOfAnOldModuleActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	comparePostStatements(t, "module example.com/m\n\ngo 1.12\n", "R: Funcs [[3 3 3]]")
+	comparePostStatements(t, postStatementsOfAnOldModule, "R: Funcs [[3 3 3]]")
 }
 
-// comparePostStatements compares the post statements of the module with goMod,
-// whose Funcs must print funcs.
-func comparePostStatements(t *testing.T, goMod, funcs string) {
+// comparePostStatements compares the post statements of the module of f, whose
+// Funcs must print funcs.
+func comparePostStatements(t *testing.T, f ownBuildFixture, funcs string) {
 	t.Helper()
 
-	res := compareWithOwnBuildsIn(t, goMod, postSrc, postTest, func(in Input) bool { return statementTypes[in.Mutant.Type] })
+	res := compareWithOwnBuilds(t, f)
 
 	if !strings.Contains(res.original, funcs) {
 		t.Errorf("the loop variables of the iterations are not as the module's version has them:\n%s", res.original)

@@ -1,0 +1,48 @@
+# Verdicts of the overlay engine, the reference of the schemata engine.
+# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+KILLED     a.go:6:7 boundary_value: Replace integer literal 4 with 5
+KILLED     a.go:6:7 boundary_value: Replace integer literal 4 with 3
+KILLED     a.go:8:9 arithmetic_binary: Replace + with -
+KILLED     a.go:8:9 arithmetic_binary: Replace + with *
+KILLED     a.go:8:13 boundary_value: Replace integer literal 1 with 2
+KILLED     a.go:8:13 boundary_value: Replace integer literal 1 with 0
+KILLED     a.go:13:14 empty_block: Remove all statements in block
+KILLED     a.go:14:7 boundary_value: Replace integer literal 2 with 3
+KILLED     a.go:14:7 boundary_value: Replace integer literal 2 with 1
+NOT_VIABLE a.go:15:2 assignment_removal: Remove assignment statement
+KILLED     a.go:15:11 arithmetic_binary: Replace + with -
+KILLED     a.go:15:11 arithmetic_binary: Replace + with *
+KILLED     a.go:15:11 arithmetic_binary: Replace + with /
+KILLED     a.go:15:15 boundary_value: Replace integer literal 3 with 4
+KILLED     a.go:15:15 boundary_value: Replace integer literal 3 with 2
+KILLED     a.go:24:30 arithmetic_binary: Replace * with +
+KILLED     a.go:24:30 arithmetic_binary: Replace * with -
+KILLED     a.go:24:30 arithmetic_binary: Replace * with /
+KILLED     a.go:24:30 arithmetic_binary: Replace * with %
+KILLED     a.go:24:34 boundary_value: Replace integer literal 3 with 4
+KILLED     a.go:24:34 boundary_value: Replace integer literal 3 with 2
+KILLED     a.go:28:7 boundary_value: Replace integer literal 5 with 6
+KILLED     a.go:28:7 boundary_value: Replace integer literal 5 with 4
+NOT_VIABLE a.go:30:2 statement_removal: Remove statement
+NOT_VIABLE a.go:30:12 empty_block: Remove all statements in block
+NOT_VIABLE a.go:30:14 statement_removal: Remove statement
+KILLED     a.go:30:20 arithmetic_binary: Replace + with -
+KILLED     a.go:30:20 arithmetic_binary: Replace + with *
+KILLED     a.go:30:24 boundary_value: Replace integer literal 1 with 2
+KILLED     a.go:30:24 boundary_value: Replace integer literal 1 with 0
+KILLED     a.go:35:23 return_zero_value: Replace return "hi" with return ""
+KILLED     a.go:37:33 arithmetic_binary: Replace + with -
+SURVIVED   a.go:37:33 arithmetic_binary: Replace + with *
+KILLED     a.go:37:33 arithmetic_binary: Replace + with /
+SURVIVED   a.go:39:32 arithmetic_binary: Replace + with -
+SURVIVED   a.go:39:32 arithmetic_binary: Replace + with *
+SURVIVED   a.go:39:32 arithmetic_binary: Replace + with /
+SURVIVED   a.go:39:36 boundary_value: Replace integer literal 100 with 101
+SURVIVED   a.go:39:36 boundary_value: Replace integer literal 100 with 99
+SURVIVED   a.go:42:7 boundary_value: Replace integer literal 0 with 1
+KILLED     a.go:43:2 loop_condition: Replace loop condition "i < n" with false
+TIMED_OUT  a.go:43:2 loop_condition: Replace loop condition "i < n" with true
+KILLED     a.go:43:6 conditional_binary: Replace < with <=
+SURVIVED   a.go:43:6 conditional_binary: Replace < with !=
+TIMED_OUT  a.go:43:12 empty_block: Remove all statements in block
+TIMED_OUT  a.go:44:3 arithmetic_incdec: Replace ++ with --

@@ -1,0 +1,131 @@
+# Verdicts of the overlay engine, the reference of the schemata engine.
+# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+KILLED     loops/loops.go:7:2 loop_condition: Replace loop condition "i < n" with false
+KILLED     loops/loops.go:7:2 loop_condition: Replace loop condition "i < n" with true
+KILLED     loops/loops.go:7:11 boundary_value: Replace integer literal 0 with 1
+KILLED     loops/loops.go:7:14 conditional_binary: Replace < with <=
+SURVIVED   loops/loops.go:7:14 conditional_binary: Replace < with !=
+KILLED     loops/loops.go:7:21 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:7:21 statement_removal: Remove statement
+KILLED     loops/loops.go:7:25 empty_block: Remove all statements in block
+KILLED     loops/loops.go:8:3 arithmetic_assign: Replace += with -=
+KILLED     loops/loops.go:8:3 arithmetic_assign: Replace += with *=
+KILLED     loops/loops.go:8:3 arithmetic_assign: Replace += with /=
+KILLED     loops/loops.go:8:3 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:8:3 remove_self_assignments: Replace += with =
+KILLED     loops/loops.go:9:3 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:9:3 statement_removal: Remove statement
+KILLED     loops/loops.go:11:3 branch_condition: Replace branch condition "steps > 20" with true
+SURVIVED   loops/loops.go:11:6 conditional_binary: Replace > with >=
+KILLED     loops/loops.go:11:6 conditional_binary: Replace > with !=
+SURVIVED   loops/loops.go:11:17 empty_block: Remove all statements in block
+SURVIVED   loops/loops.go:12:4 break_continue: Replace break with continue
+KILLED     loops/loops.go:21:2 loop_condition: Replace loop condition "i < j" with false
+KILLED     loops/loops.go:21:2 loop_condition: Replace loop condition "i < j" with true
+SURVIVED   loops/loops.go:21:20 conditional_binary: Replace < with <=
+KILLED     loops/loops.go:21:20 conditional_binary: Replace < with !=
+KILLED     loops/loops.go:21:27 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:21:34 arithmetic_binary: Replace + with -
+KILLED     loops/loops.go:21:34 arithmetic_binary: Replace + with *
+KILLED     loops/loops.go:21:36 boundary_value: Replace integer literal 1 with 2
+KILLED     loops/loops.go:21:39 arithmetic_binary: Replace - with +
+KILLED     loops/loops.go:21:39 arithmetic_binary: Replace - with *
+KILLED     loops/loops.go:21:41 boundary_value: Replace integer literal 1 with 0
+KILLED     loops/loops.go:21:43 empty_block: Remove all statements in block
+KILLED     loops/loops.go:22:3 arithmetic_assign: Replace += with -=
+KILLED     loops/loops.go:22:3 arithmetic_assign: Replace += with *=
+KILLED     loops/loops.go:22:3 arithmetic_assign: Replace += with /=
+KILLED     loops/loops.go:22:3 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:22:3 remove_self_assignments: Replace += with =
+KILLED     loops/loops.go:22:10 arithmetic_binary: Replace * with +
+KILLED     loops/loops.go:22:10 arithmetic_binary: Replace * with -
+KILLED     loops/loops.go:22:10 arithmetic_binary: Replace * with /
+KILLED     loops/loops.go:22:10 arithmetic_binary: Replace * with %
+KILLED     loops/loops.go:23:3 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:23:3 statement_removal: Remove statement
+KILLED     loops/loops.go:25:3 branch_condition: Replace branch condition "steps > 20" with true
+SURVIVED   loops/loops.go:25:6 conditional_binary: Replace > with >=
+KILLED     loops/loops.go:25:6 conditional_binary: Replace > with !=
+SURVIVED   loops/loops.go:25:17 empty_block: Remove all statements in block
+SURVIVED   loops/loops.go:26:4 break_continue: Replace break with continue
+KILLED     loops/loops.go:35:2 loop_condition: Replace loop condition "i < n" with false
+KILLED     loops/loops.go:35:2 loop_condition: Replace loop condition "i < n" with true
+SURVIVED   loops/loops.go:35:14 conditional_binary: Replace < with <=
+KILLED     loops/loops.go:35:14 conditional_binary: Replace < with !=
+KILLED     loops/loops.go:35:21 arithmetic_assign: Replace += with -=
+KILLED     loops/loops.go:35:21 arithmetic_assign: Replace += with *=
+KILLED     loops/loops.go:35:21 arithmetic_assign: Replace += with /=
+KILLED     loops/loops.go:35:21 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:35:21 remove_self_assignments: Replace += with =
+KILLED     loops/loops.go:35:26 boundary_value: Replace integer literal 2 with 3
+KILLED     loops/loops.go:35:28 empty_block: Remove all statements in block
+KILLED     loops/loops.go:36:3 arithmetic_assign: Replace += with -=
+KILLED     loops/loops.go:36:3 arithmetic_assign: Replace += with *=
+KILLED     loops/loops.go:36:3 arithmetic_assign: Replace += with /=
+KILLED     loops/loops.go:36:3 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:36:3 remove_self_assignments: Replace += with =
+KILLED     loops/loops.go:37:3 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:37:3 statement_removal: Remove statement
+KILLED     loops/loops.go:39:3 branch_condition: Replace branch condition "steps > 20" with true
+SURVIVED   loops/loops.go:39:6 conditional_binary: Replace > with >=
+KILLED     loops/loops.go:39:6 conditional_binary: Replace > with !=
+SURVIVED   loops/loops.go:39:17 empty_block: Remove all statements in block
+SURVIVED   loops/loops.go:40:4 break_continue: Replace break with continue
+KILLED     loops/loops.go:47:19 empty_block: Remove all statements in block
+KILLED     loops/loops.go:47:21 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:47:21 statement_removal: Remove statement
+KILLED     loops/loops.go:51:2 loop_condition: Replace loop condition "i < n" with false
+KILLED     loops/loops.go:51:2 loop_condition: Replace loop condition "i < n" with true
+KILLED     loops/loops.go:51:11 boundary_value: Replace integer literal 0 with 1
+KILLED     loops/loops.go:51:14 conditional_binary: Replace < with <=
+SURVIVED   loops/loops.go:51:14 conditional_binary: Replace < with !=
+KILLED     loops/loops.go:51:21 expression_removal: Remove expression statement
+KILLED     loops/loops.go:51:30 empty_block: Remove all statements in block
+KILLED     loops/loops.go:52:3 arithmetic_assign: Replace += with -=
+KILLED     loops/loops.go:52:3 arithmetic_assign: Replace += with *=
+KILLED     loops/loops.go:52:3 arithmetic_assign: Replace += with /=
+KILLED     loops/loops.go:52:3 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:52:3 remove_self_assignments: Replace += with =
+KILLED     loops/loops.go:53:3 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:53:3 statement_removal: Remove statement
+KILLED     loops/loops.go:55:3 branch_condition: Replace branch condition "steps > 20" with true
+SURVIVED   loops/loops.go:55:6 conditional_binary: Replace > with >=
+KILLED     loops/loops.go:55:6 conditional_binary: Replace > with !=
+SURVIVED   loops/loops.go:55:17 empty_block: Remove all statements in block
+SURVIVED   loops/loops.go:56:4 break_continue: Replace break with continue
+KILLED     loops/loops.go:67:2 loop_condition: Replace loop condition "i < 3" with false
+KILLED     loops/loops.go:67:2 loop_condition: Replace loop condition "i < 3" with true
+KILLED     loops/loops.go:67:14 conditional_binary: Replace < with <=
+KILLED     loops/loops.go:67:18 boundary_value: Replace integer literal 3 with 2
+KILLED     loops/loops.go:67:21 arithmetic_incdec: Replace ++ with --
+KILLED     loops/loops.go:67:21 statement_removal: Remove statement
+KILLED     loops/loops.go:67:25 empty_block: Remove all statements in block
+KILLED     loops/loops.go:68:3 assignment_removal: Remove assignment statement
+KILLED     loops/loops.go:70:3 branch_condition: Replace branch condition "len(fs) > 20" with true
+SURVIVED   loops/loops.go:70:6 conditional_binary: Replace > with >=
+KILLED     loops/loops.go:70:6 conditional_binary: Replace > with !=
+SURVIVED   loops/loops.go:70:19 empty_block: Remove all statements in block
+SURVIVED   loops/loops.go:71:4 break_continue: Replace break with continue
+NOT_VIABLE loops/loops.go:77:23 empty_block: Remove all statements in block
+KILLED     multi/a.go:5:7 boundary_value: Replace integer literal 0 with 1
+NOT_VIABLE multi/a.go:6:23 empty_block: Remove all statements in block
+KILLED     multi/a.go:7:3 arithmetic_assign: Replace += with -=
+KILLED     multi/a.go:7:3 arithmetic_assign: Replace += with *=
+KILLED     multi/a.go:7:3 arithmetic_assign: Replace += with /=
+KILLED     multi/a.go:7:3 remove_self_assignments: Replace += with =
+KILLED     multi/a.go:7:8 arithmetic_binary: Replace - with +
+KILLED     multi/a.go:7:8 arithmetic_binary: Replace - with *
+SURVIVED   multi/a.go:7:8 arithmetic_binary: Replace - with /
+SURVIVED   multi/b.go:3:32 arithmetic_binary: Replace * with +
+KILLED     multi/b.go:3:32 arithmetic_binary: Replace * with -
+KILLED     multi/b.go:3:32 arithmetic_binary: Replace * with /
+KILLED     multi/b.go:3:32 arithmetic_binary: Replace * with %
+KILLED     multi/b.go:7:9 arithmetic_binary: Replace + with -
+KILLED     multi/b.go:7:9 arithmetic_binary: Replace + with *
+KILLED     multi/b.go:7:9 arithmetic_binary: Replace + with /
+SURVIVED   multi/b.go:8:3 arithmetic_binary: Replace * with +
+KILLED     multi/b.go:8:3 arithmetic_binary: Replace * with -
+KILLED     multi/b.go:8:3 arithmetic_binary: Replace * with /
+KILLED     multi/b.go:8:3 arithmetic_binary: Replace * with %
+KILLED     multi/b.go:9:4 boundary_value: Replace integer literal 2 with 3
+KILLED     multi/line.go:6:31 boundary_value: Replace integer literal 1 with 0
