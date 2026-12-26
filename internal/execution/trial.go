@@ -2,6 +2,7 @@ package execution
 
 import (
 	"cmp"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -289,9 +290,9 @@ func (r *run) cheap(g *pkgRun, plan *builtPlan) bool {
 // checkCopies finds how several processes of the tests of g are to be kept
 // apart (see Engine.probe), and returns the run of the tests in their directory
 // that goes with it, after which the mutants of plan are no longer run one at a
-// time. No mutant of g may be running.
+// time. No mutant of g may be running: widen comes before any is queued, and
+// runSerially holds g.checking.
 func (r *run) checkCopies(g *pkgRun, plan *builtPlan) mutation.Result {
-	one := r.e.isolationOf(g.dir)
 	r.e.setIsolation(g.dir, nil)
 
 	unmutated := r.unmutatedRun(g, plan)
@@ -305,11 +306,6 @@ func (r *run) checkCopies(g *pkgRun, plan *builtPlan) mutation.Result {
 
 	if base.Status == mutation.StatusSurvived {
 		plan.limit = max(plan.limit, r.limit(time.Duration(max(base.ExecutionTime, slowest.Load()))*time.Millisecond))
-	}
-
-	// A check that did not get as far as to decide leaves the one copy.
-	if r.e.isolationOf(g.dir) == nil && base.Status == mutation.StatusSurvived {
-		r.e.setIsolation(g.dir, one)
 	}
 
 	plan.trial = nil
@@ -355,14 +351,31 @@ func (r *run) runSerially(g *pkgRun, plan *builtPlan, release func()) {
 	var spent time.Duration
 
 	for n, m := range rest {
-		if spent > budget && len(rest)-n > 1 && r.ctx.Err() == nil {
+		// No check beside a mutant built on its own: go on one at a time
+		// until none runs, rather than wait for it.
+		if spent > budget && len(rest)-n > 1 && r.ctx.Err() == nil && g.checking.TryLock() {
+			one := r.e.isolationOf(g.dir)
 			r.checkCopies(g, plan)
 
-			for _, m := range rest[n:] {
-				r.submitSwitched(g, plan, m, release)
+			decided := r.e.isolationOf(g.dir) != nil
+			if !decided {
+				// A check that did not get as far as to decide, as when the
+				// tests fail by then, leaves the one copy: without it the
+				// mutants would run in the source directory, all at once.
+				r.e.setIsolation(g.dir, one)
 			}
 
-			return
+			g.checking.Unlock()
+
+			if decided {
+				for _, m := range rest[n:] {
+					r.submitSwitched(g, plan, m, release)
+				}
+
+				return
+			}
+
+			budget = math.MaxInt64
 		}
 
 		start := time.Now()
