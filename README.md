@@ -369,6 +369,22 @@ testdata/
   test that does not reach it exposes (a global one test sets and another reads) survives with selection and is killed
   without it; `--verify` reports such mutants as disagreements. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test
   flag leaves the choice of tests to you, and then every test runs for each mutant.
+- **Not at all, where the change never shows.** A test can only catch a mutant if the changed expression gives another
+  value than the original at least once: `<` turned into `<=` only matters when both sides are equal. The run that
+  records all tests together also notes which mutants ever differed, in any test, goroutine, child process, `init` or
+  `TestMain`. A mutant that never did is reported `SURVIVED` without a run, since the tests would do the same with it
+  on (`coveredBy` still lists the tests that reach it, and `-v` says how many mutants this decided). One that differed
+  anywhere, if only in one test, runs against every test that reaches it: a test that sees another value and still
+  passes may leave behind what a later test fails on. Values are compared for comparisons, `&&` and `||`, arithmetic
+  and bit operators, `!` and `-`, literals, conditions and returned errors. Operands that call functions, receive from
+  channels or read maps are never run a second time, and in a package that imports `unsafe` or `C` neither is anything
+  else the program would skip; where the answer would need that, the mutant counts as different. A panic counts as a
+  difference. Nothing is compared with `-race` or `-shuffle`, given on the command line or in `GOFLAGS`. Comparing adds
+  function literals to the code, which renames your own (`pkg.F.func1` may become `pkg.F.func3`), so a package whose
+  tests fail on such a build and pass on the original is built once more without it. This rests on one recording: a
+  value that depends on time or chance may differ in a later run although it did not in that one. A mutant an earlier
+  run saw killed therefore runs anyway, `--verify` checks such verdicts against a build of the mutant on its own, and
+  `--select-tests=false` runs every test.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
@@ -378,7 +394,9 @@ testdata/
   whose results are all reused is checked with a plain `go test`, so reused results never hide tests that stopped
   passing; Go's test cache answers when nothing the tests read has changed, so this does not see changes outside what
   that cache tracks, such as a service the tests call (`--fresh` runs everything). The baseline's duration sets the time
-  limit of the mutants.
+  limit of the mutants. There is one case without a baseline: a package whose mutants are all killed again by the tests
+  that killed them before (see [Reusing results](#reusing-results)). Only those tests run then, so another test of the
+  package that fails without any mutation is not reported by that run.
 - **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
   makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
   module (of the `go.work` directory, if one applies), made with `clonefile` or `FICLONE` where the file system has it
@@ -800,7 +818,19 @@ files it reads from outside the module or the package's `testdata`. Run with `--
 changing those.
 
 When a mutant has to run again, the test that killed it last time runs first, alone; if it
-fails again the mutant is killed without running the others.
+fails again the mutant is killed without running the others. The name of that test is kept
+when the verdict is not, also across gomu versions.
+
+A package can then be done without its other tests, so a slow one among them is not waited
+for. Before anything else of the package runs, each of those tests runs by itself in a copy
+of the module: it has to pass without the mutant, run the mutant's code, fail with the
+mutant, pass without it once more, and leave the source directory as it was. If that holds
+for every mutant that has to run, the package's tests are not run as a whole, and
+`coveredBy` of these mutants names only the test that killed them. Otherwise the package is
+run as usual for the mutants that are left. This is not tried when the package keeps a
+`SURVIVED`, `NOT_COVERED` or `TIMED_OUT` verdict, has a mutant that no run saw killed, has
+more than 32 mutants to run or ones whose kills took more than 5s together, or with
+`--verify`, `--select-tests=false` or a test flag that selects tests.
 
 Every verdict is written as soon as it is reached, so a run that is interrupted (Ctrl+C, a
 CI timeout, a crash) keeps what it had decided, and the next run continues from there and

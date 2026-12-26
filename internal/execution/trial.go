@@ -67,6 +67,11 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 
 	read := time.Since(start)
 
+	// Tests that ran alone before may have written to the source.
+	if kept, ok := r.e.keptSource(g.dir); ok {
+		before = kept
+	}
+
 	file := filepath.Join(g.stageDir, "record_all")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		return none, false
@@ -145,6 +150,8 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 	// A recording that stopped itself, or did not go as the baseline did, says
 	// nothing here (see recorder.together).
 	if allAlike(base, []mutation.Result{recorded}) {
+		plan.noteUnchanged(file, recorded)
+
 		if names, reason := rc.list(); reason == "" && len(names) > 0 {
 			plan.sel, _ = rc.read(names, file, recorded)
 		}
@@ -271,7 +278,7 @@ func (r *run) cheap(g *pkgRun, plan *builtPlan) bool {
 		}
 
 		key := plan.rewritten.Key[k]
-		if len(plan.sel.passes[key]) > 0 {
+		if len(plan.sel.passes[key]) > 0 && !r.unchanged(plan, g.members[k], plan.ids[k]) {
 			own := plan.sel.startup + time.Duration(r.expectedCost(plan, g.members[k], key))*time.Millisecond
 			// One that alone outlasts the check, such as one expected to run
 			// to its time limit, keeps the others waiting.

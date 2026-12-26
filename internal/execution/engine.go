@@ -49,7 +49,10 @@ type Engine struct {
 	// tracked maps a package directory to its test files; the functions of
 	// these packages are recorded.
 	tracked map[string][]string
-	copies  copies
+	// baselineOptional are the package directories whose mutants their killers
+	// may decide alone (see SetBaselineOptional).
+	baselineOptional map[string]bool
+	copies           copies
 	// gate bounds the memory of the test processes that run at once.
 	gate *memoryGate
 	// timing records where the time of a run goes; nil records nothing.

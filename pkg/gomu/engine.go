@@ -1069,6 +1069,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 	}
 
 	e.executor.SetPriorKillers(plan.killers)
+	e.executor.SetBaselineOptional(plan.baselineOptional())
 	e.executor.SetTracked(plan.tracked())
 
 	e.stored = plan.reused
@@ -1223,6 +1224,10 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 		}
 
 		fmt.Println()
+	}
+
+	if stats.Unchanged > 0 {
+		fmt.Printf("%d mutant(s) survived without a run: their expression never took another value\n", stats.Unchanged)
 	}
 
 	for p, s := range stats.Phases {
