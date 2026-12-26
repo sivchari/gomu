@@ -451,6 +451,10 @@ type pkgRun struct {
 	stageDir    string
 	// baselineFailed is set when the tests of g fail with no mutant on.
 	baselineFailed atomic.Bool
+	// checking is held to read by each mutant built on its own while it runs,
+	// and to write while copies are checked between mutants: how the processes
+	// of the package are kept apart is not settled then.
+	checking sync.RWMutex
 	// goLimit is how long a mutant built on its own may run, from how long
 	// "go test" took on the original package. It is zero until that run passed.
 	goLimit time.Duration
@@ -901,6 +905,9 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		// Building one takes longer than all but a mutant that hangs.
 		r.sched.submitCost(prioRun, buildCost+g.goLimit.Milliseconds()/10, func() {
 			defer release()
+
+			g.checking.RLock()
+			defer g.checking.RUnlock()
 
 			if r.ctx.Err() != nil {
 				return

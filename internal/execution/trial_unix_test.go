@@ -8,16 +8,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/schemata"
+	"github.com/sivchari/gomu/internal/workspace"
 )
 
 // fakeRun is a package whose test binary is a shell script, so that what the
@@ -593,9 +598,17 @@ func TestRunSerially_ChecksCopiesOnceTheMutantsCostMore(t *testing.T) {
 		mutants, cancelAfter int
 		budget               time.Duration
 		behavior             string
-		inOrder, queued      []int
-		checked              bool
+		// ownRunsFor is after how many of the runs a mutant built on its own
+		// stops running; zero means none runs, and -1 that it does not stop.
+		ownRunsFor      int
+		inOrder, queued []int
+		checked         bool
 	}{
+		"beside a mutant built on its own": {mutants: 4, ownRunsFor: -1, inOrder: []int{3, 2, 1, 0}},
+		"once none built on its own runs": {
+			mutants: 6, ownRunsFor: 3, checked: true,
+			inOrder: []int{5, 4, 3}, queued: []int{2, 1, 0},
+		},
 		// Two seconds spent are not more than the budget of two, and the one
 		// mutant left after three is not worth a check.
 		"the last one left": {mutants: 4, budget: 2 * time.Second, inOrder: []int{3, 2, 1, 0}},
@@ -641,12 +654,22 @@ func TestRunSerially_ChecksCopiesOnceTheMutantsCostMore(t *testing.T) {
 
 				var finished []int
 
+				// As the job of a mutant built on its own holds it while it runs.
+				stopOwn := sync.OnceFunc(f.g.checking.RUnlock)
+				if tt.ownRunsFor != 0 {
+					f.g.checking.RLock()
+				}
+
 				f.r.ctx = ctx
 				f.r.onResult = func(i int, _ mutation.Result) {
 					time.Sleep(time.Second)
 
 					if finished = append(finished, i); len(finished) == tt.cancelAfter {
 						cancel()
+					}
+
+					if len(finished) == tt.ownRunsFor {
+						stopOwn()
 					}
 				}
 				f.plan.trial = &trial{budget: tt.budget}
@@ -690,4 +713,133 @@ func TestRunSerially_ChecksCopiesOnceTheMutantsCostMore(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestDispatch_MutantsBuiltOnTheirOwnWaitForTheCheckOfCopies has a mutant of
+// the package that is built on its own start while copies are checked. How the
+// processes are kept apart is not decided then, and its tests would run in the
+// source directory, beside those of the check.
+func TestDispatch_MutantsBuiltOnTheirOwnWaitForTheCheckOfCopies(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "ran_in")
+
+	_, mutants := module(t, map[string]string{
+		"a.go": "package m\n\nfunc Add(a, b int) int { return a + b }\n",
+		"a_test.go": `package m
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	dir, _ := os.Getwd()
+	if err := os.WriteFile(` + strconv.Quote(log) + `, []byte(dir), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+`,
+	}, "a.go")
+
+	tests := map[string]string{
+		"a check that decides":         "",
+		"a check that decides nothing": `if [ $phase = baseline ]; then exit 1; fi`,
+	}
+
+	for name, behavior := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeRun(t, behavior)
+			f.g.dir = filepath.Dir(mutants[0].FilePath)
+
+			// Three mutants switched in, which the script stands for, and one
+			// built on its own.
+			f.switchMutants(4)
+			delete(f.plan.ids, 3)
+			f.r.mutants[3] = mutants[0]
+			f.g.verdicts = make([]compilecheck.Result, 4)
+			f.g.verdicts[3].Verdict = compilecheck.Compiles
+			f.g.goLimit = time.Minute
+			f.plan.rewritten.Fallback = map[int]string{3: "not switchable"}
+			f.plan.trial = &trial{}
+
+			// The check is under way, and held there, once it makes its second
+			// copy.
+			var copies atomic.Int64
+
+			checking, release := make(chan struct{}), make(chan struct{})
+			f.oneCopy(t).pool.copy = func(src, dir, skip string) (*workspace.Tree, error) {
+				if copies.Add(1) == 2 {
+					close(checking)
+					<-release
+				}
+
+				return workspace.Copy(src, dir, skip)
+			}
+
+			f.r.dispatch(f.g, f.plan, "", []int{0, 1, 2, 3}, nil, map[int]string{})
+
+			// As two workers would take them: the one built on its own is
+			// expected to take longest, so it is first.
+			own, _ := f.r.sched.next()
+			serial, _ := f.r.sched.next()
+
+			var wg sync.WaitGroup
+
+			wg.Go(serial)
+			<-checking
+
+			done := make(chan struct{})
+
+			wg.Go(func() {
+				defer close(done)
+
+				own()
+			})
+
+			for !closed(done) && !waitsToRead() {
+				time.Sleep(time.Millisecond)
+			}
+
+			close(release)
+			wg.Wait()
+			f.r.sched.release()
+			f.r.sched.release()
+			f.r.sched.run(1)
+
+			ranIn, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatalf("the tests of the mutant built on its own did not run: %v, %+v", err, f.r.results[3])
+			}
+
+			if string(ranIn) == f.g.dir {
+				t.Errorf("the tests of the mutant built on its own ran in the source directory %s", ranIn)
+			}
+		})
+	}
+}
+
+// closed reports whether c is closed.
+func closed(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
+}
+
+// waitsToRead reports whether a goroutine of dispatch waits for a lock to read,
+// which its stack says where nothing else would without a time to wait.
+func waitsToRead() bool {
+	buf := make([]byte, 1<<20)
+
+	for stack := range strings.SplitSeq(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(stack, "sync.(*RWMutex).RLock(") && strings.Contains(stack, "(*run).dispatch.") {
+			return true
+		}
+	}
+
+	return false
 }
