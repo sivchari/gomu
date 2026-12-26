@@ -7,33 +7,86 @@ on:
     branches: [main]
 
 jobs:
+  mutation-part:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    # Its own caches: files in the default ones would keep the action's
+    # setup-go from restoring them.
+    - name: Build gomu binary
+      run: |
+        go build -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      env:
+        GOMODCACHE: ${{ runner.temp }}/gomod
+        GOCACHE: ${{ runner.temp }}/gocache
+
+    - name: Run one part of the mutants
+      uses: ./  # Use the local action.yaml for self-validation
+      with:
+        go-version: '1.24'
+        version: 'local'
+        workers: '2'
+        timeout: '600'
+        changed-lines: 'true'
+        shard: ${{ matrix.part }}/4
+
   mutation-test:
+    needs: mutation-part
+    # Runs although a part failed, and fails then: a skipped job would count as
+    # a passed check.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
       issues: write
-    
+
     steps:
     - name: Checkout code
       uses: actions/checkout@v4
-    
-    - name: Build gomu binary
-      run: go build -o gomu ./cmd/gomu
-    
-    - name: Add gomu to PATH
-      run: echo "$PWD" >> $GITHUB_PATH
-    
-    - name: Run mutation testing on examples
-      uses: ./  # Use the local action.yaml for self-validation
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
       with:
         go-version: '1.24'
-        upload-artifacts: 'true'
-        comment-pr: 'true'
-        version: 'local'
-        workers: '2'
-        timeout: '600'
-        changed-lines: 'true'
-        threshold: '39'  # Current baseline 39.5%
-        fail-on-gate: 'true'
-    
+
+    - name: Build gomu binary
+      run: go build -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
+
+    - name: Download the reports of the parts
+      uses: actions/download-artifact@v4
+      with:
+        pattern: mutation-report-shard-*
+        path: ${{ runner.temp }}/parts
+
+    - name: Merge the parts and check the threshold
+      run: '"$RUNNER_TEMP/bin/gomu" merge --ci-mode --threshold 39 --output json "$RUNNER_TEMP/parts"'  # Current baseline 39.5%
+      env:
+        CI_MODE: true
+        GITHUB_PR_NUMBER: ${{ github.event.number }}
+        GOMU_GITHUB_TOKEN: ${{ github.token }}
+
+    - name: Upload mutation report
+      if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: mutation-report
+        path: mutation-report.json
+
+    # Every part restores this first, and so has the results of all of them.
+    - name: Save the merged results
+      if: ${{ !cancelled() }}
+      uses: actions/cache/save@v4
+      with:
+        path: ./.gomu
+        key: ${{ runner.os }}-gomu-results-merged-${{ github.run_id }}-${{ github.run_attempt }}
