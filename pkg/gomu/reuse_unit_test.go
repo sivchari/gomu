@@ -1,13 +1,114 @@
 package gomu
 
 import (
+	"maps"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/results"
 )
+
+// TestPlanReuse_WhichPackagesNeedNotRunTheirTests has a package of three
+// mutants, of which those without an entry that still holds run again. Its
+// tests need not run only where their killers can stand for them.
+func TestPlanReuse_WhichPackagesNeedNotRunTheirTests(t *testing.T) {
+	root := unitModule(t)
+	engine := unitEngine(t, &RunOptions{})
+	mutants := numbered(root, "p/a.go", 3)
+	hash := engine.planReuse(mutants, &RunOptions{}, root, root).packages[0].inputs.Whole
+
+	holds := func(status mutation.Status) results.Entry {
+		return results.Entry{Status: status, InputHash: hash}
+	}
+	outdated := func(status mutation.Status, killer string, took time.Duration) results.Entry {
+		return results.Entry{Status: status, KilledBy: killer, DurationMs: took.Milliseconds(), InputHash: "outdated"}
+	}
+	killed := holds(mutation.StatusKilled)
+	again := outdated(mutation.StatusKilled, "TestA", time.Millisecond)
+
+	type planCase struct {
+		// entries are what is stored for the mutants, in order.
+		entries []results.Entry
+		// killers are the mutants that run with the test that killed them.
+		killers []int
+		need    bool // the tests need not run
+	}
+
+	tests := map[string]planCase{
+		"every verdict holds":   {entries: []results.Entry{killed, killed, killed}},
+		"every survivor holds":  {entries: []results.Entry{holds(mutation.StatusSurvived), holds(mutation.StatusSurvived), holds(mutation.StatusSurvived)}},
+		"one mutant runs again": {entries: []results.Entry{killed, killed, again}, killers: []int{2}, need: true},
+		"one mutant is new":     {entries: []results.Entry{killed, again}, killers: []int{1}, need: true},
+		"killers as slow as may be": {
+			entries: []results.Entry{killed, outdated(mutation.StatusKilled, "TestA", 2500*time.Millisecond), outdated(mutation.StatusKilled, "TestB", 2500*time.Millisecond)},
+			killers: []int{1, 2}, need: true,
+		},
+		"killers too slow together": {
+			entries: []results.Entry{killed, outdated(mutation.StatusKilled, "TestA", 2501*time.Millisecond), outdated(mutation.StatusKilled, "TestB", 2500*time.Millisecond)},
+			killers: []int{1, 2},
+		},
+		"only what a killer did is timed": {
+			entries: []results.Entry{outdated(mutation.StatusSurvived, "TestA", time.Hour), outdated(mutation.StatusKilled, "", time.Hour), again},
+			killers: []int{2}, need: true,
+		},
+	}
+
+	// A verdict that says no test failed or finished holds only while the
+	// tests pass.
+	for status, need := range map[mutation.Status]bool{
+		mutation.StatusKilled:     true,
+		mutation.StatusNotViable:  true,
+		mutation.StatusSurvived:   false,
+		mutation.StatusTimedOut:   false,
+		mutation.StatusNotCovered: false,
+	} {
+		tests["beside one that holds: "+string(status)] = planCase{
+			entries: []results.Entry{holds(status), again, again}, killers: []int{1, 2}, need: need,
+		}
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			store, err := results.Open(filepath.Join(t.TempDir(), results.FileName))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for i := range tt.entries {
+				tt.entries[i].ID = mutants[i].ID
+			}
+
+			// Cases share entries, and Put keeps what it is given.
+			store.Put(slices.Clone(tt.entries))
+			engine.store = store
+
+			plan := engine.planReuse(mutants, &RunOptions{}, root, root)
+
+			killers := map[string]string{}
+			for _, i := range tt.killers {
+				killers[mutants[i].ID] = tt.entries[i].KilledBy
+			}
+
+			if !maps.Equal(plan.killers, killers) {
+				t.Errorf("killers = %v, want %v", plan.killers, killers)
+			}
+
+			var want []string
+			if tt.need {
+				want = []string{filepath.Join(root, "p")}
+			}
+
+			if got := plan.baselineOptional(); !slices.Equal(got, want) {
+				t.Errorf("baselineOptional() = %v, want %v", got, want)
+			}
+		})
+	}
+}
 
 func TestGroupDigits(t *testing.T) {
 	for n, want := range map[int]string{0: "0", 7: "7", 999: "999", 1000: "1,000", 3731: "3,731", 1234567: "1,234,567"} {
