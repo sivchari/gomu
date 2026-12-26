@@ -16,6 +16,7 @@
 package schemata
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -86,6 +87,12 @@ type Plan struct {
 	// key its site is recorded under; see ParseRecord. Mutants of one site
 	// that is passed as a whole share a key.
 	Key map[int]int
+	// Compared holds the GOMU_ACTIVE values of the mutants whose values a
+	// recording run compares with the original's (see Record.Differ). A run
+	// that passes and in which such a mutant never differs takes, with the
+	// mutant on, the steps it takes without. The mutants not in it may differ
+	// wherever their sites are passed.
+	Compared map[int]bool
 	// IDs is the number of mutant IDs, which are 1..IDs.
 	IDs int
 	// Funcs names the functions whose entry the plan records (see
@@ -229,6 +236,11 @@ type builder struct {
 	// upgrade is set when the module's language version has no generics, which
 	// the helpers need: each rewritten file then asks for go1.18 by itself.
 	upgrade bool
+	// blind is set when no values are compared.
+	blind bool
+	// faulting is set when reading what the program skips may end the process
+	// (see faults).
+	faulting bool
 	// track is set while the entry into functions is recorded; testFiles are
 	// the test files that are rewritten for it, and testOut those that were.
 	track     bool
@@ -262,14 +274,16 @@ func Build(pkg *analysis.TypedPackage, inputs []Input, opts ...Option) (*Plan, e
 	}
 
 	b := &builder{
-		nonce:   nonce,
-		pkg:     pkg,
-		upgrade: needsGenerics(pkg.GoVersion),
-		byPath:  make(map[string]*fileInfo),
+		nonce:    nonce,
+		pkg:      pkg,
+		upgrade:  needsGenerics(pkg.GoVersion),
+		faulting: faults(pkg.Files),
+		byPath:   make(map[string]*fileInfo),
 		plan: &Plan{
 			Files:         make(map[string][]byte),
 			ID:            make(map[int]int),
 			Key:           make(map[int]int),
+			Compared:      make(map[int]bool),
 			Fallback:      make(map[int]string),
 			Nonce:         nonce,
 			RuntimePath:   filepath.Join(pkg.ModuleDir, filepath.FromSlash(runtimeDir), runtimeName+".go"),
@@ -296,6 +310,7 @@ func Build(pkg *analysis.TypedPackage, inputs []Input, opts ...Option) (*Plan, e
 	}
 
 	b.plan.IDs = b.assignIDs()
+	b.linkObservations()
 
 	if b.track {
 		b.trackFunctions()
@@ -401,6 +416,7 @@ func (b *builder) collect(inputs []Input) {
 		var groups []*constGroup
 
 		byRoot := make(map[ast.Node]*constGroup)
+		points := make(map[ast.Expr]*site)
 
 		for _, k := range keys {
 			nc, ok := found[k]
@@ -408,6 +424,10 @@ func (b *builder) collect(inputs []Input) {
 				b.fallbackAll(wanted[k], "the mutated node is not in the file")
 
 				continue
+			}
+
+			for _, in := range wanted[k] {
+				b.observe(fi, points, nc, in)
 			}
 
 			if root, ok := b.constRoot(nc); ok {
@@ -512,11 +532,8 @@ func (b *builder) assignIDs() int {
 
 	for _, fi := range b.files {
 		slices.SortFunc(fi.sites, func(x, y *site) int {
-			if x.start != y.start {
-				return x.start - y.start
-			}
-
-			return y.end - x.end
+			// A point goes around the site of the same code.
+			return cmp.Or(x.start-y.start, y.end-x.end, x.rank()-y.rank())
 		})
 
 		for _, s := range fi.sites {
@@ -547,6 +564,10 @@ func (b *builder) settle() error {
 			return nil
 		}
 
+		if dropObservations(bad) {
+			continue
+		}
+
 		for s, msg := range bad {
 			s.demoted = "does not compile as a switch: " + msg
 		}
@@ -558,6 +579,7 @@ func (b *builder) settle() error {
 // finish moves the outcome into the plan.
 func (b *builder) finish() {
 	opTable := make(map[int]token.Token)
+	values := valueTables{watch: map[int][]int{}, kinds: map[int]int{}}
 
 	for _, fi := range b.files {
 		live := 0
@@ -571,7 +593,28 @@ func (b *builder) finish() {
 				continue
 			}
 
+			if s.form == formObserve {
+				for _, o := range s.compared() {
+					b.plan.Compared[o.id] = true
+				}
+
+				continue
+			}
+
 			live++
+
+			for _, w := range s.watch {
+				b.plan.Compared[w.id] = true
+				// A helper looks up the site it serves, and the one of a
+				// returned error serves one mutant of the site.
+				at := s.lo()
+				if s.form == formReturn {
+					at = w.id
+				}
+
+				values.watch[at] = append(values.watch[at], w.id)
+				values.kinds[w.id] = w.kind
+			}
 
 			for _, v := range s.members() {
 				b.plan.ID[v.in.Index] = v.id
@@ -588,7 +631,16 @@ func (b *builder) finish() {
 		}
 	}
 
-	b.plan.Runtime = runtimeSource(opTable, b.nonce, b.plan.IDs+len(b.plan.Funcs), false)
+	b.plan.Runtime = runtimeSource(opTable, values, b.nonce, b.plan.IDs+len(b.plan.Funcs), false)
+}
+
+// rank orders the sites of the same bytes.
+func (s *site) rank() int {
+	if s.form == formObserve {
+		return 0
+	}
+
+	return 1
 }
 
 // usesTable reports whether the site reads its operator from the operator
@@ -607,7 +659,7 @@ func (s *site) usesTable() bool {
 func (b *builder) checkRuntime() error {
 	fset := token.NewFileSet()
 
-	f, err := parser.ParseFile(fset, b.plan.RuntimePath, runtimeSource(nil, b.nonce, 0, true), parser.SkipObjectResolution)
+	f, err := parser.ParseFile(fset, b.plan.RuntimePath, runtimeSource(nil, valueTables{}, b.nonce, 0, true), parser.SkipObjectResolution)
 	if err != nil {
 		return fmt.Errorf("schemata: the runtime package does not parse: %w", err)
 	}

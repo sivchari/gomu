@@ -574,6 +574,10 @@ func TestBuild_KeepsLineNumbers(t *testing.T) {
 
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
+			case *ast.FuncLit:
+				// The source has none: these are the values a recording run
+				// compares.
+				return false
 			case *ast.FuncDecl:
 				got = append(got, "func "+n.Name.Name+"@"+strconv.Itoa(fset.Position(n.Pos()).Line)+"-"+strconv.Itoa(fset.Position(n.End()).Line))
 			case *ast.ReturnStmt:
