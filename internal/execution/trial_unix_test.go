@@ -610,6 +610,11 @@ func TestRunSerially_ChecksCopiesOnceTheMutantsCostMore(t *testing.T) {
 			inOrder: []int{4, 3, 2},
 		},
 		"interrupted within budget": {mutants: 5, budget: time.Hour, cancelAfter: 1, inOrder: []int{4}},
+		// A check that fails says nothing of how the processes are kept apart.
+		"the check fails": {
+			mutants: 5, budget: 2 * time.Second, behavior: `if [ $phase = baseline ]; then exit 1; fi`,
+			checked: true, inOrder: []int{4, 3, 2, 1, 0},
+		},
 	}
 
 	for name, tt := range tests {
