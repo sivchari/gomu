@@ -12,6 +12,7 @@ import (
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/testenv"
 )
 
 const aloneSrc = `package m
@@ -283,7 +284,8 @@ func TestPrepared(t *testing.T) {
 // the source directory by its full path is not trusted alone, since what one of
 // its runs leaves there the next one finds.
 func TestAlone_KillerWritesTheSource_FallsBack(t *testing.T) {
-	t.Parallel()
+	// With -trimpath, runtime.Caller gives no full path to write by.
+	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
 
 	extra := `
 func TestWrites(t *testing.T) {
