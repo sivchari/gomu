@@ -1,5 +1,43 @@
 # Changelog
 
+## [v0.3.1](https://github.com/sivchari/gomu/compare/v0.3.0...v0.3.1) - 2026-12-26
+
+- update Go1.26 by @sivchari in https://github.com/sivchari/gomu/pull/130
+- fix Waitgroup.Go by @sivchari in https://github.com/sivchari/gomu/pull/132
+- fix: display mutator names in run output and HTML report by @sivchari in https://github.com/sivchari/gomu/pull/133
+- fix: exclude ERROR mutants from the mutation score and count TIMED_OUT as detected by @sivchari in https://github.com/sivchari/gomu/pull/134
+- fix: report killed and survived mutants in the action outputs by @sivchari in https://github.com/sivchari/gomu/pull/135
+- fix: invalidate history when any test file in the package changes by @sivchari in https://github.com/sivchari/gomu/pull/136
+- fix: mutate only files included in the active build by @sivchari in https://github.com/sivchari/gomu/pull/137
+- fix: synchronize JSON killed mutant count with statistics by @IlyasYOY in https://github.com/sivchari/gomu/pull/121
+- test: give the dry-run analysis test a mutator by @sivchari in https://github.com/sivchari/gomu/pull/138
+- docs: drop the manual Unreleased section from the changelog by @sivchari in https://github.com/sivchari/gomu/pull/139
+- perf: switch case values, constants, post statements and switch bodies at run time by @sivchari in https://github.com/sivchari/gomu/pull/157
+- fix: bound the memory of mutant runs and leave no test process behind by @sivchari in https://github.com/sivchari/gomu/pull/159
+- perf: keep every worker busy and results safe by @sivchari in https://github.com/sivchari/gomu/pull/163
+- feat: restrict mutation testing to changed lines by @sivchari in https://github.com/sivchari/gomu/pull/164
+- perf(execution): run the quick tests of a mutant ahead of the slow ones by @sivchari in https://github.com/sivchari/gomu/pull/165
+- ci: mutate only the changed lines in the self mutation run by @sivchari in https://github.com/sivchari/gomu/pull/166
+- test: split and parallelize the slow engine tests by @sivchari in https://github.com/sivchari/gomu/pull/167
+- fix(execution): copy again when the source changes while it is copied by @sivchari in https://github.com/sivchari/gomu/pull/169
+- fix(execution): tell writes of the source run from writes of the copies by @sivchari in https://github.com/sivchari/gomu/pull/170
+- feat: add gomu watch by @sivchari in https://github.com/sivchari/gomu/pull/168
+- test(gomu): share the first run between the reuse and --only tests by @sivchari in https://github.com/sivchari/gomu/pull/172
+- feat: split a run over machines with --shard and gomu merge by @sivchari in https://github.com/sivchari/gomu/pull/174
+- perf(action): skip the extra test run and keep the results of failed runs by @sivchari in https://github.com/sivchari/gomu/pull/175
+- feat(ci): list the mutants the tests did not catch in the pull request comment by @sivchari in https://github.com/sivchari/gomu/pull/176
+- fix: keep the token gomu comments with from the tests it runs by @sivchari in https://github.com/sivchari/gomu/pull/177
+- perf(action): cache the Go modules once by @sivchari in https://github.com/sivchari/gomu/pull/178
+- perf(analysis): list the inputs without stamping the repository's state by @sivchari in https://github.com/sivchari/gomu/pull/179
+- test: compare the schemata engine with recorded verdicts by @sivchari in https://github.com/sivchari/gomu/pull/180
+- test: share nested builds between runs by @sivchari in https://github.com/sivchari/gomu/pull/183
+- test(execution): check the recorded overlay verdicts in their own package by @sivchari in https://github.com/sivchari/gomu/pull/184
+- fix(execution): count parallel subtests in the time of a test by @sivchari in https://github.com/sivchari/gomu/pull/185
+- perf: spend less time on set-up in small runs by @sivchari in https://github.com/sivchari/gomu/pull/181
+- ci: split mutation testing over four machines by @sivchari in https://github.com/sivchari/gomu/pull/189
+- perf: kill a mutant again by its earlier killer before the package's tests by @sivchari in https://github.com/sivchari/gomu/pull/187
+- fix(execution): keep the one copy when a check of copies decides nothing by @sivchari in https://github.com/sivchari/gomu/pull/190
+
 ## [v0.3.0](https://github.com/sivchari/gomu/compare/v0.2.1...v0.3.0) - 2026-10-17
 
 - feat: add invert negatives mutation operator by @sivchari in https://github.com/sivchari/gomu/pull/78
