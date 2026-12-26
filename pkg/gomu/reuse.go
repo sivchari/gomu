@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/buildflags"
@@ -28,6 +29,12 @@ type packageRun struct {
 	members []int
 	// pending is how many of them still have to be run.
 	pending int
+	// needsTests is set when a verdict taken over says that no test failed or
+	// finished, which holds only while the tests of the package pass.
+	needsTests bool
+	// killerTime is how long the runs that killed those that run again took
+	// last time.
+	killerTime time.Duration
 }
 
 // reusePlan says, for the mutants of a run, which verdicts are taken over from
@@ -140,11 +147,16 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 			plan.kept[i] = entry
 			plan.reused++
 
+			if entry.Status != mutation.StatusKilled && entry.Status != mutation.StatusNotViable {
+				p.needsTests = true
+			}
+
 			continue
 		}
 
 		if found && entry.Status == mutation.StatusKilled && entry.KilledBy != "" {
 			plan.killers[m.ID] = entry.KilledBy
+			p.killerTime += time.Duration(entry.DurationMs) * time.Millisecond
 		}
 
 		plan.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
@@ -153,6 +165,36 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 	}
 
 	return plan
+}
+
+// maxKillerTime is the most the runs that killed the mutants of a package may
+// have taken for their killers to be tried alone before its tests: they are
+// tried one at a time, which does not pay off for slow ones.
+const maxKillerTime = 5 * time.Second
+
+// baselineOptional returns the directories of the packages whose tests need not
+// run as a whole if the stored killers still kill every mutant that runs again
+// (see execution.Engine.SetBaselineOptional).
+func (plan *reusePlan) baselineOptional() []string {
+	var dirs []string
+
+	for _, p := range plan.packages {
+		if p.pending > 0 && !p.needsTests && p.killerTime <= maxKillerTime {
+			dirs = append(dirs, absDir(p.dir))
+		}
+	}
+
+	return dirs
+}
+
+// absDir returns dir as an absolute path, or as it is if that cannot be told.
+func absDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+
+	return abs
 }
 
 // reusable reports whether the verdict stored in entry still holds for a
@@ -442,12 +484,7 @@ func (plan *reusePlan) tracked() map[string][]string {
 			continue
 		}
 
-		dir, err := filepath.Abs(p.dir)
-		if err != nil {
-			dir = p.dir
-		}
-
-		out[dir] = p.inputs.TestFiles
+		out[absDir(p.dir)] = p.inputs.TestFiles
 	}
 
 	return out

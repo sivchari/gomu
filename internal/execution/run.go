@@ -752,6 +752,16 @@ func (r *run) build(g *pkgRun) {
 
 	copies.Wait()
 
+	if len(other) == 0 && len(viable) > 0 {
+		if viable = r.killAlone(g, plan, viable); len(viable) == 0 {
+			// Nothing else runs; the tests count as passing from here on.
+			r.e.markPassed(g.dir)
+			_ = os.RemoveAll(g.stageDir)
+
+			return
+		}
+	}
+
 	// next runs the mutants once the baseline is known. A package whose
 	// rewritten form fails its tests while the original passes them has its
 	// mutants built one by one.
