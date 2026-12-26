@@ -67,6 +67,11 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 
 	read := time.Since(start)
 
+	// Tests that ran alone before may have written to the source.
+	if kept, ok := r.e.keptSource(g.dir); ok {
+		before = kept
+	}
+
 	file := filepath.Join(g.stageDir, "record_all")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		return none, false

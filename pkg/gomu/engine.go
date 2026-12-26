@@ -1069,6 +1069,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 	}
 
 	e.executor.SetPriorKillers(plan.killers)
+	e.executor.SetBaselineOptional(plan.baselineOptional())
 	e.executor.SetTracked(plan.tracked())
 
 	e.stored = plan.reused

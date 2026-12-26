@@ -378,7 +378,9 @@ testdata/
   whose results are all reused is checked with a plain `go test`, so reused results never hide tests that stopped
   passing; Go's test cache answers when nothing the tests read has changed, so this does not see changes outside what
   that cache tracks, such as a service the tests call (`--fresh` runs everything). The baseline's duration sets the time
-  limit of the mutants.
+  limit of the mutants. There is one case without a baseline: a package whose mutants are all killed again by the tests
+  that killed them before (see [Reusing results](#reusing-results)). Only those tests run then, so another test of the
+  package that fails without any mutation is not reported by that run.
 - **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
   makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
   module (of the `go.work` directory, if one applies), made with `clonefile` or `FICLONE` where the file system has it
@@ -800,7 +802,19 @@ files it reads from outside the module or the package's `testdata`. Run with `--
 changing those.
 
 When a mutant has to run again, the test that killed it last time runs first, alone; if it
-fails again the mutant is killed without running the others.
+fails again the mutant is killed without running the others. The name of that test is kept
+when the verdict is not, also across gomu versions.
+
+A package can then be done without its other tests, so a slow one among them is not waited
+for. Before anything else of the package runs, each of those tests runs by itself in a copy
+of the module: it has to pass without the mutant, run the mutant's code, fail with the
+mutant, pass without it once more, and leave the source directory as it was. If that holds
+for every mutant that has to run, the package's tests are not run as a whole, and
+`coveredBy` of these mutants names only the test that killed them. Otherwise the package is
+run as usual for the mutants that are left. This is not tried when the package keeps a
+`SURVIVED`, `NOT_COVERED` or `TIMED_OUT` verdict, has a mutant that no run saw killed, has
+more than 32 mutants to run or ones whose kills took more than 5s together, or with
+`--verify`, `--select-tests=false` or a test flag that selects tests.
 
 Every verdict is written as soon as it is reached, so a run that is interrupted (Ctrl+C, a
 CI timeout, a crash) keeps what it had decided, and the next run continues from there and

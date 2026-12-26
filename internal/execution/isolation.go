@@ -217,14 +217,20 @@ func (e *Engine) keepSource(dir string, before workspace.Snapshot) {
 	e.copies.before[dir] = before
 }
 
+// keptSource returns what keepSource noted for the package in dir.
+func (e *Engine) keptSource(dir string) (workspace.Snapshot, bool) {
+	e.copies.mu.Lock()
+	defer e.copies.mu.Unlock()
+
+	before, ok := e.copies.before[dir]
+
+	return before, ok
+}
+
 // sourceBefore returns how the source was before the first run of the tests of
 // the package in dir: as kept, or else as it is in pool now.
 func (e *Engine) sourceBefore(dir string, pool *copyPool) (workspace.Snapshot, error) {
-	e.copies.mu.Lock()
-	before, ok := e.copies.before[dir]
-	e.copies.mu.Unlock()
-
-	if ok {
+	if before, ok := e.keptSource(dir); ok {
 		return before, nil
 	}
 
