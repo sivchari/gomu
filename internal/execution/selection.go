@@ -46,6 +46,14 @@ import (
 // function, an Example with an output comment, or a Fuzz target, whose seed
 // corpus is what runs. Benchmarks do not run.
 //
+// The run of all tests also says which mutants' expressions gave another value
+// than the original's (see schemata.Plan.Compared). Where one never did, in any
+// test or outside them, the whole process takes the same steps with the mutant
+// on, so it survives without a run, unless a test killed it in an earlier one;
+// it remains covered by every test that passes its site. Where it did, in
+// whichever test, every test that passes the site runs: a test that sees
+// another value may only leave behind what a later one fails on.
+//
 // Recording the tests together does not show that each passes alone, which the
 // selected tests will have to: when a test is found to have killed a mutant,
 // it is run alone with no mutant on, once, and if it fails then the mutant is
@@ -554,17 +562,25 @@ func (rc *recorder) together(names []string) (*selection, string) {
 		return nil, ""
 	}
 
+	rc.plan.noteUnchanged(file, res)
+
 	return rc.read(names, file, res)
 }
 
 // recordAllRun is the run of every test of the package that records in file
 // what they pass.
 func (rc *recorder) recordAllRun(file string) binaryRun {
+	// Only a run that goes to the end says which mutants no test tells apart.
+	record := rc.plan.rewritten.RecordStopValue(file)
+	if rc.plan.unchanged == nil && len(rc.plan.rewritten.Compared) > 0 {
+		record = rc.plan.rewritten.RecordValue(file)
+	}
+
 	return binaryRun{
 		bin:        rc.plan.bin,
 		dir:        rc.g.dir,
 		args:       append(slices.Clone(rc.r.testBinArgs), "-test.v"),
-		record:     rc.plan.rewritten.RecordStopValue(file),
+		record:     record,
 		timeout:    time.Duration(rc.r.timeout) * time.Second,
 		ownTimeout: rc.r.ownTimeout,
 	}
@@ -776,6 +792,27 @@ func (rc *recorder) finish() {
 	rc.done(sel)
 }
 
+// noteUnchanged keeps in p the compared mutants whose values res, a run of
+// every test in one process that recorded in file, saw to be the original's
+// every time. A run that did not pass may not have got to the end, and says
+// nothing; one that does takes out what an earlier one left in.
+func (p *builtPlan) noteUnchanged(file string, res mutation.Result) {
+	if res.Status != mutation.StatusSurvived {
+		return
+	}
+
+	rec, err := schemata.ReadRecord(file)
+	if err != nil {
+		return
+	}
+
+	if p.unchanged == nil {
+		p.unchanged = maps.Clone(p.rewritten.Compared)
+	}
+
+	maps.DeleteFunc(p.unchanged, func(id int, _ bool) bool { return rec.Differ[id] })
+}
+
 // giveUp says why every test of the package runs for every mutant.
 func (rc *recorder) giveUp(reason string) {
 	rc.r.e.stats.selectionFailures.Add(1)
@@ -801,10 +838,17 @@ func loopLimit(count int64) int64 {
 	return max(loopFloor, loopFactor*count)
 }
 
+// unchanged reports whether the mutant i, whose ID is id, survives without a
+// run: its expression never had another value than the original's, and no
+// earlier run saw a test kill it, which would outweigh one recording.
+func (r *run) unchanged(plan *builtPlan, i, id int) bool {
+	return plan.unchanged[id] && r.e.priorKillers[r.mutants[i].ID] == ""
+}
+
 // runSelected runs the tests that pass key against the mutant id, in one
 // process, which ends at the first that fails, after the quick ones among them
 // if those are worth running ahead. With no test to run the mutant is not
-// covered.
+// covered, and one that no run can tell from the original survives.
 func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
 	sel := plan.sel
 	m := r.mutants[i]
@@ -821,6 +865,14 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		result.Status = mutation.StatusNotCovered
 
 		r.e.stats.notCovered.Add(1)
+
+		return result
+	}
+
+	if r.unchanged(plan, i, id) {
+		result.Status = mutation.StatusSurvived
+
+		r.e.stats.unchanged.Add(1)
 
 		return result
 	}

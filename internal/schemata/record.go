@@ -33,6 +33,10 @@ type Record struct {
 	Hot map[int]bool
 	// Descendant is the keys passed in processes the test binary started.
 	Descendant map[int]bool
+	// Differ is the mutant IDs, not keys, whose expression had another value
+	// than the original's in the run or in a process it started (see
+	// Plan.Compared).
+	Differ map[int]bool
 }
 
 // ReadRecord reads the file a recording run wrote. The runtime writes a line
@@ -49,6 +53,7 @@ func ReadRecord(file string) (*Record, error) {
 	r := &Record{
 		Count: map[int]int64{}, Units: map[int]map[string]bool{}, Test: map[int]bool{},
 		Global: map[int]bool{}, Hot: map[int]bool{}, Ambiguous: map[int]bool{}, Descendant: map[int]bool{},
+		Differ: map[int]bool{},
 	}
 
 	sc := bufio.NewScanner(f)
@@ -77,6 +82,12 @@ func ReadRecord(file string) (*Record, error) {
 		key, err := strconv.Atoi(fields[2])
 		if err != nil {
 			// A line cut short by a kill.
+			continue
+		}
+
+		if tag == "D" {
+			r.Differ[key] = true
+
 			continue
 		}
 

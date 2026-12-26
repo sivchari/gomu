@@ -66,7 +66,7 @@ func (b *builder) renderOnce(fi *fileInfo) bool {
 		s.spans = nil
 		s.kids = nil
 
-		if s.demoted == "" {
+		if s.demoted == "" && (s.form != formObserve || len(s.compared()) > 0) {
 			live = append(live, s)
 		}
 	}
@@ -350,7 +350,7 @@ func (s *site) writeForm(r *renderer) {
 		f := fmt.Sprintf("(gomuRT.Active == %d)", s.lo())
 
 		r.lit("(%s.Is(%d) %s ((", rtAlias, s.lo(), cmp)
-		r.node(n.X, s.kids)
+		s.writeFirst(r, n.Y, func() { r.node(n.X, s.kids) })
 		r.lit(") %s %s && (", cmp, f)
 		r.gap(n.X, n.Y)
 		r.node(n.Y, s.kids)
@@ -406,6 +406,8 @@ func (s *site) writeForm(r *renderer) {
 		r.text(colon, s.end, s.kids)
 	case formSwitchEmpty:
 		s.writeSwitchEmpty(r)
+	case formObserve:
+		s.writeObserve(r)
 	case formSel:
 		for _, v := range s.vars {
 			r.lit("gomuRT.Sel[%s](%d, ", v.typ, v.id)
@@ -520,7 +522,7 @@ func (s *site) writeLogic(r *renderer) {
 	}
 
 	r.lit("(")
-	s.writeGuarded(r, n.X, xGuards)
+	s.writeFirst(r, n.Y, func() { s.writeGuarded(r, n.X, xGuards) })
 	r.lit(" %s ", n.Op)
 	r.gap(n.X, n.Y)
 	s.writeGuarded(r, n.Y, yGuards)

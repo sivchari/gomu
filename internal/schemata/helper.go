@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"go/token"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -91,6 +92,10 @@ func OpQ(lo, hi, orig int) int {
 		return int(Mut[Active])
 	}
 
+	if Active < 0 {
+		return watched(lo, orig)
+	}
+
 	return orig
 }
 
@@ -99,10 +104,20 @@ func op(lo, orig int) int {
 	pass(lo)
 
 	if Active < 0 {
-		return orig
+		return watched(lo, orig)
 	}
 
 	return int(Mut[Active])
+}
+
+// watched is orig, or where variants of the site at lo are compared in its
+// helper a negative number that holds lo and orig.
+func watched(lo, orig int) int {
+	if len(Watch[lo]) > 0 {
+		return -(lo<<7 | orig)
+	}
+
+	return orig
 }
 
 // Hit marks one pass over the site with the variants lo..hi.
@@ -138,6 +153,10 @@ func is(id int) bool {
 }
 
 func ArithI[T Int](op int, x, y T) T {
+	if op < 0 {
+		return seeArithI(-op, x, y)
+	}
+
 	switch op {
 	case SUB:
 		return x - y
@@ -153,6 +172,10 @@ func ArithI[T Int](op int, x, y T) T {
 }
 
 func ArithN[T Num](op int, x, y T) T {
+	if op < 0 {
+		return seeArithN(-op, x, y)
+	}
+
 	switch op {
 	case SUB:
 		return x - y
@@ -166,6 +189,10 @@ func ArithN[T Num](op int, x, y T) T {
 }
 
 func Bit[T Int](op int, x, y T) T {
+	if op < 0 {
+		return seeBit(-op, x, y)
+	}
+
 	switch op {
 	case OR:
 		return x | y
@@ -179,6 +206,10 @@ func Bit[T Int](op int, x, y T) T {
 }
 
 func Shift[T, S Int](op int, x T, y S) T {
+	if op < 0 {
+		return seeShift(-op, x, y)
+	}
+
 	if op == SHR {
 		return x >> y
 	}
@@ -187,6 +218,10 @@ func Shift[T, S Int](op int, x T, y S) T {
 }
 
 func CmpO[T Ord](op int, x, y T) bool {
+	if op < 0 {
+		return seeCmpO(-op, x, y)
+	}
+
 	switch op {
 	case NEQ:
 		return x != y
@@ -227,6 +262,10 @@ func neg[T Num](id int, x T) T {
 		return x
 	}
 
+	if Active < 0 && len(Watch[id]) > 0 && !same(x, -x) {
+		differ(id)
+	}
+
 	return -x
 }
 
@@ -265,7 +304,180 @@ func fail(id int, err error) error {
 		return nil
 	}
 
+	if Active < 0 && len(Watch[id]) > 0 && err != nil {
+		differ(id)
+	}
+
 	return err
+}
+
+// The see functions are the helpers above for a recording run: each writes down
+// the variants of the site whose value is not the original's, and returns the
+// original's. code is what watched made.
+
+func seeArithI[T Int](code int, x, y T) T {
+	lo, orig := code>>7, code&127
+
+	for _, id := range Watch[lo] {
+		alt := int(Mut[id])
+
+		// A division by zero panics, which is told apart from any value before
+		// it happens.
+		if y == 0 && (orig == QUO || orig == REM || alt == QUO || alt == REM) || ArithI(alt, x, y) != ArithI(orig, x, y) {
+			differ(id)
+		}
+	}
+
+	return ArithI(orig, x, y)
+}
+
+func seeArithN[T Num](code int, x, y T) T {
+	lo, orig := code>>7, code&127
+
+	for _, id := range Watch[lo] {
+		if !same(ArithN(int(Mut[id]), x, y), ArithN(orig, x, y)) {
+			differ(id)
+		}
+	}
+
+	return ArithN(orig, x, y)
+}
+
+func seeBit[T Int](code int, x, y T) T {
+	lo, orig := code>>7, code&127
+
+	for _, id := range Watch[lo] {
+		if Bit(int(Mut[id]), x, y) != Bit(orig, x, y) {
+			differ(id)
+		}
+	}
+
+	return Bit(orig, x, y)
+}
+
+func seeShift[T, S Int](code int, x T, y S) T {
+	lo, orig := code>>7, code&127
+
+	// A negative count panics whichever way it shifts.
+	for _, id := range Watch[lo] {
+		if y >= 0 && Shift(int(Mut[id]), x, y) != Shift(orig, x, y) {
+			differ(id)
+		}
+	}
+
+	return Shift(orig, x, y)
+}
+
+func seeCmpO[T Ord](code int, x, y T) bool {
+	lo, orig := code>>7, code&127
+
+	for _, id := range Watch[lo] {
+		if CmpO(int(Mut[id]), x, y) != CmpO(orig, x, y) {
+			differ(id)
+		}
+	}
+
+	return CmpO(orig, x, y)
+}
+
+// Rec reports whether the run records.
+func Rec() bool { return Active < 0 }
+
+// Alt is a mutant and the value the expression around it has with it on.
+type Alt struct {
+	ID    int
+	Value func() bool
+}
+
+// Observe writes down the mutants whose expression does not give the value orig
+// gives, or panics, as all do where orig panics. It reports
+// false, so that the expression is evaluated after it.
+//
+//go:noinline
+func Observe(orig func() bool, alts ...Alt) bool {
+	want, ok := try(orig)
+
+	for _, a := range alts {
+		if known(a.ID) {
+			continue
+		}
+
+		if got, alive := try(a.Value); !ok || !alive || got != want {
+			differ(a.ID)
+		}
+	}
+
+	return false
+}
+
+// try returns the value of f, and false where it panics.
+func try(f func() bool) (v, ok bool) {
+	defer func() {
+		// Only a panic of f is recovered, not one the caller is unwinding.
+		if !ok {
+			_ = recover()
+		}
+	}()
+
+	return f(), true
+}
+
+// Logic returns x, the first operand of the && or || at lo, and while
+// recording writes down the mutants that x tells apart from the original. y is
+// the second operand where evaluating it does nothing else, and nil where it
+// may.
+func Logic(lo int, and, x bool, y func() bool) bool {
+	if Active < 0 {
+		logic(lo, and, x, y)
+	}
+
+	return x
+}
+
+//go:noinline
+func logic(lo int, and, x bool, y func() bool) {
+	// x alone settles || when it is true, and && when it is false.
+	settles := x != and
+
+	for _, id := range Watch[lo] {
+		if known(id) {
+			continue
+		}
+
+		// Where the original evaluates y and the mutant does not, or the other
+		// way round, a y that may do something makes them differ.
+		differs := false
+
+		switch kinds[id] {
+		case kindLeft:
+			if !settles {
+				v, ok := second(y)
+				differs = !ok || v != x
+			}
+		case kindCompare:
+			if settles {
+				v, ok := second(y)
+				differs = !ok || (and && x == v || !and && x != v) != x
+			}
+		case kindSwap:
+			v, ok := second(y)
+			differs = !ok || v != x
+		}
+
+		if differs {
+			differ(id)
+		}
+	}
+}
+
+// second returns the value of y, and false where it cannot be evaluated or
+// panics.
+func second(y func() bool) (bool, bool) {
+	if y == nil {
+		return false, false
+	}
+
+	return try(y)
 }
 `
 
@@ -293,8 +505,10 @@ func fail(id int, err error) error {
 //	                         its unit, such as a subtest written in a helper
 //	<pid> H <key>            key was passed so often that nobody looks at who
 //	                         passes it any more
+//	<pid> D <id>             the expression of the mutant id had another value
+//	                         than the original's (see Plan.Compared)
 //
-// A key is a site of a mutant, or, above the keys of the mutants (see
+// A key is a site of a mutant or, above the keys of the mutants (see
 // Plan.Funcs), the entry into a function of the package.
 //
 // The unit is read from the stack: the outermost function of the module that
@@ -334,7 +548,7 @@ func start() int {
 			// Only the process the run started stops itself: the first to
 			// write.
 			info, statErr := f.Stat()
-			rec = &recorder{f: f, pid: strconv.Itoa(os.Getpid()) + " ", count: make([]int64, %[2]d), hot: make([]uint32, %[2]d), seen: map[seenKey]bool{}}
+			rec = &recorder{f: f, pid: strconv.Itoa(os.Getpid()) + " ", count: make([]int64, %[2]d), hot: make([]uint32, %[2]d), differed: make([]uint32, %[2]d), seen: map[seenKey]bool{}}
 			_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + " S\n")
 
 			if statErr == nil && info.Size() == 0 {
@@ -378,13 +592,35 @@ func pass(key int) {
 	}
 }
 
+// differ writes down that the mutant id gave another value than the original.
+// Which test saw it does not matter: such a mutant runs like any other.
+func differ(id int) {
+	if !known(id) {
+		rec.write("D " + strconv.Itoa(id))
+		atomic.StoreUint32(&rec.differed[id], 1)
+	}
+}
+
+// known reports whether that is written.
+func known(id int) bool { return atomic.LoadUint32(&rec.differed[id]) != 0 }
+
+// same reports whether two values have the same bits, which tells -0 from 0 and
+// takes a NaN for itself.
+func same[T any](a, b T) bool {
+	n := unsafe.Sizeof(a)
+
+	return string(unsafe.Slice((*byte)(unsafe.Pointer(&a)), n)) == string(unsafe.Slice((*byte)(unsafe.Pointer(&b)), n))
+}
+
 type recorder struct {
 	mu    sync.Mutex
 	f     *os.File
 	pid   string
 	count []int64
 	hot   []uint32
-	seen  map[seenKey]bool
+	// differed is set for the mutant IDs whose D line is written.
+	differed []uint32
+	seen     map[seenKey]bool
 	// stopBelow ends the process at the first key below it that is passed
 	// from a test whose unit is not known.
 	stopBelow int
@@ -554,16 +790,30 @@ const stub = `var Active int
 
 func pass(key int) {}
 
+func differ(id int) {}
+
+func known(id int) bool { return false }
+
+func same[T any](a, b T) bool { return false }
+
 `
 
+// valueTables is what the runtime package needs to compare values.
+type valueTables struct {
+	// watch maps the first ID of a site, or for a returned error its own, to
+	// the variants compared there, and kinds each of them to how.
+	watch map[int][]int
+	kinds map[int]int
+}
+
 // runtimeSource returns the source of the runtime package. opTable maps a
-// mutant ID to the operator it selects, and numKeys is the number of keys a
-// recording run writes down: the mutant IDs and the functions. nonce
+// mutant ID to the operator it selects, and numKeys is the highest key, which
+// is no less than the highest mutant ID. nonce
 // ties a build to the runs meant for it: GOMU_ACTIVE and GOMU_RECORD carry it,
 // and a value with another nonce, such as one inherited from an outer gomu
 // run, selects nothing. With forCheck the part that reads the environment, and
 // so imports packages, is left out: go/types only needs the declarations.
-func runtimeSource(opTable map[int]token.Token, nonce string, numKeys int, forCheck bool) []byte {
+func runtimeSource(opTable map[int]token.Token, values valueTables, nonce string, numKeys int, forCheck bool) []byte {
 	var b bytes.Buffer
 
 	// The helpers are generic; the constraint lifts the language version of
@@ -601,7 +851,33 @@ func runtimeSource(opTable map[int]token.Token, nonce string, numKeys int, forCh
 	}
 
 	b.WriteString("}\n")
+	values.write(&b)
 	b.WriteString(helperBody)
 
 	return b.Bytes()
+}
+
+// write writes the declarations of the tables.
+func (v valueTables) write(b *bytes.Buffer) {
+	fmt.Fprintf(b, "const (\n\tkindLeft = %d\n\tkindCompare = %d\n\tkindSwap = %d\n)\n\n",
+		kindLeft, kindCompare, kindSwap)
+	b.WriteString("var Watch = map[int][]int{\n")
+
+	for _, lo := range slices.Sorted(maps.Keys(v.watch)) {
+		fmt.Fprintf(b, "\t%d: {", lo)
+
+		for _, id := range v.watch[lo] {
+			fmt.Fprintf(b, "%d,", id)
+		}
+
+		b.WriteString("},\n")
+	}
+
+	b.WriteString("}\n\nvar kinds = map[int]int{\n")
+
+	for _, id := range slices.Sorted(maps.Keys(v.kinds)) {
+		fmt.Fprintf(b, "\t%d: %d,\n", id, v.kinds[id])
+	}
+
+	b.WriteString("}\n")
 }
