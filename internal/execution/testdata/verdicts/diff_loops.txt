@@ -1,5 +1,5 @@
 # Verdicts of the overlay engine, the reference of the schemata engine.
-# Regenerate: go test ./internal/execution -run '^TestOverlay_' -update
+# Regenerate: go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 KILLED     loops/loops.go:7:2 loop_condition: Replace loop condition "i < n" with false
 KILLED     loops/loops.go:7:2 loop_condition: Replace loop condition "i < n" with true
 KILLED     loops/loops.go:7:11 boundary_value: Replace integer literal 0 with 1
