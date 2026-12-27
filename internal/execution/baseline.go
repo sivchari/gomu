@@ -119,6 +119,23 @@ func (e *Engine) noteReads(dir, log string, start time.Time) {
 	e.reads[dir] = reads
 }
 
+// noTestFiles is what "go test" says of a package without a test file.
+const noTestFiles = "[no test files]"
+
+// noteNoTests keeps for Reads that the package in dir, which has no test file,
+// read nothing. It can still fail by not building, which its inputs cover.
+func (e *Engine) noteNoTests(dir string) {
+	reads, err := analysis.NoReads(analysis.FindModuleRoot(dir))
+	if err != nil {
+		return
+	}
+
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	e.reads[dir] = reads
+}
+
 // markFailed records that the run base of the tests of dir did not pass.
 func (e *Engine) markFailed(dir string, base mutation.Result) {
 	failure := &PackageFailure{Dir: dir, Kind: failureKind(base), Excerpt: excerpt(base.Output)}
@@ -213,7 +230,13 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 			case base.Status == mutation.StatusSurvived, base.Error == errNoTestRan:
 				// Flags that select no test of a package leave it untested,
 				// which its mutants say, but nothing in it fails.
-				e.noteReads(dir, log, start)
+				// Without a test file no binary ran, which would write the log.
+				if _, err := os.Stat(log); err != nil && strings.Contains(base.Output, noTestFiles) {
+					e.noteNoTests(dir)
+				} else {
+					e.noteReads(dir, log, start)
+				}
+
 				e.MarkPassed(dir)
 			default:
 				e.markFailed(dir, base)

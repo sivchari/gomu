@@ -274,6 +274,23 @@ func TestBroken(t *testing.T) {
 	}
 }
 
+// A package without a test file passed once it built, so it is not run again
+// while its inputs are the same.
+func TestRun_PackagesWithoutTestsAreNotRunAgain(t *testing.T) {
+	project, _ := aloneProject(t, "")
+	writeProjectFile(t, project, "tool/tool.go", "package tool\n\n// Sum adds.\nfunc Sum(a, b int) int { return a + b }\n")
+
+	requireOK(t, runProject(t, project, &RunOptions{}))
+
+	again := runProject(t, project, &RunOptions{Verbose: true})
+	requireOK(t, again)
+
+	// "go test" and "go test baseline" alike.
+	if _, table, ok := strings.Cut(again.output, "Timing ("); !ok || strings.Contains(table, "\n  go test ") {
+		t.Errorf("a run with nothing changed ran go test\n%s", again.output)
+	}
+}
+
 // Mutants that their killers decide alone leave the tests of the package
 // unrun, which the next run with nothing to run does.
 func TestRun_KillersAloneDoNotCountAsPassedTests(t *testing.T) {
