@@ -161,6 +161,10 @@ type Passed struct {
 	Inputs string `json:"inputs"`
 	// Reads is what the tests asked for that those do not cover.
 	Reads analysis.TestReads `json:"reads"`
+	// Unreliable maps the tests found to fail only sometimes to the excerpt of
+	// a failure. Where there are any, the tests did not all pass and Reads is
+	// empty, which no run takes as unchanged.
+	Unreliable map[string]string `json:"unreliable,omitempty"`
 }
 
 // Store is the results file of a module, held in memory.

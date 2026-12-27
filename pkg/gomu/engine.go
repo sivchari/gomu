@@ -993,6 +993,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	// Nothing that was reused hides tests that do not pass any more: they run
 	// unless they passed with just what is there now.
 	e.assumePassed(plan, opts, root)
+	e.leaveOutKnown(plan, root)
 
 	err := e.checkPackages(ctx, plan.fullyReused(), opts)
 

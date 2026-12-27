@@ -174,7 +174,8 @@ func (e *Engine) Failures() []PackageFailure {
 
 // CheckPackages makes sure that the tests of each package directory in dirs
 // pass on the original code. A package whose baseline a run has seen, or that
-// MarkPassed was told of, is not run again. The others run with "go test".
+// MarkPassed was told of, is not run again. The others run with "go test",
+// without the tests that are known to be unreliable (see LeaveOutKnown).
 //
 // timeout is the limit of each run in seconds. Failures are read with Failure
 // and Failures, and what passing tests read with Reads.
@@ -205,7 +206,7 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 
 			defer func() { _ = os.Remove(log) }()
 
-			args := append([]string{"test", "-vet=off", "-failfast"}, e.testArgs...)
+			args := append([]string{"test", "-vet=off", "-failfast"}, e.leaveOut(dir, "-skip=", e.testArgs)...)
 			start := time.Now()
 			base := e.goTest(ctx, dir, append(args, ".", "-test.testlogfile="+log), time.Duration(timeout)*time.Second)
 
