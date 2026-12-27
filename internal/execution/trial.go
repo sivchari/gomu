@@ -280,9 +280,8 @@ func (r *run) cheap(g *pkgRun, plan *builtPlan) bool {
 
 		key := plan.rewritten.Key[k]
 		if len(plan.sel.passes[key]) > 0 && !r.unchanged(plan, g.members[k], plan.ids[k]) {
-			own := plan.sel.startup + time.Duration(r.expectedCost(plan, g.members[k], key))*time.Millisecond
-			// One that alone outlasts the check, such as one expected to run
-			// to its time limit, keeps the others waiting.
+			own := plan.sel.startup + time.Duration(expectedCost(plan, key))*time.Millisecond
+			// One that alone outlasts the check keeps the others waiting.
 			if own > plan.trial.budget {
 				return false
 			}
