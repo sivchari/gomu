@@ -1000,19 +1000,13 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		return &outcome{mutants: len(mutants)}, err
 	}
 
+	// A file whose mutants were all taken over from the last run has none
+	// pending and nothing left to report once the others run.
 	for i, r := range plan.results {
-		owner[i].pending.Add(1)
-
-		if r.Reused && r.Status == mutation.StatusKilled {
+		if !r.Reused {
+			owner[i].pending.Add(1)
+		} else if r.Status == mutation.StatusKilled {
 			owner[i].killed.Add(1)
-		}
-	}
-
-	// A file whose mutants were all taken over from the last run has nothing
-	// left to report once the others run.
-	for i, r := range plan.results {
-		if r.Reused {
-			owner[i].pending.Add(-1)
 		}
 	}
 
@@ -1039,6 +1033,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	reused := plan.reused - e.discardVerdicts(plan.results)
+
+	if err := e.judgeByImporters(ctx, plan.results, opts); err != nil {
+		return &outcome{mutants: len(mutants)}, err
+	}
 
 	return &outcome{
 		results:   plan.results,
