@@ -143,6 +143,10 @@ type Result struct {
 	// all tests whatever they cover, and, with StatusNotCovered, when no test
 	// reaches the code.
 	CoveredBy []string `json:"coveredBy,omitempty"`
+	// KilledIn is the import path of the package whose tests killed, or timed
+	// out on, a mutant that those of its own package did not catch: KilledBy is
+	// one of them. In CoveredBy such tests are written with their import path.
+	KilledIn string `json:"killedIn,omitempty"`
 	// Functions are the keys (see analysis.FuncKey) of the functions of the
 	// package that the verdict depends on: the one that holds the mutant, and
 	// every function the tests that judged it entered. It is nil when that is

@@ -511,7 +511,7 @@ func (r *run) groups() []*pkgRun {
 
 		g := byDir[dir]
 		if g == nil {
-			g = &pkgRun{dir: dir}
+			g = &pkgRun{dir: cmp.Or(r.e.judgeDir, dir)}
 			byDir[dir] = g
 			order = append(order, g)
 		}

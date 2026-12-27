@@ -169,10 +169,15 @@ func memoryOverlay(dir, hint, stage string) (path, staged string, err error) {
 }
 
 // packageName returns the name of the package in dir as a build sees it, so
-// that a file excluded from it does not give its own, or else that of hint.
+// that a file excluded from it does not give its own, or else that of hint,
+// which only says it when it is a file of dir.
 func packageName(dir, hint string) string {
 	if pkg, err := build.ImportDir(dir, 0); err == nil {
 		return pkg.Name
+	}
+
+	if filepath.Dir(hint) != dir {
+		return ""
 	}
 
 	file, err := parser.ParseFile(token.NewFileSet(), hint, nil, parser.PackageClauseOnly)
