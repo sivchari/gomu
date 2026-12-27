@@ -48,13 +48,33 @@ func TestTimeoutFlag(t *testing.T) { t.Fatal(flag.Lookup("test.timeout").Value) 
 `,
 	})
 
+	// The tests of asking ask for their deadline.
+	asking := newTestModule(t, map[string]string{
+		"a.go": "package a\n",
+		"a_test.go": `package a
+
+import (
+	"flag"
+	"testing"
+)
+
+func TestTimeoutFlag(t *testing.T) {
+	_, _ = t.Deadline()
+	t.Fatal(flag.Lookup("test.timeout").Value)
+}
+`,
+	})
+
 	tests := []struct {
 		name     string
+		dir      string
 		testArgs []string
 		want     string
 	}{
-		{"the limit plus a margin", nil, "5m10s"},
-		{"the user's own", []string{"-timeout=2m"}, "2m0s"},
+		{"none, so that a deadlock is seen", dir, nil, "0s"},
+		{"the limit plus a margin for tests that ask", asking, nil, "5m10s"},
+		{"the user's own", dir, []string{"-timeout=2m"}, "2m0s"},
+		{"the user's own for tests that ask", asking, []string{"-timeout=2m"}, "2m0s"},
 	}
 
 	for _, tt := range tests {
@@ -70,7 +90,7 @@ func TestTimeoutFlag(t *testing.T) { t.Fatal(flag.Lookup("test.timeout").Value) 
 
 			args := slices.Concat([]string{"test", "-count=1"}, tt.testArgs, []string{"."})
 
-			res := e.goTest(context.Background(), dir, args, patience)
+			res := e.goTest(context.Background(), tt.dir, args, patience)
 			if !strings.Contains(res.Output, ": "+tt.want) {
 				t.Errorf("output lacks %q:\n%s", tt.want, res.Output)
 			}

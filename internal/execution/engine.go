@@ -63,6 +63,9 @@ type Engine struct {
 	// memory maps a package directory to the int64 bound on the memory of the
 	// runs of its mutants, which its baseline finds (see measureMemory).
 	memory sync.Map
+	// deadlines maps a package directory to whether its tests may ask for
+	// their deadline (see readsDeadline).
+	deadlines sync.Map
 
 	// checked maps each package directory whose tests have run on the original
 	// code to why they did not pass, or to nil.
@@ -285,8 +288,8 @@ const (
 	killDelay = 5 * time.Second
 
 	// testTimeoutMargin is added to the limit of a "go test" run to form the
-	// -timeout of its test binary. The run is killed at the limit, so the flag
-	// only matters when gomu dies before it can do that.
+	// -timeout of a test binary that needs one, so that the run is killed at
+	// the limit first.
 	testTimeoutMargin = 10 * time.Second
 )
 
@@ -392,6 +395,7 @@ func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage stri
 				args:       args,
 				timeout:    timeout,
 				ownTimeout: buildflags.HasTestFlag(e.testArgs, "timeout"),
+				deadline:   e.readsDeadline(dir),
 				memory:     e.memoryBound(dir),
 				temp:       &e.temp,
 			})
@@ -496,10 +500,16 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	// Go's own default of ten minutes would let a test binary that outlives
-	// gomu run far longer than it is given here.
+	// The run is killed at the timeout, so the test binary gets none of its
+	// own: it would keep the runtime from seeing a deadlock. Tests that ask for
+	// their deadline need one.
 	if len(args) > 0 && args[0] == "test" && !buildflags.HasTestFlag(e.testArgs, "timeout") {
-		args = slices.Insert(slices.Clone(args), 1, "-timeout="+(timeout+testTimeoutMargin).String())
+		flag := "0"
+		if e.readsDeadline(dir) {
+			flag = (timeout + testTimeoutMargin).String()
+		}
+
+		args = slices.Insert(slices.Clone(args), 1, "-timeout="+flag)
 	}
 
 	tempEnv, removeTemp := e.temp.env()
@@ -544,6 +554,9 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 		result.Status = mutation.StatusTimedOut
 		result.Error = ErrorMemoryLimit
 		result.Output = ""
+	case exitedNonZero && deadlocked(result.Output) && strings.Contains(result.Output, "\nexit status "+strconv.Itoa(runtimeExitCode)+"\n"):
+		result.Status = mutation.StatusTimedOut
+		result.Error = errDeadlock
 	case err == nil && strings.Contains(result.Output, "[no tests to run]"):
 		result.Error = errNoTestRan
 	case err == nil:

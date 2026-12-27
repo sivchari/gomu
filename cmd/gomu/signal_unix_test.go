@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -71,8 +72,14 @@ func TestRun_SignalLeavesNoTestProcess(t *testing.T) {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 
+	// A gomu started by a test that ignores SIGHUP would ignore it too.
+	hangups := make(chan os.Signal, 1)
+
+	signal.Notify(hangups, syscall.SIGHUP)
+	defer signal.Stop(hangups)
+
 	for _, engine := range []string{"schemata", "overlay"} {
-		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 			t.Run(engine+"/"+sig.String(), func(t *testing.T) {
 				interruptRun(t, bin, engine, sig)
 			})

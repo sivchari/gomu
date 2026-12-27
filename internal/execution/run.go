@@ -88,6 +88,7 @@ func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	start := time.Now()
 	b.protectGitIndex = r.e.protectGitIndex
 	b.temp = &r.e.temp
+	b.deadline = r.e.readsDeadline(b.dir)
 	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
 		b.dir = dir
 
@@ -1297,6 +1298,7 @@ func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original f
 		run := run
 		run.dir = dir
 		run.temp = &r.e.temp
+		run.deadline = r.e.readsDeadline(at)
 
 		defer r.e.gate.acquire(r.e.memoryBound(at))()
 

@@ -16,7 +16,7 @@ import (
 	"github.com/sivchari/gomu/internal/schemata"
 )
 
-// timeoutGrace is how long past the test timeout a test binary gets to dump
+// timeoutGrace is how long past its -test.timeout a test binary gets to dump
 // its goroutines before it is killed. It is a variable so tests can shorten it.
 var timeoutGrace = 3 * time.Second
 
@@ -35,6 +35,10 @@ type binaryRun struct {
 	timeout time.Duration
 	// ownTimeout is set when the user's flags already carry -timeout.
 	ownTimeout bool
+	// deadline passes timeout on as -test.timeout, for tests that ask
+	// t.Deadline for it. The timer of the flag keeps the runtime from seeing a
+	// deadlock, so the other runs are only killed at the limit.
+	deadline bool
 	// memory bounds what the Go runtime of the process may hold, in bytes;
 	// zero sets no bound.
 	memory int64
@@ -47,25 +51,33 @@ type binaryRun struct {
 
 // runTestBinary executes the test binary and reports how the mutant fared the
 // way "go test" would have: success is SURVIVED, a failing test (or a crash)
-// KILLED, a run that exceeds the limit TIMED_OUT, and a binary that could not
-// run its tests or that was ended from outside ERROR. The binary and everything it started are killed at the
-// limit and when ctx ends.
+// KILLED, a run that exceeds the limit or deadlocks TIMED_OUT, and a binary
+// that could not run its tests or that was ended from outside ERROR. The binary
+// and everything it started are killed at the limit and when ctx ends.
 func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	// What go test adds on its own: os.Exit(0) in a test is a failure, and the
 	// first failing test ends the run, since a killed mutant needs only one.
 	args := append([]string{"-test.paniconexit0", "-test.failfast"}, run.args...)
 
 	limit := run.timeout
-	if limit > 0 && !run.ownTimeout {
+
+	flagged := limit > 0 && run.deadline && !run.ownTimeout
+	if flagged {
 		args = append(args, "-test.timeout="+limit.String())
 	}
 
 	runCtx := ctx
 
 	if limit > 0 {
+		// A binary with a timeout of its own reports it by itself first.
+		kill := limit
+		if flagged || run.ownTimeout {
+			kill += timeoutGrace
+		}
+
 		var cancel context.CancelFunc
 
-		runCtx, cancel = context.WithTimeout(ctx, limit+timeoutGrace)
+		runCtx, cancel = context.WithTimeout(ctx, kill)
 		defer cancel()
 	}
 
@@ -109,10 +121,15 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	case ctx.Err() != nil:
 		result.Error = errInterrupted
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
-		!run.ownTimeout && limit > 0 && strings.Contains(output, "panic: test timed out after"):
+		flagged && strings.Contains(output, "panic: test timed out after"):
 		result.Status = mutation.StatusTimedOut
 		result.Error = errTimedOut
 		result.Output = ""
+	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == runtimeExitCode && deadlocked(output):
+		// Nothing could ever wake the tests, which the timeout would have
+		// found out much later. The output says where each goroutine waits.
+		result.Status = mutation.StatusTimedOut
+		result.Error = errDeadlock
 	case err != nil && overMemory(output):
 		result.Status = mutation.StatusTimedOut
 		result.Error = ErrorMemoryLimit
@@ -144,6 +161,20 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 
 // errTimedOut is the Error of a result whose tests ran out of time.
 const errTimedOut = "Test execution timed out"
+
+// errDeadlock is the Error of a result, of status TIMED_OUT, whose goroutines
+// were all asleep.
+const errDeadlock = "Test execution deadlocked"
+
+// runtimeExitCode is the status a Go program ends with when its runtime gives
+// up on it. A test that fails ends with 1.
+const runtimeExitCode = 2
+
+// deadlocked reports whether a line of output is the runtime's report of a
+// deadlock.
+func deadlocked(output string) bool {
+	return strings.Contains("\n"+output, "\nfatal error: all goroutines are asleep - deadlock!\n")
+}
 
 // errNoTestRan is the Error of a result whose flags selected no test.
 const errNoTestRan = "no test ran"
