@@ -131,6 +131,12 @@ func (p *Plan) ActiveLimited(id int, limit int64) string {
 	return p.ActiveValue(id) + ":" + strconv.FormatInt(limit, 10)
 }
 
+// ActiveReporting is ActiveLimited for a run that makes file when it first
+// passes the site of mutant id; with file "" it makes none.
+func (p *Plan) ActiveReporting(id int, limit int64, file string) string {
+	return p.ActiveLimited(id, limit) + ":" + file
+}
+
 // RecordStopValue is RecordValue for a run that only asks whether the tests
 // can be told apart from one run of all of them: it ends, with
 // RecordStopExitCode, at the first site of a mutant passed from a test whose

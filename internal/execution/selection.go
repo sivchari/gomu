@@ -938,15 +938,21 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	// The tests that reach the mutant run in one process, in the order the
 	// test binary has them, so a test sees what the ones before it left.
 	args := slices.Clone(r.testBinArgs)
+
+	// A test may get to the mutant only after one that is left out here, so a
+	// run of some of the tests says whether it did.
+	var reached string
+
 	if len(passes) < len(sel.units) {
 		args = append(args, runPatternOf(names))
+		reached = filepath.Join(g.stageDir, "reached_"+strconv.Itoa(id))
 	}
 
 	run := r.runBinary(PhaseMutants, binaryRun{
 		bin:        plan.bin,
 		dir:        g.dir,
 		args:       args,
-		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+		active:     plan.rewritten.ActiveReporting(id, loopLimit(sel.total[key]), reached),
 		timeout:    r.selectedLimit(plan, sel.expected(passes)),
 		ownTimeout: r.ownTimeout,
 		memory:     plan.memory,
@@ -958,7 +964,10 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	run.Functions = result.Functions
 	run.ExecutionTime += spent
 
-	if run.Status == mutation.StatusSurvived && len(sel.unrecorded) > 0 {
+	// Removing the file succeeds only where the run made it.
+	missed := reached != "" && os.Remove(reached) != nil
+
+	if run.Status == mutation.StatusSurvived && (missed || len(sel.unrecorded) > 0) {
 		return r.runEverything(g, plan, run, id)
 	}
 
