@@ -3,7 +3,6 @@ package report
 import (
 	"encoding/json"
 	"os"
-	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -86,21 +85,27 @@ func emptiedSummary() *Summary {
 // writtenReport returns the content of the JSON report of summary.
 func writtenReport(t *testing.T, summary *Summary) []byte {
 	t.Helper()
-	t.Chdir(t.TempDir())
 
-	generator, err := New("json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	var data []byte
 
-	if err := generator.generateJSON(summary); err != nil {
-		t.Fatalf("generateJSON: %v", err)
-	}
+	// The report is written to the working directory, which the end of the
+	// subtest restores.
+	t.Run("write", func(t *testing.T) {
+		t.Chdir(t.TempDir())
 
-	data, err := os.ReadFile("mutation-report.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+		generator, err := New("json")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if err := generator.generateJSON(summary); err != nil {
+			t.Fatalf("generateJSON: %v", err)
+		}
+
+		if data, err = os.ReadFile("mutation-report.json"); err != nil {
+			t.Fatal(err)
+		}
+	})
 
 	return data
 }
@@ -112,23 +117,10 @@ func TestGenerateJSON_Bytes(t *testing.T) {
 		"full": fullSummary(), "zero": {}, "emptied": emptiedSummary(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := "testdata/json/" + name + ".golden"
-			if *update {
-				data := writtenReport(t, summary)
-
-				t.Chdir(packageDir)
-				assertGolden(t, path, data)
-
-				return
-			}
-
-			assertGolden(t, path, writtenReport(t, summary))
+			assertGolden(t, "testdata/json/"+name+".golden", writtenReport(t, summary))
 		})
 	}
 }
-
-// packageDir is the directory of this package, for tests that leave it.
-var packageDir, _ = os.Getwd()
 
 // A mutant of a string literal and the output of a test may hold any bytes. The
 // report is written all the same, each invalid byte replaced.
@@ -171,7 +163,7 @@ func TestGenerateJSON_InvalidUTF8(t *testing.T) {
 		}
 	}
 
-	if len(got.Results) != 2 || strings.Count(string(data), `"filePath": "d`) == 0 {
+	if len(got.Results) != 2 || got.Results[1].Mutant.FilePath != "d\ufffd/a.go" {
 		t.Errorf("a result is missing: %s", data)
 	}
 }
