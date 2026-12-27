@@ -412,21 +412,10 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 // before with the inputs they have now, and with what they read then as it is
 // now, and says how many of those with no mutant to run it spared.
 func (e *Engine) assumePassed(plan *reusePlan, opts *RunOptions, root string) {
-	// With -count or -shuffle "go test" runs tests whose result it has, too.
-	if e.store == nil || opts.Fresh || len(opts.Only) > 0 ||
-		buildflags.HasTestFlag(opts.TestArgs, "count") || buildflags.HasTestFlag(opts.TestArgs, "shuffle") {
-		return
-	}
-
 	spared := 0
 
 	for _, p := range plan.packages {
-		if p.inputs == nil {
-			continue
-		}
-
-		passed := e.store.Passed(results.Relative(root, p.dir))
-		if passed.Inputs != p.inputs.Whole || !passed.Reads.Unchanged(root) {
+		if p.inputs == nil || !e.stillPassed(opts, root, p.dir, p.inputs.Whole) {
 			continue
 		}
 
@@ -442,6 +431,21 @@ func (e *Engine) assumePassed(plan *reusePlan, opts *RunOptions, root string) {
 			fmt.Fprintf(e.stdout(), "Did not rerun the tests of %d package(s), unchanged since they passed\n", spared)
 		})
 	}
+}
+
+// stillPassed reports whether the tests of the package in dir need not run
+// again: the store says they passed with the inputs that hash to whole, and what
+// they read then is as it was.
+func (e *Engine) stillPassed(opts *RunOptions, root, dir, whole string) bool {
+	// With -count or -shuffle "go test" runs tests whose result it has, too.
+	if e.store == nil || opts.Fresh || len(opts.Only) > 0 ||
+		buildflags.HasTestFlag(opts.TestArgs, "count") || buildflags.HasTestFlag(opts.TestArgs, "shuffle") {
+		return false
+	}
+
+	passed := e.store.Passed(results.Relative(root, dir))
+
+	return passed.Inputs == whole && passed.Reads.Unchanged(root)
 }
 
 // notePassed records in the store what the run knows of the tests of p: what
@@ -491,13 +495,15 @@ func (e *Engine) recordPassed(plan *reusePlan, root string, verbose bool) {
 // the package's files, or, where the run decides only some of their mutants,
 // beside it.
 func (e *Engine) putPackage(p *packageRun, plan *reusePlan, root string) {
+	entries := e.withAnswers(plan.packageEntries(p, root))
+
 	if plan.partial {
-		e.store.Put(plan.packageEntries(p, root))
+		e.store.Put(entries)
 
 		return
 	}
 
-	e.store.Replace(p.files, plan.packageEntries(p, root))
+	e.store.Replace(p.files, entries)
 }
 
 // storeVerdict writes the verdict of one mutant of p to disk, so that it is
@@ -507,7 +513,7 @@ func (e *Engine) storeVerdict(p *packageRun, plan *reusePlan, r mutation.Result,
 		return
 	}
 
-	entry := newEntry(root, r, p.inputs)
+	entry := e.withAnswers([]results.Entry{newEntry(root, r, p.inputs)})[0]
 	entry.MinimalSet = !plan.allMutants
 
 	if err := e.store.Append(entry); err != nil {

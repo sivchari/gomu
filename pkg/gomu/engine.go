@@ -974,6 +974,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	done()
 
+	// Hashed before any test runs, so that a file edited while the run lasts
+	// does not give its hash to an answer about what it was before.
+	importers := e.importersOf(opts, scope, root, mutants)
+
 	// Saved before any verdict: it says which mutant set the verdicts that
 	// follow are of, should the run not get to save again.
 	if e.store != nil && !plan.partial {
@@ -1034,7 +1038,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	reused := plan.reused - e.discardVerdicts(plan.results)
 
-	if err := e.judgeByImporters(ctx, plan.results, opts); err != nil {
+	if err := e.judgeByImporters(ctx, plan.results, importers, opts, root); err != nil {
 		return &outcome{mutants: len(mutants)}, err
 	}
 

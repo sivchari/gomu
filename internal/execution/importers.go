@@ -2,12 +2,37 @@ package execution
 
 import (
 	"context"
+	"maps"
 
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
 // Warnf writes a warning of a run where those of the engine go.
 func (e *Engine) Warnf(format string, args ...any) { e.warnf(format, args...) }
+
+// CheckImporters is CheckPackages for the tests of packages that judge mutants of
+// what they import. It returns why those of dirs that do not pass do not, by
+// directory. Such a failure is not one of the run: Failures does not report it.
+func (e *Engine) CheckImporters(ctx context.Context, dirs []string, workers, timeout int) (map[string]*PackageFailure, error) {
+	checked := e.checked
+	e.checked = maps.Clone(checked)
+
+	defer func() { e.checked = checked }()
+
+	if err := e.CheckPackages(ctx, dirs, workers, timeout); err != nil {
+		return nil, err
+	}
+
+	failed := make(map[string]*PackageFailure)
+
+	for _, dir := range dirs {
+		if f := e.Failure(dir); f != nil {
+			failed[dir] = f
+		}
+	}
+
+	return failed, nil
+}
 
 // RunImporter is RunAll judged by the tests of the package in dir, which imports
 // that of the mutants, in place of the mutated package's own. The mutants are of

@@ -300,13 +300,7 @@ func (h *InputHasher) PackageHash(dir string) (string, error) {
 // Inputs returns the inputs of the package in dir; see PackageHash for when it
 // cannot.
 func (h *InputHasher) Inputs(dir string) (*PackageInputs, error) {
-	importPath, ok := h.byDir[filepath.Clean(dir)]
-	if !ok {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			importPath, ok = h.byDir[filepath.Clean(resolved)]
-		}
-	}
-
+	importPath, ok := h.importPath(dir)
 	if !ok {
 		return nil, fmt.Errorf("the go command does not list a package in %s", dir)
 	}
@@ -329,6 +323,18 @@ func (h *InputHasher) Inputs(dir string) (*PackageInputs, error) {
 	h.mu.Unlock()
 
 	return in, nil
+}
+
+// importPath returns the import path of the listed package in dir.
+func (h *InputHasher) importPath(dir string) (string, bool) {
+	importPath, ok := h.byDir[filepath.Clean(dir)]
+	if !ok {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			importPath, ok = h.byDir[filepath.Clean(resolved)]
+		}
+	}
+
+	return importPath, ok
 }
 
 // EmbeddedFiles returns the files that the listed packages of the project
