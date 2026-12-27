@@ -39,7 +39,6 @@ jobs:
     - name: Run one part of the mutants
       uses: ./  # Use the local action.yaml for self-validation
       with:
-        go-version: '1.26.0'  # As in go.mod: another one is downloaded over the cache
         version: 'local'
         workers: '2'
         timeout: '600'
@@ -64,7 +63,7 @@ jobs:
     - name: Set up Go
       uses: actions/setup-go@v5
       with:
-        go-version: '1.26.0'  # As in go.mod: another one is downloaded over the cache
+        go-version-file: go.mod
 
     - name: Build gomu binary
       run: |

@@ -568,38 +568,26 @@ name: Mutation Testing
 
 on:
   pull_request:
-    branches: [main]
 
 jobs:
   mutation-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # the comment with the survivors
+      issues: write
 
     steps:
-    - uses: actions/checkout@v4
-
-    - name: Fetch base commit
-      run: git fetch --depth=1 origin ${{ github.event.pull_request.base.sha }}
-
-    - name: Set up Go
-      uses: actions/setup-go@v5
-      with:
-        go-version: '1.21'
-
-    - name: Install gomu
-      run: go install github.com/sivchari/gomu/cmd/gomu@latest
-
-    - name: Run mutation testing
-      run: gomu run --ci-mode --threshold 80.0 --base-sha ${{ github.event.pull_request.base.sha }}
-
-    - name: Upload mutation report
-      uses: actions/upload-artifact@v4
-      if: always()
-      with:
-        name: mutation-report
-        path: |
-          mutation-report.html
-          mutation-report.json
+      - uses: actions/checkout@v4
+      - uses: sivchari/gomu@main
+        with:
+          threshold: '80'
 ```
+
+The action uses the Go version of `go.mod`, compares with the base of the pull request, uploads
+the report, and keeps the results: after the next push only the mutants that push can affect run
+again. A workflow that calls `gomu run` itself has to cache `.gomu/`, or it runs every mutant each
+time.
 
 ### The pull request comment and the report
 
@@ -664,7 +652,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: sivchari/gomu@main # needs the action and a gomu that have shard
         with:
-          go-version: '1.26'
           shard: ${{ matrix.shard }}/4
 
   mutation-gate:
@@ -681,7 +668,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
+          go-version-file: go.mod
       - run: go install github.com/sivchari/gomu/cmd/gomu@latest # the parts' version
       - uses: actions/download-artifact@v4
         with:
