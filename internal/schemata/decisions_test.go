@@ -130,8 +130,6 @@ func planned(t *testing.T, src string, all bool) source {
 	}
 
 	engine.SetAllMutants(all)
-	// The same mutants, found much sooner in a file of many functions.
-	engine.SetCompareByDeclaration(true)
 
 	mutants, err := engine.GenerateMutants(path)
 	if err != nil {
