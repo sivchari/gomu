@@ -3,6 +3,7 @@ package gomu
 import (
 	"fmt"
 	"log"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -414,6 +415,26 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 	e.saveStore(verbose)
 }
 
+// leaveOutKnown has the tests that an earlier run could not trust left out of
+// the check of the packages of plan that have no mutant to run, while their
+// inputs are what they were then: the one run of that check cannot tell again
+// that they fail only sometimes.
+func (e *Engine) leaveOutKnown(plan *reusePlan, root string) {
+	if e.store == nil {
+		return
+	}
+
+	for _, p := range plan.packages {
+		if p.inputs == nil || p.pending > 0 {
+			continue
+		}
+
+		if passed := e.store.Passed(results.Relative(root, p.dir)); passed.Inputs == p.inputs.Whole {
+			e.executor.LeaveOutKnown(p.dir, passed.Unreliable)
+		}
+	}
+}
+
 // assumePassed spares the run the tests of the packages of plan that passed
 // before with the inputs they have now, and with what they read then as it is
 // now, and says how many of those with no mutant to run it spared.
@@ -451,8 +472,8 @@ func (e *Engine) assumePassed(plan *reusePlan, opts *RunOptions, root string) {
 }
 
 // notePassed records in the store what the run knows of the tests of p: what
-// they passed with, or nothing where they fail or passed only with other inputs.
-// It reports whether that changed the store.
+// they passed with, or which of them are unreliable, or nothing where they fail
+// or passed only with other inputs. It reports whether that changed the store.
 func (e *Engine) notePassed(p *packageRun, root string) bool {
 	if e.store == nil {
 		return false
@@ -461,7 +482,13 @@ func (e *Engine) notePassed(p *packageRun, root string) bool {
 	pkg := results.Relative(root, p.dir)
 	before, now := e.store.Passed(pkg), results.Passed{}
 
-	if p.inputs != nil && e.executor.Failure(p.dir) == nil && len(e.executor.UnreliableIn(p.dir)) == 0 {
+	switch unreliable := e.executor.UnreliableExcerpts(p.dir); {
+	case p.inputs == nil:
+	case len(unreliable) > 0:
+		// Kept where the tests fail too: it says what to leave out, and
+		// never that they need not run.
+		now = results.Passed{Inputs: p.inputs.Whole, Unreliable: unreliable}
+	case e.executor.Failure(p.dir) == nil:
 		if reads, ran := e.executor.Reads(p.dir); ran {
 			now = results.Passed{Inputs: p.inputs.Whole, Reads: reads}
 		} else if before.Inputs == p.inputs.Whole {
@@ -471,7 +498,7 @@ func (e *Engine) notePassed(p *packageRun, root string) bool {
 	}
 
 	// The hash of the reads covers which they are.
-	if now.Inputs == before.Inputs && now.Reads.Hash == before.Reads.Hash {
+	if now.Inputs == before.Inputs && now.Reads.Hash == before.Reads.Hash && maps.Equal(now.Unreliable, before.Unreliable) {
 		return false
 	}
 

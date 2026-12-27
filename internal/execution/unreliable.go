@@ -124,6 +124,51 @@ func (e *Engine) UnreliableIn(dir string) []string {
 	return names
 }
 
+// UnreliableExcerpts maps the tests of UnreliableIn(dir) to the excerpt of a
+// failure.
+func (e *Engine) UnreliableExcerpts(dir string) map[string]string {
+	names := e.UnreliableIn(dir)
+	if len(names) == 0 {
+		return nil
+	}
+
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	excerpts := make(map[string]string, len(names))
+	for _, name := range names {
+		excerpts[name] = e.seen[dir].failed[name]
+	}
+
+	return excerpts
+}
+
+// LeaveOutKnown takes the tests of the package in dir that an earlier run found
+// unreliable, mapped to the excerpt of a failure, as unreliable in this one.
+func (e *Engine) LeaveOutKnown(dir string, tests map[string]string) {
+	if len(tests) == 0 {
+		return
+	}
+
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	s := &seen{passed: make(map[string]bool, len(tests)), failed: maps.Clone(tests)}
+	for name := range tests {
+		s.passed[name] = true
+	}
+
+	e.seen[dir] = s
+}
+
 // Unreliable returns the tests that were left out, ordered by package
 // directory and name.
 func (e *Engine) Unreliable() []UnreliableTest {

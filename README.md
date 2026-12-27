@@ -406,7 +406,8 @@ testdata/
   passed in another is left out of the package's mutant runs, instead of failing the package or counting as a kill.
   gomu names it at the end and in `unreliableTests` of the JSON report; a survivor it runs lists it in `leftOut`, a
   mutant only it runs is an `ERROR`, and the exit code does not change. A test that only ever fails with mutants
-  running beside it is not noticed.
+  running beside it is not noticed. The stored results keep the names, and while the package is unchanged, a run that
+  reuses all its verdicts leaves them out of its plain `go test` too.
 - **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
   makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
   module (of the `go.work` directory, if one applies), made with `clonefile` or `FICLONE` where the file system has it
