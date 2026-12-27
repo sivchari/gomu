@@ -1,0 +1,20 @@
+{
+  "totalFiles": 0,
+  "processedFiles": 0,
+  "totalMutants": 0,
+  "killedMutants": 0,
+  "results": null,
+  "files": {},
+  "duration": 0,
+  "statistics": {
+    "killed": 0,
+    "survived": 0,
+    "timedOut": 0,
+    "errors": 0,
+    "notViable": 0,
+    "mutationScore": null
+  },
+  "timestamp": "0001-01-01T00:00:00Z",
+  "mutationScore": null,
+  "survivedMutants": 0
+}
