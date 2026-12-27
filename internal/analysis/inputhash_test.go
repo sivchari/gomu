@@ -210,6 +210,11 @@ func TestInputHasher_ToolchainAndGoEnvInvalidateEveryPackage(t *testing.T) {
 		"GOFLAGS":     {"-tags=a", "-tags=b"},
 		"GOOS":        {"linux", "windows"},
 		"CGO_ENABLED": {"0", "1"},
+		"CC":          {"cc-a", "cc-b"},
+		"CGO_CFLAGS":  {"-DA", "-DB"},
+		"CGO_LDFLAGS": {"-O1", "-O2"},
+		"GOAMD64":     {"v1", "v3"},
+		"GOARM64":     {"v8.0", "v8.1"},
 	} {
 		if hash(t, name+"="+values[0]) == hash(t, name+"="+values[1]) {
 			t.Errorf("%s did not change the hash", name)

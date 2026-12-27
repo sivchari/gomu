@@ -78,9 +78,10 @@ func (p *listedPackage) local() bool {
 // InputHasher hashes everything that can change the verdict of a mutant of a
 // package: the contents of the files compiled into the package's test binary
 // that belong to the project, the versions of the other modules, the test data,
-// the go.mod and go.sum files, the Go toolchain and platform, the build flags,
-// and options the caller gives. Anything else, such as environment variables
-// or files a test reads from outside the module, cannot be seen.
+// the go.mod and go.sum files, the Go toolchain and platform, the settings of
+// the C compiler, the build flags, and options the caller gives. Anything else,
+// such as environment variables or files a test reads from outside the module,
+// cannot be seen.
 //
 // Contents are hashed, so any edit to such a file, a comment included, changes
 // the hash of every package built with it.
@@ -178,9 +179,16 @@ func (h *InputHasher) list(dir string, buildFlags, env []string) error {
 	return nil
 }
 
+// buildEnv are the settings of the go command that decide what it builds.
+var buildEnv = []string{
+	"GOVERSION", "GOOS", "GOARCH", "GOFLAGS", "GOEXPERIMENT", "GOFIPS140",
+	"GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
+	"CGO_ENABLED", "CC", "CXX", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS", "CGO_FFLAGS", "CGO_LDFLAGS",
+}
+
 // globalHash hashes what every package of the module has in common.
 func globalHash(dir string, buildFlags, env []string, options string) (string, error) {
-	cmd := exec.Command("go", "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT", "GOWORK", "GOMOD")
+	cmd := exec.Command("go", append([]string{"env", "-json", "GOWORK", "GOMOD"}, buildEnv...)...)
 	cmd.Dir = dir
 	cmd.Env = env
 
@@ -197,7 +205,7 @@ func globalHash(dir string, buildFlags, env []string, options string) (string, e
 
 	sum := sha256.New()
 
-	for _, k := range []string{"GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT"} {
+	for _, k := range buildEnv {
 		writePart(sum, k+"="+goEnv[k])
 	}
 
