@@ -2,11 +2,14 @@ package results
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 )
 
 // The verdicts of a run that is not over are appended, one JSON object per
@@ -27,7 +30,7 @@ type journalLine struct {
 // Append adds the verdict of one mutant and writes it to disk at once, so that
 // it outlives a run that is killed before its next Save.
 func (s *Store) Append(e Entry) error {
-	line, err := json.Marshal(journalLine{Version: Version, Entry: e})
+	line, err := json.Marshal(journalLine{Version: Version, Entry: e}, jsonopt.Write)
 	if err != nil {
 		return fmt.Errorf("failed to marshal the result: %w", err)
 	}
@@ -88,7 +91,7 @@ func read(path string) (storedFile, map[string]Entry, error) {
 		var l journalLine
 
 		// A line that was cut off is not JSON.
-		if json.Unmarshal(line, &l) == nil && l.Version == Version && l.ID != "" {
+		if json.Unmarshal(line, &l, jsonopt.Read) == nil && l.Version == Version && l.ID != "" {
 			byID[l.ID] = l.Entry
 		}
 	}

@@ -2,7 +2,6 @@ package shard
 
 import (
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +12,9 @@ import (
 	"strconv"
 	"strings"
 
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 )
@@ -71,7 +73,7 @@ func Load(paths []string) ([]Report, error) {
 		}
 
 		var summary report.Summary
-		if err := json.Unmarshal(data, &summary); err != nil {
+		if err := json.Unmarshal(data, &summary, jsonopt.Read); err != nil {
 			return nil, fmt.Errorf("%s is not a report: %w", file, err)
 		}
 

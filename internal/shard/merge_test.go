@@ -1,7 +1,6 @@
 package shard
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	jsonv2 "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 )
@@ -321,7 +323,7 @@ func TestLoad(t *testing.T) {
 		return path
 	}
 
-	data, err := json.Marshal(partsOfRun()[0].Summary)
+	data, err := jsonv2.Marshal(partsOfRun()[0].Summary, jsonopt.Write)
 	if err != nil {
 		t.Fatal(err)
 	}

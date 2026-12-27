@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"encoding/json"
 	"fmt"
 	"go/build"
 	"go/parser"
@@ -11,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -208,7 +210,7 @@ func (e *Engine) baselineOverlay(dir, hint string) (string, error) {
 // writeOverlay writes the overlay.json that replaces the keys of replace with
 // their values.
 func writeOverlay(path string, replace map[string]string) error {
-	data, err := json.Marshal(OverlayConfig{Replace: replace})
+	data, err := json.Marshal(OverlayConfig{Replace: replace}, jsonopt.Write)
 	if err != nil {
 		return fmt.Errorf("failed to marshal the overlay: %w", err)
 	}

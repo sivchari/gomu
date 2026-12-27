@@ -2,13 +2,16 @@
 package report
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
 	"text/template"
 	"time"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -25,7 +28,7 @@ type Summary struct {
 	KilledMutants  int `json:"killedMutants"`
 	// ReusedMutants is how many of Results were taken over from an earlier run
 	// instead of being run (see mutation.Result.Reused).
-	ReusedMutants int                    `json:"reusedMutants,omitempty"`
+	ReusedMutants int                    `json:"reusedMutants,omitzero"`
 	Results       []mutation.Result      `json:"results"`
 	Files         map[string]*FileReport `json:"files"`
 	Duration      time.Duration          `json:"duration"`
@@ -70,7 +73,7 @@ type FileReport struct {
 	NotViable     int    `json:"notViable"`
 	// NotCovered counts the mutants no test runs. They stay in TotalMutants
 	// and so in the score, as survivors do.
-	NotCovered    int     `json:"notCovered,omitempty"`
+	NotCovered    int     `json:"notCovered,omitzero"`
 	MutationScore float64 `json:"mutationScore"`
 }
 
@@ -78,12 +81,12 @@ type FileReport struct {
 type Statistics struct {
 	Killed        int                       `json:"killed"`
 	Survived      int                       `json:"survived"`
-	NotCovered    int                       `json:"notCovered,omitempty"`
+	NotCovered    int                       `json:"notCovered,omitzero"`
 	TimedOut      int                       `json:"timedOut"`
 	Errors        int                       `json:"errors"`
 	NotViable     int                       `json:"notViable"`
 	Score         float64                   `json:"mutationScore"`
-	Coverage      float64                   `json:"lineCoverage,omitempty"`
+	Coverage      float64                   `json:"lineCoverage,omitzero"`
 	MutationTypes map[string]TypeStatistics `json:"mutationTypes,omitempty"`
 }
 
@@ -105,9 +108,9 @@ func (s Statistics) ScoreText() string {
 	return fmt.Sprintf("%.1f%% (%s)", s.Score, ScoreFormula)
 }
 
-// MarshalJSON writes mutationScore as null when nothing was tested, so that it
-// is not read as a score of zero.
-func (s Statistics) MarshalJSON() ([]byte, error) {
+// MarshalJSONTo writes mutationScore as null when nothing was tested, so that
+// it is not read as a score of zero.
+func (s Statistics) MarshalJSONTo(enc *jsontext.Encoder) error {
 	type plain Statistics
 
 	out := struct {
@@ -120,12 +123,12 @@ func (s Statistics) MarshalJSON() ([]byte, error) {
 		out.Score = &s.Score
 	}
 
-	data, err := json.Marshal(out)
-	if err != nil {
-		return nil, fmt.Errorf("failed to marshal statistics: %w", err)
+	// The options of the document that holds the statistics apply.
+	if err := json.MarshalEncode(enc, out); err != nil {
+		return fmt.Errorf("failed to marshal statistics: %w", err)
 	}
 
-	return data, nil
+	return nil
 }
 
 // TypeStatistics contains statistics for a specific mutation type.
@@ -134,7 +137,7 @@ type TypeStatistics struct {
 	Killed   int `json:"killed"`
 	Survived int `json:"survived"`
 	// NotCovered is the mutants of the type that no test runs.
-	NotCovered int `json:"notCovered,omitempty"`
+	NotCovered int `json:"notCovered,omitzero"`
 }
 
 // ScoreFormula describes how MutationScore is computed, for display next to a score.
@@ -258,7 +261,7 @@ func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
 }
 
 func (g *Generator) generateJSON(summary *Summary) error {
-	data, err := json.MarshalIndent(NewDocument(summary), "", "  ")
+	data, err := json.Marshal(NewDocument(summary), jsonopt.Write, jsontext.WithIndent("  "))
 	if err != nil {
 		return fmt.Errorf("failed to marshal summary: %w", err)
 	}

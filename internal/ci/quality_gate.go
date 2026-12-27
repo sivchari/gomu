@@ -13,7 +13,7 @@ type QualityGateResult struct {
 	Reason        string  `json:"reason"`
 	// NoScore is set when nothing was tested, so that MutationScore is not a
 	// score of the tests.
-	NoScore bool `json:"noScore,omitempty"`
+	NoScore bool `json:"noScore,omitzero"`
 }
 
 // QualityGateEvaluator evaluates quality gates.

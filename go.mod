@@ -3,6 +3,7 @@ module github.com/sivchari/gomu
 go 1.26.0
 
 require (
+	github.com/goccy/go-json v0.12.0
 	github.com/google/go-cmp v0.7.0
 	github.com/spf13/cobra v1.8.0
 	github.com/spf13/pflag v1.0.5

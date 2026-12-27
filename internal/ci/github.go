@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -16,6 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/report"
 )
 
@@ -102,7 +105,8 @@ func (g *GitHubIntegration) listPage(ctx context.Context, url string) ([]Comment
 	}
 
 	var comments []Comment
-	if err := json.NewDecoder(resp.Body).Decode(&comments); err != nil {
+	// One value is read, whatever follows it.
+	if err := json.UnmarshalDecode(jsontext.NewDecoder(resp.Body, jsonopt.Read), &comments); err != nil {
 		return nil, fmt.Errorf("failed to decode comments: %w", err)
 	}
 
@@ -187,7 +191,7 @@ func (g *GitHubIntegration) CreatePRComment(ctx context.Context, summary *report
 
 // sendComment sends comment as the body of a request that succeeds with status.
 func (g *GitHubIntegration) sendComment(ctx context.Context, method, url, comment string, status int) error {
-	jsonData, err := json.Marshal(PRComment{Body: comment})
+	jsonData, err := json.Marshal(PRComment{Body: comment}, jsonopt.Write)
 	if err != nil {
 		return fmt.Errorf("failed to marshal comment: %w", err)
 	}

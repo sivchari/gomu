@@ -3,7 +3,6 @@
 package results
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -13,7 +12,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -74,11 +77,11 @@ type Entry struct {
 	// test that is added or edited might kill it. Only a ScopeFunction entry has
 	// it.
 	Tests      string `json:"tests,omitempty"`
-	DurationMs int64  `json:"durationMs,omitempty"`
+	DurationMs int64  `json:"durationMs,omitzero"`
 	// MinimalSet says that the run that decided the verdict generated the
 	// minimal set of mutants. It is false for one that generated every
 	// replacement operator, as every run did before there was a minimal set.
-	MinimalSet bool `json:"minimalSet,omitempty"`
+	MinimalSet bool `json:"minimalSet,omitzero"`
 }
 
 // Reusable reports whether a verdict of this status may be taken over by a
@@ -218,7 +221,7 @@ type storedFile struct {
 	Version int `json:"version"`
 	// AllMutants says that the last run that decided whole files generated
 	// every replacement operator, not only the minimal set.
-	AllMutants bool    `json:"allMutants,omitempty"`
+	AllMutants bool    `json:"allMutants,omitzero"`
 	Entries    []Entry `json:"entries"`
 	// Passed maps a package directory, relative to the module root, to what its
 	// tests last passed with.
@@ -264,7 +267,7 @@ func Open(path string) (*Store, error) {
 func decode(data []byte) storedFile {
 	var file storedFile
 
-	if json.Unmarshal(data, &file) != nil || file.Version != Version {
+	if json.Unmarshal(data, &file, jsonopt.Read) != nil || file.Version != Version {
 		return storedFile{}
 	}
 
@@ -459,17 +462,12 @@ func (s *Store) Save() error {
 func (s *Store) writeLocked(dir string) error {
 	file := storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked(), Passed: s.passed}
 
-	data, err := json.MarshalIndent(file, "", " ")
-	if err != nil {
-		return fmt.Errorf("failed to marshal the results: %w", err)
-	}
-
 	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create a temporary results file: %w", err)
 	}
 
-	_, writeErr := tmp.Write(data)
+	writeErr := json.MarshalWrite(tmp, file, jsonopt.Write, jsontext.WithIndent(" "))
 	if err := errors.Join(writeErr, tmp.Close()); err != nil {
 		_ = os.Remove(tmp.Name())
 

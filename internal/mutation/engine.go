@@ -40,13 +40,13 @@ type Mutant struct {
 	// without package ("BinaryExpr"). Mutants that carry no NodeType (built by
 	// hand, or read from a report written before these fields existed) are
 	// located by Line:Column alone.
-	StartOffset int    `json:"startOffset,omitempty"`
-	EndOffset   int    `json:"endOffset,omitempty"`
+	StartOffset int    `json:"startOffset,omitzero"`
+	EndOffset   int    `json:"endOffset,omitzero"`
 	NodeType    string `json:"nodeType,omitempty"`
 	// Operand selects which child of the target node is mutated when it has
 	// several candidates, for example the index into a return statement's
 	// results. It is zero for mutators that change the node itself.
-	Operand int    `json:"operand,omitempty"`
+	Operand int    `json:"operand,omitzero"`
 	Type    string `json:"type"`
 	Mutator string `json:"mutator,omitempty"` // Name of the mutator that produced this mutant, as listed by `gomu run --list`
 	// Mutators lists every mutator that produced this same change, Mutator
@@ -124,17 +124,17 @@ type Result struct {
 	Change        string     `json:"change,omitempty"`
 	Output        string     `json:"output,omitempty"`
 	Error         string     `json:"error,omitempty"`
-	ExecutionTime int64      `json:"executionTime,omitempty"` // Execution time in milliseconds
-	TestsRun      int        `json:"testsRun,omitempty"`      // Number of tests executed
-	TestsFailed   int        `json:"testsFailed,omitempty"`   // Number of tests that failed
-	TestOutput    []TestInfo `json:"testOutput,omitempty"`    // Detailed test execution information
+	ExecutionTime int64      `json:"executionTime,omitzero"` // Execution time in milliseconds
+	TestsRun      int        `json:"testsRun,omitzero"`      // Number of tests executed
+	TestsFailed   int        `json:"testsFailed,omitzero"`   // Number of tests that failed
+	TestOutput    []TestInfo `json:"testOutput,omitempty"`   // Detailed test execution information
 	// Engine names how the mutant was executed: "schemata" when it was switched
 	// on in a binary built once for its package, "overlay" when it was built
 	// on its own.
 	Engine string `json:"engine,omitempty"`
 	// ExitCode is the exit status of the test binary when it was run directly
 	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
-	ExitCode int `json:"exitCode,omitempty"`
+	ExitCode int `json:"exitCode,omitzero"`
 	// KilledBy is the test that failed with the mutant on, when the engine
 	// ran only the tests that reach it (see CoveredBy).
 	KilledBy string `json:"killedBy,omitempty"`
@@ -155,16 +155,16 @@ type Result struct {
 	Functions []string `json:"-"`
 	// Reused is set when the verdict was taken over from an earlier run whose
 	// package inputs were the same, instead of being decided by this run.
-	Reused bool `json:"reused,omitempty"`
+	Reused bool `json:"reused,omitzero"`
 }
 
 // TestInfo represents information about a specific test execution.
 type TestInfo struct {
-	Name     string `json:"name"`               // Test function name
-	Package  string `json:"package,omitempty"`  // Package name
-	Status   string `json:"status"`             // PASS, FAIL, SKIP
-	Duration int64  `json:"duration,omitempty"` // Duration in milliseconds
-	Output   string `json:"output,omitempty"`   // Test output/error message
+	Name     string `json:"name"`              // Test function name
+	Package  string `json:"package,omitempty"` // Package name
+	Status   string `json:"status"`            // PASS, FAIL, SKIP
+	Duration int64  `json:"duration,omitzero"` // Duration in milliseconds
+	Output   string `json:"output,omitempty"`  // Test output/error message
 }
 
 // Status represents the outcome of testing a mutant.

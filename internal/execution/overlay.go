@@ -1,12 +1,15 @@
 package execution
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/tempdir"
 )
@@ -174,7 +177,7 @@ func (om *OverlayMutator) generateOverlayJSON(originalPath, mutatedPath, overlay
 		},
 	}
 
-	data, err := json.MarshalIndent(config, "", "  ")
+	data, err := json.Marshal(config, jsonopt.Write, jsontext.WithIndent("  "))
 	if err != nil {
 		return fmt.Errorf("failed to marshal overlay config: %w", err)
 	}

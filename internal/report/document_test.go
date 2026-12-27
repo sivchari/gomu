@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	jsonv2 "github.com/goccy/go-json/v2"
 	"github.com/google/go-cmp/cmp"
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -55,7 +57,9 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 	doc := NewDocument(summary)
 	doc.QualityGatePassed, doc.QualityGateReason = false, "why"
 
-	data, err := json.Marshal(doc)
+	// Written as gomu writes it, and read by another library, which sees what
+	// scripts see.
+	data, err := jsonv2.Marshal(doc, jsonopt.Write)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +82,7 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 		t.Errorf("quality gate = %v, %v", got["qualityGatePassed"], got["qualityGateReason"])
 	}
 
-	outside, err := json.Marshal(NewDocument(summary))
+	outside, err := jsonv2.Marshal(NewDocument(summary), jsonopt.Write)
 	if err != nil || strings.Contains(string(outside), "qualityGate") {
 		t.Errorf("a run outside CI mode has no quality gate: %s, %v", outside, err)
 	}

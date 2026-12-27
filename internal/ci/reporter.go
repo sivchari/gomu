@@ -1,13 +1,16 @@
 package ci
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"time"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/report"
 )
 
@@ -58,7 +61,7 @@ type Metadata struct {
 	Provider   string `json:"provider"`
 	Repository string `json:"repository"`
 	Branch     string `json:"branch"`
-	PRNumber   int    `json:"prNumber,omitempty"`
+	PRNumber   int    `json:"prNumber,omitzero"`
 	Actor      string `json:"actor"`
 	RunID      string `json:"runId"`
 	EventName  string `json:"eventName"`
@@ -142,7 +145,7 @@ func (r *Reporter) generateJSONReport(summary *report.Summary, qualityResult *Qu
 		doc.MutationScore = nil
 	}
 
-	jsonData, err := json.MarshalIndent(doc, "", "  ")
+	jsonData, err := json.Marshal(doc, jsonopt.Write, jsontext.WithIndent("  "))
 	if err != nil {
 		return fmt.Errorf("failed to marshal JSON: %w", err)
 	}
