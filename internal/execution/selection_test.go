@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -133,6 +134,124 @@ func TestSelection_RunsOnlyTheTestsThatReachAMutant(t *testing.T) {
 
 	if stats := e.Stats(); stats.Selected != 1 || stats.SelectionFailures != 0 || stats.NotCovered == 0 {
 		t.Errorf("stats = %+v", stats)
+	}
+}
+
+// unrecordableTest has a test that fails alone, which is found while the sites
+// are recorded: the helper writes a subtest, so the tests are recorded one by
+// one. TestUse needs TestMake, and does what alone says without it. Its many
+// calls would look like a loop to a run that went by what the other tests pass.
+const unrecordableTest = `package m
+
+import (
+	"testing"
+	"time"
+)
+
+var made int
+
+//go:noinline
+func check(t *testing.T, f func()) { t.Run("case", func(t *testing.T) { f() }) }
+
+func TestMake(t *testing.T) { made = 1 }
+
+func TestAdd(t *testing.T) {
+	check(t, func() {
+		if Add(1, 2) != 3 {
+			t.Fatal("Add")
+		}
+	})
+}
+
+func TestSub(t *testing.T) {
+	if Sub(3, 1) != 2 {
+		t.Fatal("Sub")
+	}
+}
+
+func TestUse(t *testing.T) {
+	if made != 1 {
+		ALONE
+	}
+
+	for range 2_000_000 {
+		if Same(5, 1) != 5 {
+			t.Fatal("TestUse")
+		}
+	}
+}
+
+var _ = time.Sleep
+`
+
+// TestSelection_KeepsChoosingWhenATestDoesNotRecordAlone checks that such a
+// test is taken to reach everything, while the others are still chosen, and
+// that what it does without the tests it needs is no kill.
+func TestSelection_KeepsChoosingWhenATestDoesNotRecordAlone(t *testing.T) {
+	t.Parallel()
+
+	const src = dependentSrc
+
+	for name, alone := range map[string]string{"it fails alone": `t.Fatal("alone")`, "it hangs alone": `time.Sleep(time.Hour)`} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			test := strings.Replace(unrecordableTest, "ALONE", alone, 1)
+			bc, mutants := module(t, map[string]string{"a.go": src, "a_test.go": test}, "a.go")
+
+			add := mutantAt(t, mutants, src, "func Add", "+", "-")
+			same := mutantAt(t, mutants, src, "func Same", "*", "/")
+			caught := mutantAt(t, mutants, src, "func Same", "*", "+")
+			sub := mutantAt(t, mutants, src, "func Sub", "-", "+")
+
+			e := engineFor(t, bc, ModeSchemata)
+			// Tried first and alone, where it fails whatever the mutant does.
+			e.SetPriorKillers(map[string]string{mutants[add].ID: "TestUse"})
+
+			dir := filepath.Dir(mutants[add].FilePath)
+			e.SetTracked(map[string][]string{dir: {filepath.Join(dir, "a_test.go")}})
+
+			var warnings bytes.Buffer
+
+			e.SetWarnWriter(&warnings)
+
+			results, err := e.RunAll(context.Background(), mutants, 4, 5, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			for _, c := range []struct {
+				mutant   int
+				status   mutation.Status
+				killedBy string
+				covered  []string
+			}{
+				{add, mutation.StatusKilled, "TestAdd", []string{"TestAdd", "TestUse"}},
+				{sub, mutation.StatusKilled, "TestSub", []string{"TestSub", "TestUse"}},
+				{same, mutation.StatusSurvived, "", []string{"TestUse"}},
+				{caught, mutation.StatusKilled, "TestUse", []string{"TestUse"}},
+			} {
+				got := results[c.mutant]
+				if got.Status != c.status || got.KilledBy != c.killedBy || !sameSet(got.CoveredBy, c.covered) {
+					t.Errorf("%s: %s killed by %q, covered by %v (%s); want %s by %q, covered by %v", mutants[c.mutant].Description,
+						got.Status, got.KilledBy, got.CoveredBy, got.Error, c.status, c.killedBy, c.covered)
+				}
+			}
+
+			// What the test enters is not known, so any function may matter
+			// to a verdict it takes part in, and none to a kill without it.
+			if !slices.Contains(results[same].Functions, "Sub") || slices.Contains(results[add].Functions, "Sub") {
+				t.Errorf("Same's verdict depends on %v, Add's on %v", results[same].Functions, results[add].Functions)
+			}
+
+			if stats := e.Stats(); stats.Selected != 1 || stats.SelectionFailures != 0 {
+				t.Errorf("stats = %+v", stats)
+			}
+
+			if !strings.Contains(warnings.String(), "TestUse does not pass when it is recorded alone") {
+				t.Errorf("no reason was given: %q", warnings.String())
+			}
+		})
 	}
 }
 
