@@ -310,6 +310,7 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 		current, leftOut = g.generate(abs, g.allMutants)
 	}
 
+	reader := newSourceReader(src)
 	survivors := make([]Survivor, 0, len(entries))
 
 	for _, e := range entries {
@@ -352,7 +353,7 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 		}
 
 		s.Line, s.Column, s.Function = m.Line, m.Column, m.Function
-		s.fillChange(src, abs, m)
+		s.fillChange(reader, abs, m)
 
 		survivors = append(survivors, s)
 	}
@@ -360,11 +361,12 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 	return survivors
 }
 
-// fillChange sets what the mutant changes in src. A mutant that cannot be
-// applied keeps no lines, and the text format falls back to Original and
-// Mutated.
-func (s *Survivor) fillChange(src []byte, abs string, m mutation.Mutant) {
-	h := hintFor(src, m, m.Function)
+// fillChange sets what the mutant changes in the file at abs, which reader has
+// read. A mutant that cannot be applied keeps no lines, and the text format
+// falls back to Original and Mutated.
+func (s *Survivor) fillChange(reader *sourceReader, abs string, m mutation.Mutant) {
+	src := reader.src
+	h := hintFor(reader, m, m.Function)
 	s.Change = h.change
 
 	if s.Status != string(mutation.StatusNotCovered) {

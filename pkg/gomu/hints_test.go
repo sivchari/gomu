@@ -244,7 +244,7 @@ func TestHintFor(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			m := pick(t, src, mutants, tt.typ, tt.node, tt.orig, tt.mut)
 
-			got := hintFor(src, m, tt.function)
+			got := hintFor(newSourceReader(src), m, tt.function)
 
 			if got.change != tt.wantChange || got.missing != tt.wantMissing {
 				t.Errorf("hintFor =\n  change:  %s\n  missing: %s\nwant\n  change:  %s\n  missing: %s", got.change, got.missing, tt.wantChange, tt.wantMissing)
@@ -254,7 +254,7 @@ func TestHintFor(t *testing.T) {
 }
 
 func TestHintFor_UnknownKindStatesThePair(t *testing.T) {
-	got := hintFor([]byte(hintSource), mutation.Mutant{Type: "mystery", Original: "a", Mutated: "b"}, "F")
+	got := hintFor(newSourceReader([]byte(hintSource)), mutation.Mutant{Type: "mystery", Original: "a", Mutated: "b"}, "F")
 
 	if got.change != "`a` became `b`." || got.missing != "no test checks this change." {
 		t.Errorf("hintFor = %+v", got)
@@ -265,7 +265,7 @@ func TestHintFor_UnreadableNodeFallsBackToThePair(t *testing.T) {
 	// The offsets point nowhere: the kind is known, the source is not.
 	m := mutation.Mutant{Type: "arithmetic_binary", NodeType: "BinaryExpr", StartOffset: 5000, EndOffset: 5010, Original: "*", Mutated: "%"}
 
-	got := hintFor([]byte(hintSource), m, "F")
+	got := hintFor(newSourceReader([]byte(hintSource)), m, "F")
 
 	if got.change != "`*` became `%`." || got.missing != "no test checks this change." {
 		t.Errorf("hintFor = %+v", got)

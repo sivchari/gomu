@@ -35,7 +35,7 @@ func TestHintFor_AsksForNoValueThatCannotBe(t *testing.T) {
 
 		checked = true
 
-		got := hintFor([]byte(src), m, "f").missing
+		got := hintFor(newSourceReader([]byte(src)), m, "f").missing
 		if strings.Contains(got, "len(x) < 0") || !strings.Contains(got, "len(x) == 0") {
 			t.Errorf("missing = %q, want the case len(x) == 0 and none below zero", got)
 		}

@@ -410,18 +410,11 @@ func (t tally) counts() string {
 // then what that pass did not catch and this one did.
 func (wt *watcher) writeMutants(b *strings.Builder, t tally) {
 	isNew := func(r mutation.Result) bool { return wt.uncaught != nil && !wt.uncaught[r.Mutant.ID] }
-	sources := make(map[string][]byte)
+	readers := make(sourceReaders)
 
 	line := func(label string, r mutation.Result, mark string) {
 		m := r.Mutant
-
-		src, ok := sources[m.FilePath]
-		if !ok {
-			src, _ = os.ReadFile(m.FilePath)
-			sources[m.FilePath] = src
-		}
-
-		change := strings.TrimSuffix(hintFor(src, m, m.Function).change, ".")
+		change := strings.TrimSuffix(readers.hint(m).change, ".")
 		fmt.Fprintf(b, "  %-12s %s:%d  %s%s\n", label, results.Relative(wt.root, m.FilePath), m.Line, change, mark)
 	}
 
