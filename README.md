@@ -354,7 +354,9 @@ testdata/
   which it reads from the stack. A site passed from outside any test (an `init` function, `TestMain`, a goroutine no
   test is waiting for, a process a test started), or very often (4096 times), counts as reached by every test. If a
   site is passed from a subtest that a helper function writes, the stack does not say which test it belongs to, and the
-  package's tests are recorded one by one instead (`-v` says so). A mutant is run, in one process, against only the tests
+  package's tests are recorded one by one instead (`-v` says so). A test that does not pass when it is recorded so, as
+  one that needs another does not, is not chosen: it runs with all tests, against the mutants that the chosen ones leave
+  alive. A mutant is run, in one process, against only the tests
   that passed its site, in their usual order and stopping at the first failure; that test killed it (`killedBy` in
   the JSON report; `coveredBy` lists the tests that reach it). A mutant no test reaches is not run and is reported
   `NOT_COVERED`. It counts in the score as a survivor does, because code the tests do not run is code they do not
