@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -180,12 +181,49 @@ func directive(text string) bool {
 	return false
 }
 
+// outputComment matches the text of the comment that says what an example
+// prints, as "go test" reads it.
+var outputComment = regexp.MustCompile(`(?i)^[[:space:]]*(unordered )?output:`)
+
+// exampleOutput returns the output comment of fn, a function of file f, or ""
+// if it has none or cannot be an example. It is the last comment of the body,
+// if that one is an output comment at all.
+func exampleOutput(f *ast.File, fn *ast.FuncDecl) string {
+	if fn.Recv != nil || fn.Body == nil || !strings.HasPrefix(fn.Name.Name, "Example") {
+		return ""
+	}
+
+	var last *ast.CommentGroup
+
+	for _, group := range f.Comments {
+		if group.Pos() >= fn.Body.Pos() && group.End() <= fn.Body.End() {
+			last = group
+		}
+	}
+
+	if last == nil {
+		return ""
+	}
+
+	text := last.Text()
+
+	m := outputComment.FindStringSubmatchIndex(text)
+	if m == nil {
+		return ""
+	}
+
+	// Whether the lines may come in any order, and what is to be printed, less
+	// the space around it that "go test" does not compare.
+	return fmt.Sprintf("output %t %q", m[2] >= 0, strings.TrimSpace(text[m[1]:]))
+}
+
 // summarize parses src, the source of the Go file at path, and hashes it in
 // parts: every keyed function by itself, and the rest as the file's global part.
 //
-// A function's hash covers its declaration, its directives, and what the file
-// imports, since an import decides what a name in the function stands for.
-// Blank imports are in the global part: they run code no function names.
+// A function's hash covers its declaration, its directives, the output an
+// example is to print, and what the file imports, since an import decides what
+// a name in the function stands for. Blank imports are in the global part: they
+// run code no function names.
 func summarize(path string, src []byte) (*fileSummary, error) {
 	fset := token.NewFileSet()
 
@@ -296,6 +334,7 @@ func summarize(path string, src []byte) (*fileSummary, error) {
 			sorted := slices.Clone(directives[i])
 			slices.Sort(sorted)
 			fb.WriteString(strings.Join(sorted, "\n"))
+			fb.WriteString(exampleOutput(f, d))
 
 			h := sha256.Sum256(fb.Bytes())
 			sum.funcs[funcs[i].key] = append(sum.funcs[funcs[i].key], hex.EncodeToString(h[:]))

@@ -95,6 +95,32 @@ func TestSummarize_IgnoresCommentsAndLayout(t *testing.T) {
 	}
 }
 
+// go test compares what an example prints with its output comment, which is
+// therefore code of the example.
+func TestSummarize_TheOutputCommentOfAnExampleIsPartOfIt(t *testing.T) {
+	src := func(comment string) string {
+		return "package p\n\nimport \"fmt\"\n\nfunc ExampleF() {\n\tfmt.Println(1)\n\t" + comment + "\n}\n"
+	}
+	base := summary(t, src("// Output: 1"))
+
+	for name, comment := range map[string]string{
+		"another output":  "// Output: 2",
+		"unordered":       "// Unordered output: 1",
+		"on more lines":   "// Output:\n\t// 2",
+		"no output":       "",
+		"a remark after":  "// Output: 1\n\n\t// only the last comment counts",
+		"a block comment": "/* Output: 2 */",
+	} {
+		if got := summary(t, src(comment)); slices.Equal(got.funcs["ExampleF"], base.funcs["ExampleF"]) {
+			t.Errorf("%s did not change the example", name)
+		}
+	}
+
+	if got := summary(t, src("// Output:   1")); !slices.Equal(got.funcs["ExampleF"], base.funcs["ExampleF"]) {
+		t.Error("spaces around the output changed the example")
+	}
+}
+
 func TestSummarize_AFunctionChangeIsThatFunctions(t *testing.T) {
 	base := summary(t, hashSource)
 
