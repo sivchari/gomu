@@ -487,12 +487,13 @@ func second(y func() bool) (bool, bool) {
 //
 // A run is in one of three modes. With neither variable set, or with a value
 // of another build, Active is 0 and the original program runs. GOMU_ACTIVE is
-// "<nonce>:<id>[:<limit>]" and switches mutant id on; limit, if given, is how
-// many times the mutant's site may be passed before the process exits with
-// LoopExitCode. GOMU_RECORD is "<nonce>[!<below>]:<file>" and sets Active to -1,
-// which switches no mutant but writes down, in file, which sites the program
-// passes; with below, the first process ends after it wrote an A line of a key
-// below that:
+// "<nonce>:<id>[:<limit>[:<file>]]" and switches mutant id on; limit, if given,
+// is how many times the mutant's site may be passed before the process exits
+// with LoopExitCode, and file is made at the first pass, so that a run can say
+// whether it got to the mutant. GOMU_RECORD is "<nonce>[!<below>]:<file>" and
+// sets Active to -1, which switches no mutant but writes down, in file, which
+// sites the program passes; with below, the first process ends after it wrote an
+// A line of a key below that:
 //
 //	<pid> S                  the process started recording
 //	<pid> N <key> <count>    key has been passed count times, written at each
@@ -535,7 +536,9 @@ var Active = start()
 
 var (
 	limit, ticks int64
-	rec          *recorder
+	// reached is the file to make at the first pass of the mutant's site, or "".
+	reached string
+	rec     *recorder
 )
 
 func start() int {
@@ -571,6 +574,7 @@ func start() int {
 		return 0
 	}
 
+	lim, reached, _ = strings.Cut(lim, ":")
 	limit, _ = strconv.ParseInt(lim, 10, 64)
 
 	return i
@@ -586,7 +590,12 @@ func pass(key int) {
 		return
 	}
 
-	if n := atomic.AddInt64(&ticks, 1); limit > 0 && n > limit {
+	n := atomic.AddInt64(&ticks, 1)
+	if n == 1 && reached != "" {
+		_ = os.WriteFile(reached, nil, 0o600)
+	}
+
+	if limit > 0 && n > limit {
 		_, _ = os.Stderr.WriteString("%[3]s (" + strconv.FormatInt(n, 10) + " passes)\n")
 		os.Exit(%[4]d)
 	}
