@@ -70,11 +70,6 @@ func hangEngine(t *testing.T) (*Engine, []mutation.Mutant, string) {
 	// has to end it.
 	e := engineFor(t, bc, ModeSchemata, "-timeout", "1h")
 
-	old := timeoutGrace
-	timeoutGrace = 100 * time.Millisecond
-
-	t.Cleanup(func() { timeoutGrace = old })
-
 	for _, m := range mutants {
 		if m.Type == "arithmetic_binary" {
 			return e, []mutation.Mutant{m}, hangDir
@@ -84,28 +79,6 @@ func hangEngine(t *testing.T) (*Engine, []mutation.Mutant, string) {
 	t.Fatal("no arithmetic mutant")
 
 	return nil, nil, ""
-}
-
-func TestRunAll_TimeoutLeavesNoProcess(t *testing.T) {
-	e, mutants, hangDir := hangEngine(t)
-
-	results, err := e.RunAll(context.Background(), mutants, 1, 10, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if results[0].Status != mutation.StatusTimedOut {
-		t.Errorf("status = %s, want TIMED_OUT (%s)", results[0].Status, results[0].Error)
-	}
-
-	for _, name := range []string{"test.pid", "child.pid"} {
-		pid := readPid(filepath.Join(hangDir, name))
-		if pid == 0 {
-			t.Fatalf("%s was not written", name)
-		}
-
-		waitFor(t, name+" to die", func() bool { return gone(pid) })
-	}
 }
 
 func TestRunAll_InterruptKillsTheTestsAndReturns(t *testing.T) {

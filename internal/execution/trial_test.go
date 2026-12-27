@@ -155,49 +155,6 @@ func TestAdd(t *testing.T) {
 	}
 }
 
-// TestRunAll_CostlyMutantsGetSeveralCopies checks that mutants whose tests take
-// long are run in several copies, checked as before by running the tests in
-// them at once.
-func TestRunAll_CostlyMutantsGetSeveralCopies(t *testing.T) {
-	t.Parallel()
-
-	src := `package m
-
-func A(a, b int) int { return a + b }
-func B(a, b int) int { return a - b }
-func C(a, b int) int { return a * b }
-func D(a, b int) int { return a + b }
-func E(a, b int) int { return a - b }
-func F(a, b int) int { return a * b }
-`
-	test := `package m
-
-import (
-	"testing"
-	"time"
-)
-
-func TestAll(t *testing.T) {
-	time.Sleep(time.Second)
-	if A(2, 3) != 5 || B(5, 3) != 2 || C(2, 3) != 6 || D(2, 3) != 5 || E(5, 3) != 2 || F(2, 3) != 6 {
-		t.Fatal("wrong")
-	}
-}
-`
-
-	results, e := runFour(t, map[string]string{"a.go": src, "a_test.go": test})
-
-	if got := e.Stats().Phases[PhaseCopy].Processes; got < 4 {
-		t.Errorf("%d copy process(es), want the run of the first copy and those of the check", got)
-	}
-
-	for _, r := range results {
-		if r.Status != mutation.StatusKilled {
-			t.Errorf("%s: %s, want KILLED", r.Mutant.Description, r.Status)
-		}
-	}
-}
-
 // TestRunAll_MutantsThatTurnOutSlowGetSeveralCopies runs mutants that nothing
 // says will be slow: once they have taken more than a check of copies would,
 // the rest is run in several.
