@@ -52,14 +52,25 @@ const memoryFile = "0_gomu_memory.go"
 // is a timer and not a goroutine, so a test that counts goroutines does not see
 // it, and it reuses the timer, so a test that counts allocations does not
 // either.
+//
+// The runtime does not report a deadlock while any timer is set, so the timer
+// is let go once nothing has been allocated for a while, and set again after
+// the next collection, which a process that grows makes. A test that turns the
+// collector off and only then, after such a while, allocates without end is
+// left to the time limit.
 var memorySource = `
 import (
 	gomuos "os"
+	gomuruntime "runtime"
 	gomumetrics "runtime/metrics"
 	gomustrconv "strconv"
 	gomusync "sync"
 	gomutime "time"
 )
+
+// gomuCollected is never used, so that each collection finds it unused and
+// runs its finalizer. It holds a pointer to be allocated on its own.
+type gomuCollected struct{ _ *byte }
 
 var _ = gomuWatchMemory()
 
@@ -69,11 +80,16 @@ func gomuWatchMemory() (none struct{}) {
 		return
 	}
 
-	samples := []gomumetrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}}
+	samples := []gomumetrics.Sample{{Name: "/memory/classes/total:bytes"}, {Name: "/memory/classes/heap/released:bytes"}, {Name: "/gc/heap/allocs:bytes"}}
 
 	var (
 		mu    gomusync.Mutex
 		timer *gomutime.Timer
+		// armed is set while the timer is, and quiet counts the looks in a row
+		// that found nothing newly allocated.
+		armed     = true
+		quiet     int
+		allocated uint64
 	)
 
 	mu.Lock()
@@ -91,8 +107,31 @@ func gomuWatchMemory() (none struct{}) {
 			gomuos.Exit(` + strconv.Itoa(memoryExitCode) + `)
 		}
 
-		timer.Reset(20 * gomutime.Millisecond)
+		if n := samples[2].Value.Uint64(); n != allocated {
+			allocated, quiet = n, 0
+		} else {
+			quiet++
+		}
+
+		if armed = quiet < 5; armed {
+			timer.Reset(20 * gomutime.Millisecond)
+		}
 	})
+
+	var collected func(*gomuCollected)
+
+	collected = func(c *gomuCollected) {
+		mu.Lock()
+		if !armed {
+			armed, quiet = true, 0
+			timer.Reset(20 * gomutime.Millisecond)
+		}
+		mu.Unlock()
+
+		gomuruntime.SetFinalizer(c, collected)
+	}
+
+	gomuruntime.SetFinalizer(new(gomuCollected), collected)
 
 	return
 }

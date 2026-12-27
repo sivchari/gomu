@@ -665,4 +665,11 @@ func TestSelectedLimit_IsNeverMoreThanTheWholePackage(t *testing.T) {
 	if got := r.selectedLimit(&builtPlan{}, 12*time.Second); got != 30*time.Second {
 		t.Errorf("with no baseline limit, selectedLimit = %v, want the timeout", got)
 	}
+
+	// A process is killed at its limit, so what it takes before its first
+	// test comes on top.
+	plan.sel = &selection{startup: 3 * time.Second}
+	if got, want := r.selectedLimit(plan, 300*time.Millisecond), 6*time.Second; got != want {
+		t.Errorf("with a 3s start, selectedLimit(300ms) = %v, want %v", got, want)
+	}
 }

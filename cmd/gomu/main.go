@@ -437,13 +437,25 @@ func main() {
 	os.Exit(run())
 }
 
+// interruptSignals returns the signals that cancel a run. SIGHUP is left
+// alone where gomu was started ignoring it, as by nohup: asking to be told of
+// it would end that.
+func interruptSignals() []os.Signal {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+
+	return signals
+}
+
 // run executes the command line and returns the exit code, so that the
 // deferred stop runs before the process exits.
 func run() int {
 	// An interrupt cancels the run, which kills the test processes it started;
 	// they run in process groups of their own, so the terminal's Ctrl-C does
-	// not reach them.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// not reach them, and neither does its hangup.
+	ctx, stop := signal.NotifyContext(context.Background(), interruptSignals()...)
 	defer stop()
 
 	go func() {

@@ -302,9 +302,11 @@ of running tests), and `-args` (would break gomu's positional package argument).
 allowed.
 
 gomu's own time limit (see `--timeout`) still applies on top of any `-timeout`
-forwarded after `--`. Unless you forward a `-timeout`, `go test` is given `-timeout=<limit + 10s>`
-in place of its 10 minute default, so a test binary ends by itself even if gomu is killed with
-SIGKILL.
+forwarded after `--`. Unless you forward a `-timeout`, a test binary gets none: gomu kills it at
+its limit, and the timer of a test timeout would keep the Go runtime from noticing a deadlock. A
+package whose tests may ask for `t.Deadline` (they, or the packages of the module they import,
+name a `Deadline` method where a `*testing.T` could reach it, or they use `testscript` or
+`scripttest`) still gets one.
 
 With the default `schemata` engine the forwarded test flags are handed to the compiled test binary
 as `-test.*` flags (`-run X` becomes `-test.run=X`, `-shuffle on` a fixed seed). A flag that a test
@@ -409,8 +411,14 @@ testdata/
   only when the code is mutated is not foreseen: what it then writes through such a path goes to your tree, as with
   `go test`.
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
-  SIGINT or SIGTERM the group is killed with `SIGKILL`, children included (on Windows, with `taskkill /T`). A second
-  signal ends gomu at once. A process that leaves the group (`setsid`) is not reached.
+  SIGINT, SIGTERM or SIGHUP (unless gomu was started ignoring it, as by `nohup`) the group is killed with `SIGKILL`,
+  children included (on Windows, with `taskkill /T`). A second signal ends gomu at once. A process that leaves the group
+  (`setsid`) is not reached, and a gomu that is itself killed with `SIGKILL` leaves a test that loops running.
+- **A deadlock ends at once.** A mutant that removes an `Unlock`, a send or a `close` often leaves every goroutine
+  asleep. The Go runtime says so and the run ends, long before its limit; the mutant is `TIMED_OUT`, as it would have
+  been there, with `Test execution deadlocked` as its error. A deadlock the runtime cannot see (a timer is set, a
+  goroutine waits for a signal, the network or a child process, the tests ask for `t.Deadline`, or you forward a
+  `-timeout`) ends at the limit.
 - **Temporary files go with the run.** A killed test cannot remove its `t.TempDir()`, so each test process gets a new
   temporary directory (`TMPDIR`; `TMP` and `TEMP` on Windows) that is removed with everything in it when the process
   ends. It is made inside your temporary directory, except that `/tmp` stands in for the long per-user one of macOS.

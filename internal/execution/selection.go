@@ -822,9 +822,14 @@ func (rc *recorder) giveUp(reason string) {
 // selectedLimit returns how long a run of selected tests may take, which should
 // take took without a mutant (see selection.expected). A part of the tests
 // cannot need more than all of them, whose time without a mutant is known, so
-// that bounds the limit.
+// that bounds the limit. The process is given, on top, the time it takes to
+// reach its first test, which TestMain may make long.
 func (r *run) selectedLimit(plan *builtPlan, took time.Duration) time.Duration {
 	limit := r.limit(took)
+	if plan.sel != nil {
+		limit += plan.sel.startup
+	}
+
 	if plan.limit > 0 {
 		limit = min(limit, plan.limit)
 	}

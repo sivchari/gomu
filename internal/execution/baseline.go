@@ -44,6 +44,7 @@ func (e *Engine) ForgetPackages() {
 	defer e.checkMu.Unlock()
 
 	clear(e.checked)
+	e.deadlines.Clear()
 }
 
 // markPassed records that the tests of dir pass on the original code.
@@ -71,9 +72,9 @@ func failureKind(base mutation.Result) FailureKind {
 	switch {
 	case base.Status == mutation.StatusTimedOut && base.Error == ErrorMemoryLimit:
 		return FailureMemory
-	case base.Status == mutation.StatusTimedOut:
+	case base.Status == mutation.StatusTimedOut && base.Error != errDeadlock:
 		return FailureTimeout
-	case base.Status == mutation.StatusKilled:
+	case base.Status == mutation.StatusKilled, base.Error == errDeadlock:
 		return FailureTests
 	case isTestBinaryFailure(base.Output):
 		return FailureBuild
