@@ -116,6 +116,9 @@ type selection struct {
 	// recordedTogether is set when the units ran in one process, so that it is
 	// not known that each of them passes alone.
 	recordedTogether bool
+	// failedTogether names the tests that failed in the run that was to record
+	// all units together.
+	failedTogether []string
 	// ran is what -test.v says each unit took in the baseline, without
 	// recording; it is set where the units were recorded one by one.
 	ran map[string]time.Duration
@@ -507,6 +510,8 @@ type recorder struct {
 	failed string
 	left   atomic.Int64
 	done   func(*selection)
+	// failedTogether is what the selection gets as failedTogether.
+	failedTogether []string
 }
 
 // recordThen records which sites each test of g passes, and then calls done,
@@ -576,6 +581,10 @@ func (rc *recorder) together(names []string) (*selection, string) {
 	}
 
 	rc.plan.noteUnchanged(file, res)
+
+	for _, m := range failedTest.FindAllStringSubmatch(res.Output, -1) {
+		rc.failedTogether = append(rc.failedTogether, m[1])
+	}
 
 	return rc.read(names, file, res)
 }
@@ -823,6 +832,7 @@ func (rc *recorder) finish() {
 
 	sel := newSelection(units, records)
 	sel.ran, sel.startup, sel.unrecorded = rc.plan.ran, rc.startup, unrecorded
+	sel.failedTogether = rc.failedTogether
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
 
 	rc.done(sel)
@@ -974,7 +984,7 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	if run.Status == mutation.StatusKilled {
 		run.KilledBy = killer(names, run.Output)
 
-		if sel.recordedTogether && !r.passAlone(g, plan, run.KilledBy, names) {
+		if !r.standsAlone(g, plan, run.KilledBy, names) {
 			return r.runEverything(g, plan, run, id)
 		}
 	}
@@ -1024,7 +1034,7 @@ func (r *run) quickFirst(g *pkgRun, plan *builtPlan, id, key int, result mutatio
 		if run.Status == mutation.StatusKilled {
 			run.KilledBy = killer(names, run.Output)
 
-			if sel.recordedTogether && !r.passAlone(g, plan, run.KilledBy, names) {
+			if !r.standsAlone(g, plan, run.KilledBy, names) {
 				return r.runEverything(g, plan, run, id), spent, true
 			}
 		}
@@ -1105,13 +1115,26 @@ func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutati
 	run.Functions = result.Functions
 	run.KilledBy = prior
 
-	if sel.recordedTogether && !r.passAlone(g, plan, prior, names) {
+	if !r.standsAlone(g, plan, prior, names) {
 		return r.runEverything(g, plan, run, id), true
 	}
 
 	r.e.stats.killerFirst.Add(1)
 
 	return run, true
+}
+
+// standsAlone reports whether a kill by the test killer, or by one of names if
+// none is named, holds without a run of every test. A test that failed where all
+// were recorded together does not always pass, whatever one run of it says, and
+// one that was only recorded together has yet to show that it passes alone.
+func (r *run) standsAlone(g *pkgRun, plan *builtPlan, killer string, names []string) bool {
+	failed := func(name string) bool { return slices.Contains(plan.sel.failedTogether, name) }
+	if failed(killer) || killer == "" && slices.ContainsFunc(names, failed) {
+		return false
+	}
+
+	return !plan.sel.recordedTogether || r.passAlone(g, plan, killer, names)
 }
 
 // passAlone reports whether the test that killed a mutant, or every test that
