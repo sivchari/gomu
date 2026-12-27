@@ -577,6 +577,10 @@ func (e *Engine) Run(ctx context.Context, path string, opts *RunOptions) error {
 // "./..." every package below it, and without patterns the whole module.
 // All of them must belong to one module.
 func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOptions) error {
+	// Also where it ends before anything runs. An engine that is used again
+	// makes anew what it needs.
+	defer func() { _ = e.executor.Close() }()
+
 	// The run adjusts its own copy of the options.
 	ownOpts := *e.setDefaultOptions(opts)
 	opts = &ownOpts

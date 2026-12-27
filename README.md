@@ -395,6 +395,12 @@ testdata/
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
   SIGINT or SIGTERM the group is killed with `SIGKILL`, children included (on Windows, with `taskkill /T`). A second
   signal ends gomu at once. A process that leaves the group (`setsid`) is not reached.
+- **Temporary files go with the run.** A killed test cannot remove its `t.TempDir()`, so each test process gets a new
+  temporary directory (`TMPDIR`; `TMP` and `TEMP` on Windows) that is removed with everything in it when the process
+  ends. It is made inside your temporary directory, except that `/tmp` stands in for the long per-user one of macOS.
+  Where the path would exceed 64 bytes, which leaves a test little room for a unix socket, tests keep your directory
+  and what they leave stays there. A gomu that was itself killed is cleaned up after by the next one that the same user
+  starts.
 - **The memory of each test process is bounded.** A file that exists only in the build overlay makes a test binary with
   a mutant on exit once the Go runtime holds more than 1 GiB. The baseline is bounded too, and repeated with a higher
   bound if the original tests need more: mutants get four times the bound under which the original passed (1, 4, 16 or

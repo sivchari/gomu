@@ -40,6 +40,9 @@ type binaryRun struct {
 	memory int64
 	// protectGitIndex keeps the tests from refreshing the Git index.
 	protectGitIndex bool
+	// temp gives the process a temporary directory of its own; nil leaves it
+	// the one of gomu.
+	temp *testTemp
 }
 
 // runTestBinary executes the test binary and reports how the mutant fared the
@@ -66,9 +69,12 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 		defer cancel()
 	}
 
+	tempEnv, removeTemp := run.temp.env()
+	defer removeTemp()
+
 	cmd := exec.CommandContext(runCtx, run.bin, args...)
 	cmd.Dir = run.dir
-	cmd.Env = testEnv(run.dir, run.active, run.record)
+	cmd.Env = append(testEnv(run.dir, run.active, run.record), tempEnv...)
 
 	if run.protectGitIndex {
 		cmd.Env = append(cmd.Env, buildflags.ProtectGitIndexEnv)

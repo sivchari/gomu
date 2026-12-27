@@ -21,6 +21,7 @@ import (
 	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/tempdir"
 	"github.com/sivchari/gomu/internal/timing"
 )
 
@@ -53,6 +54,8 @@ type Engine struct {
 	// may decide alone (see SetBaselineOptional).
 	baselineOptional map[string]bool
 	copies           copies
+	// temp holds the temporary directories of the test processes.
+	temp testTemp
 	// gate bounds the memory of the test processes that run at once.
 	gate *memoryGate
 	// timing records where the time of a run goes; nil records nothing.
@@ -70,8 +73,15 @@ type Engine struct {
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
 }
 
-// New creates a new execution engine.
+// New creates a new execution engine, and removes what a gomu that was killed
+// left in the temporary directory.
 func New() (*Engine, error) {
+	tempdir.Sweep(os.TempDir())
+
+	if parent := testTempParent(); parent != os.TempDir() {
+		tempdir.Sweep(parent)
+	}
+
 	overlay, err := NewOverlayMutator()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create overlay mutator: %w", err)
@@ -123,11 +133,13 @@ func (e *Engine) SetTiming(r *timing.Recorder) {
 func (e *Engine) Close() error {
 	e.removeCopies()
 
+	err := e.temp.remove()
+
 	if e.overlay != nil {
-		return e.overlay.Cleanup()
+		err = errors.Join(e.overlay.Cleanup(), err)
 	}
 
-	return nil
+	return err
 }
 
 // RunMutations executes tests for all mutants in parallel.
@@ -381,6 +393,7 @@ func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage stri
 				timeout:    timeout,
 				ownTimeout: buildflags.HasTestFlag(e.testArgs, "timeout"),
 				memory:     e.memoryBound(dir),
+				temp:       &e.temp,
 			})
 		})
 		result.Engine = string(ModeOverlay)
@@ -489,8 +502,11 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 		args = slices.Insert(slices.Clone(args), 1, "-timeout="+(timeout+testTimeoutMargin).String())
 	}
 
+	tempEnv, removeTemp := e.temp.env()
+	defer removeTemp()
+
 	cmd := e.goCommand(ctx, dir, args)
-	cmd.Env = append(cmd.Env, env...)
+	cmd.Env = append(append(cmd.Env, env...), tempEnv...)
 
 	start := time.Now()
 	output, err := cmd.CombinedOutput()

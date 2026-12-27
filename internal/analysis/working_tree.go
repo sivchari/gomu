@@ -11,6 +11,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/sivchari/gomu/internal/tempdir"
 )
 
 // Use the index only for path discovery. A staged deletion may already have
@@ -238,11 +240,14 @@ func matchesBlob(id string, src []byte) bool {
 func diffWorkingSource(before, after []byte) ([]LineRange, error) {
 	// Neutral paths keep repository clean filters and attributes from changing
 	// the physical lines that the Go parser sees.
-	dir, err := os.MkdirTemp("", "gomu-diff-*")
+	held, err := tempdir.New("", "gomu-diff-*")
 	if err != nil {
 		return nil, fmt.Errorf("create diff directory: %w", err)
 	}
-	defer os.RemoveAll(dir)
+
+	defer func() { _ = held.Remove() }()
+
+	dir := held.Path
 
 	if err := os.WriteFile(filepath.Join(dir, "source"), after, 0600); err != nil {
 		return nil, fmt.Errorf("write diff input: %w", err)
