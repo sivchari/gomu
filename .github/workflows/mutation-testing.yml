@@ -3,8 +3,11 @@ name: Mutation Testing
 on:
   pull_request:
     branches: [main]
-  push:
-    branches: [main]
+
+# A newer push replaces the run of an older one, which keeps what it found.
+concurrency:
+  group: mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   mutation-part:
@@ -32,7 +35,7 @@ jobs:
         go build -C "$RUNNER_TEMP/base" -buildvcs=false -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       env:
-        BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        BASE: ${{ github.event.pull_request.base.sha }}
         GOMODCACHE: ${{ runner.temp }}/gomod
         GOCACHE: ${{ runner.temp }}/gocache
 
@@ -71,7 +74,7 @@ jobs:
         git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
         go build -C "$RUNNER_TEMP/base" -buildvcs=false -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
       env:
-        BASE: ${{ github.event.pull_request.base.sha || github.sha }}
+        BASE: ${{ github.event.pull_request.base.sha }}
 
     - name: Download the reports of the parts
       uses: actions/download-artifact@v4
