@@ -73,6 +73,7 @@ type Engine struct {
 	// reads holds what the passing runs of the tests of packages read (see
 	// Reads).
 	reads   map[string]analysis.TestReads
+	seen    map[string]*seen // by package directory, guarded by checkMu
 	checkMu sync.Mutex
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
@@ -100,6 +101,7 @@ func New() (*Engine, error) {
 		selectTests: true,
 		checked:     make(map[string]*PackageFailure),
 		reads:       make(map[string]analysis.TestReads),
+		seen:        make(map[string]*seen),
 		gate:        newMemoryGate(physicalMemory()),
 	}, nil
 }
@@ -338,7 +340,7 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 
 	switch {
 	case s != nil && s.pool != nil && ok:
-		result = e.testInCopy(parent, dir, overlayPath, mutCtx.MutantDir, args, timeout)
+		result = e.testInCopy(parent, dir, overlayPath, mutCtx.MutantDir, e.leaveOut(dir, "-test.skip=", args), timeout)
 	case s != nil:
 		release := s.acquire()
 		defer release()
@@ -348,7 +350,7 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 		defer e.gate.acquire(e.memoryBound(dir))()
 		defer e.timing.Start("go test mutant")()
 
-		result = e.goTest(parent, dir, goTestArgs(overlayPath, e.testArgs), timeout, env...)
+		result = e.goTest(parent, dir, goTestArgs(overlayPath, e.leaveOut(dir, "-skip=", e.testArgs)), timeout, env...)
 	}
 
 	result.Mutant = mutant

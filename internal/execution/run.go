@@ -84,6 +84,12 @@ type phaseCounter struct{ runs, nanos atomic.Int64 }
 
 // runBinary runs a test binary and counts the process in phase.
 func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
+	// Only where a mutant is judged: the runs without one find out how the
+	// tests behave, and the recording ones which mutants each of them runs.
+	if phase == PhaseMutants || phase == PhaseAlone {
+		b.args = r.e.leaveOut(b.dir, "-test.skip=", b.args)
+	}
+
 	start := time.Now()
 	b.protectGitIndex = r.e.protectGitIndex
 	b.temp = &r.e.temp
@@ -413,6 +419,7 @@ type run struct {
 
 // finish records the result of mutant i.
 func (r *run) finish(i int, result mutation.Result) {
+	result = r.e.judged(result)
 	r.results[i] = result
 
 	if r.onResult != nil {
@@ -540,10 +547,17 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	}
 
 	base := r.runGoBaseline(g)
+	r.e.observe(g.dir, base, true)
+
+	took, unreliable := r.e.passedElsewhere(g.dir, base)
 
 	switch {
-	case base.Status == mutation.StatusSurvived:
-		g.goLimit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+	case base.Status == mutation.StatusSurvived, unreliable:
+		if !unreliable {
+			took = time.Duration(base.ExecutionTime) * time.Millisecond
+		}
+
+		g.goLimit = r.limit(took)
 		r.e.MarkPassed(g.dir)
 		r.probeBuilt(g)
 
@@ -604,7 +618,7 @@ func (r *run) probeBuilt(g *pkgRun) {
 	unmutated := binaryRun{
 		bin:        bin,
 		dir:        g.dir,
-		args:       append(args, "-test.v"),
+		args:       r.e.leaveOut(g.dir, "-test.skip=", append(args, "-test.v")),
 		timeout:    time.Duration(r.timeout) * time.Second,
 		ownTimeout: buildflags.HasTestFlag(r.e.testArgs, "timeout"),
 	}
@@ -634,7 +648,7 @@ func (r *run) runGoBaseline(g *pkgRun) mutation.Result {
 		args = append(args, "-overlay="+overlayPath)
 	}
 
-	args = append(append(args, r.e.testArgs...), ".")
+	args = append(append(args, r.e.leaveOut(g.dir, "-skip=", r.e.testArgs)...), ".")
 
 	return r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
 		// Tests that run one process at a time do so here too.
@@ -818,6 +832,10 @@ func (r *run) build(g *pkgRun) {
 	}
 
 	next = func(base mutation.Result) {
+		if base.Status != mutation.StatusSurvived {
+			r.e.explainBuild(g.dir, base)
+		}
+
 		switch {
 		case base.Status == mutation.StatusSurvived:
 			r.dispatch(g, plan, planErr, viable, other, reasons)
@@ -1281,6 +1299,11 @@ func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original f
 
 		r.e.stats.phases[PhaseCopy].runs.Add(1)
 		r.e.stats.phases[PhaseCopy].nanos.Add(int64(time.Since(start)))
+
+		// Not for the original build, whose passes say nothing of this one.
+		if run.active != "" {
+			r.e.observe(at, res, false)
+		}
 
 		storeMax(slowest, res.ExecutionTime)
 

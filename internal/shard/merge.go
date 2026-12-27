@@ -121,6 +121,13 @@ func Combine(reports []Report) (*report.Summary, *report.Part, error) {
 				sum.PackageFailures = append(sum.PackageFailures, f)
 			}
 		}
+
+		for _, u := range s.UnreliableTests {
+			same := func(v report.UnreliableTest) bool { return v.Package == u.Package && v.Test == u.Test }
+			if !slices.ContainsFunc(sum.UnreliableTests, same) {
+				sum.UnreliableTests = append(sum.UnreliableTests, u)
+			}
+		}
 	}
 
 	if err := checkMutants(sum.Results, &whole); err != nil {

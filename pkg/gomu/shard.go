@@ -156,6 +156,7 @@ func (e *Engine) concludePart(summary *report.Summary, part *report.Part, failur
 	}
 
 	writePackageFailures(os.Stdout, summary.PackageFailures)
+	writeUnreliableTests(os.Stdout, summary.UnreliableTests)
 	e.timing.Write(os.Stdout, opts.Workers)
 	fmt.Println(partLine(opts))
 

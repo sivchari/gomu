@@ -400,6 +400,11 @@ testdata/
   baseline's duration sets the time limit of the mutants. There is one other case without a baseline: a package whose
   mutants are all killed again by the tests that killed them before. Only those tests run then, so another test of the
   package that fails without any mutation is not reported by that run.
+- **A test that fails only sometimes judges nothing.** A test that failed in one of these runs without a mutant and
+  passed in another is left out of the package's mutant runs, instead of failing the package or counting as a kill.
+  gomu names it at the end and in `unreliableTests` of the JSON report; a survivor it runs lists it in `leftOut`, a
+  mutant only it runs is an `ERROR`, and the exit code does not change. A test that only ever fails with mutants
+  running beside it is not noticed.
 - **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
   makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
   module (of the `go.work` directory, if one applies), made with `clonefile` or `FICLONE` where the file system has it

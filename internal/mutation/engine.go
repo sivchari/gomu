@@ -143,6 +143,9 @@ type Result struct {
 	// all tests whatever they cover, and, with StatusNotCovered, when no test
 	// reaches the code.
 	CoveredBy []string `json:"coveredBy,omitempty"`
+	// LeftOut lists the tests that run the code of a survivor and were not
+	// used to judge it, because they also fail without any mutation.
+	LeftOut []string `json:"leftOut,omitempty"`
 	// Functions are the keys (see analysis.FuncKey) of the functions of the
 	// package that the verdict depends on: the one that holds the mutant, and
 	// every function the tests that judged it entered. It is nil when that is
