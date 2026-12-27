@@ -660,6 +660,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	summary := e.buildSummary(analysisResults, outcome, start)
 	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
+	summary.UnreliableTests = unreliableTests(e.executor.Unreliable())
 
 	if opts.sharded() {
 		return e.concludePart(summary, outcome.part, e.executor.Failures(), opts, root)
@@ -688,6 +689,7 @@ func (e *Engine) judge(ctx context.Context, summary *report.Summary, outcome *ou
 	}
 
 	writePackageFailures(os.Stdout, summary.PackageFailures)
+	writeUnreliableTests(os.Stdout, summary.UnreliableTests)
 
 	gateErr := e.handleCIWorkflow(ctx, summary, opts)
 

@@ -180,6 +180,26 @@ func TestDiscardFailed(t *testing.T) {
 	}
 }
 
+// A test that a part left out is named in the combined report, once however
+// many parts left it out.
+func TestCombine_UnreliableTests(t *testing.T) {
+	reports := partsOfRun()
+	flaky := report.UnreliableTest{Package: "./x", Test: "TestFlaky"}
+	other := report.UnreliableTest{Package: "./y", Test: "TestFlaky"}
+
+	reports[0].Summary.UnreliableTests = []report.UnreliableTest{flaky}
+	reports[1].Summary.UnreliableTests = []report.UnreliableTest{flaky, other}
+
+	sum, _, err := Combine(reports)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(sum.UnreliableTests, []report.UnreliableTest{flaky, other}) {
+		t.Errorf("left out = %+v", sum.UnreliableTests)
+	}
+}
+
 // The tests of a package that fail in one part say nothing about its mutants in
 // any part, as on one machine.
 func TestCombine_FailedPackage(t *testing.T) {

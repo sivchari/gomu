@@ -52,6 +52,7 @@ func (e *Engine) ForgetPackages() {
 
 	clear(e.checked)
 	clear(e.reads)
+	clear(e.seen)
 	e.deadlines.Clear()
 }
 

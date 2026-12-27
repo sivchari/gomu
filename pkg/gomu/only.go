@@ -151,6 +151,7 @@ func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) 
 
 	failures := packageFailures(e.executor.Failures(), opts.Timeout)
 	writePackageFailures(os.Stdout, failures)
+	writeUnreliableTests(os.Stdout, unreliableTests(e.executor.Unreliable()))
 
 	if failed := packagesError(failures); failed != nil {
 		return failed

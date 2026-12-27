@@ -91,8 +91,10 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 		run: func(dir string) mutation.Result {
 			inCopy := unmutated
 			inCopy.dir = dir
+			res := r.runBinary(PhaseCopy, inCopy)
+			r.e.observe(g.dir, res, false)
 
-			return r.runBinary(PhaseCopy, inCopy)
+			return res
 		},
 	}
 
@@ -267,6 +269,7 @@ func (r *run) inSource(g *pkgRun, unmutated binaryRun) mutation.Result {
 
 		return r.runBinary(PhaseBaseline, bounded)
 	})
+	r.e.observe(g.dir, base, true)
 
 	if base.Status == mutation.StatusSurvived {
 		r.e.noteReads(g.dir, log, start)
@@ -325,7 +328,10 @@ func (r *run) checkCopies(g *pkgRun, plan *builtPlan) mutation.Result {
 	var slowest atomic.Int64
 
 	base := r.probe(g.dir, unmutated, &slowest, func() mutation.Result {
-		return r.runBinary(PhaseBaseline, unmutated)
+		res := r.runBinary(PhaseBaseline, unmutated)
+		r.e.observe(g.dir, res, true)
+
+		return res
 	})
 
 	if base.Status == mutation.StatusSurvived {

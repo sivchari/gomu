@@ -34,6 +34,8 @@ type Summary struct {
 	Version       string                 `json:"version,omitempty"`
 	// PackageFailures lists the packages that were left untested.
 	PackageFailures []PackageFailure `json:"packageFailures,omitempty"`
+	// UnreliableTests lists the tests that were not used to judge mutants.
+	UnreliableTests []UnreliableTest `json:"unreliableTests,omitempty"`
 	// Part is set in the report of one part of a split run, whose file names
 	// are relative to the module root.
 	Part *Part `json:"part,omitempty"`
@@ -45,6 +47,15 @@ type PackageFailure struct {
 	Package string `json:"package"`
 	Reason  string `json:"reason"`
 	// Output is the first lines that say what went wrong.
+	Output string `json:"output,omitempty"`
+}
+
+// UnreliableTest is a test that failed without any mutation in one run and
+// passed so in another.
+type UnreliableTest struct {
+	Package string `json:"package"`
+	Test    string `json:"test"`
+	// Output is the first lines of the output of a run it failed in.
 	Output string `json:"output,omitempty"`
 }
 

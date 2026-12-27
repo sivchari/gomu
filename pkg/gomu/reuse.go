@@ -372,6 +372,12 @@ func (e *Engine) inputHasher(opts *RunOptions, scope string) (*analysis.InputHas
 	return e.hasher, nil
 }
 
+// storable reports whether a later run may take r over. A survivor judged
+// without a test that could not be trusted may not be one another time.
+func storable(r mutation.Result) bool {
+	return results.Reusable(r.Status) && len(r.LeftOut) == 0
+}
+
 // packageEntries returns the entries that store the verdicts of the mutants of
 // p, which have all been decided. A verdict taken over from the store is kept
 // as it was, with the position of its mutant as it is now.
@@ -385,7 +391,7 @@ func (plan *reusePlan) packageEntries(p *packageRun, root string) []results.Entr
 			continue
 		}
 
-		if r := plan.results[i]; results.Reusable(r.Status) {
+		if r := plan.results[i]; storable(r) {
 			entry := newEntry(root, r, p.inputs)
 			entry.MinimalSet = !plan.allMutants
 			entries = append(entries, entry)
@@ -455,7 +461,7 @@ func (e *Engine) notePassed(p *packageRun, root string) bool {
 	pkg := results.Relative(root, p.dir)
 	before, now := e.store.Passed(pkg), results.Passed{}
 
-	if p.inputs != nil && e.executor.Failure(p.dir) == nil {
+	if p.inputs != nil && e.executor.Failure(p.dir) == nil && len(e.executor.UnreliableIn(p.dir)) == 0 {
 		if reads, ran := e.executor.Reads(p.dir); ran {
 			now = results.Passed{Inputs: p.inputs.Whole, Reads: reads}
 		} else if before.Inputs == p.inputs.Whole {
@@ -503,7 +509,7 @@ func (e *Engine) putPackage(p *packageRun, plan *reusePlan, root string) {
 // storeVerdict writes the verdict of one mutant of p to disk, so that it is
 // kept although the run may not get to the end of the package.
 func (e *Engine) storeVerdict(p *packageRun, plan *reusePlan, r mutation.Result, root string, verbose bool) {
-	if e.store == nil || p.inputs == nil || !results.Reusable(r.Status) || e.failedOf(r.Mutant.FilePath) {
+	if e.store == nil || p.inputs == nil || !storable(r) || e.failedOf(r.Mutant.FilePath) {
 		return
 	}
 
