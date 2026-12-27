@@ -54,11 +54,11 @@ func shorten(s string) string {
 	return string(r[:maxHintText-3]) + "..."
 }
 
-// hintFor describes mutant m, whose code is in src, in plain English. function
+// hintFor describes mutant m, whose code r has read, in plain English. function
 // is the function that holds it. A mutant of a kind that is not known, or whose
 // code cannot be read, gets a hint that only names what it changes.
-func hintFor(src []byte, m mutation.Mutant, function string) hint {
-	r := newSourceReader(src, m)
+func hintFor(r *sourceReader, m mutation.Mutant, function string) hint {
+	r.node = r.nodes[nodeID{m.StartOffset, m.EndOffset, m.NodeType}]
 
 	if h, ok := r.describe(m, function); ok {
 		return h
@@ -73,7 +73,7 @@ func hintFor(src []byte, m mutation.Mutant, function string) hint {
 // describeUndetected sets Change of every result that the tests did not catch,
 // in the words of Survivors, from the source of its file.
 func describeUndetected(results []mutation.Result) {
-	sources := make(map[string][]byte)
+	readers := make(sourceReaders)
 
 	for i := range results {
 		r := &results[i]
@@ -81,33 +81,48 @@ func describeUndetected(results []mutation.Result) {
 			continue
 		}
 
-		src, ok := sources[r.Mutant.FilePath]
-		if !ok {
-			// A file that cannot be read leaves a hint that names what the
-			// mutant changes.
-			src, _ = os.ReadFile(r.Mutant.FilePath)
-			sources[r.Mutant.FilePath] = src
-		}
-
-		r.Change = hintFor(src, r.Mutant, r.Mutant.Function).change
+		r.Change = readers.hint(r.Mutant).change
 	}
 }
 
-// sourceReader gives the text of the code a mutant was made from.
+// sourceReaders reads and parses each file once for all of its mutants: doing
+// it for every mutant takes time that grows with the square of its size.
+type sourceReaders map[string]*sourceReader
+
+// hint is hintFor from the file of m.
+func (readers sourceReaders) hint(m mutation.Mutant) hint {
+	r, ok := readers[m.FilePath]
+	if !ok {
+		// A file that cannot be read leaves a hint that names what the mutant
+		// changes.
+		src, _ := os.ReadFile(m.FilePath)
+		r = newSourceReader(src)
+		readers[m.FilePath] = r
+	}
+
+	return hintFor(r, m, m.Function)
+}
+
+// sourceReader gives the text of the code the mutants of one file were made
+// from.
 type sourceReader struct {
-	src  []byte
-	base int
+	src   []byte
+	base  int
+	nodes map[nodeID]ast.Node
+	// node is the node of the mutant being described, nil if src has no such
+	// node.
 	node ast.Node
 }
 
-// newSourceReader parses src and finds the node of m in it. The node is nil
-// when src does not parse or has no such node.
-func newSourceReader(src []byte, m mutation.Mutant) *sourceReader {
-	r := &sourceReader{src: src}
+// nodeID names one node of a file, as a mutant does.
+type nodeID struct {
+	start, end int
+	nodeType   string
+}
 
-	if m.NodeType == "" {
-		return r
-	}
+// newSourceReader parses src. A src that does not parse has no nodes.
+func newSourceReader(src []byte) *sourceReader {
+	r := &sourceReader{src: src, nodes: make(map[nodeID]ast.Node)}
 
 	fset := token.NewFileSet()
 
@@ -120,15 +135,13 @@ func newSourceReader(src []byte, m mutation.Mutant) *sourceReader {
 	r.base = f.Base()
 
 	ast.Inspect(file, func(n ast.Node) bool {
-		if n == nil || r.node != nil {
+		if n == nil {
 			return false
 		}
 
-		if f.Offset(n.Pos()) == m.StartOffset && f.Offset(n.End()) == m.EndOffset &&
-			strings.TrimPrefix(fmt.Sprintf("%T", n), "*ast.") == m.NodeType {
-			r.node = n
-
-			return false
+		id := nodeID{f.Offset(n.Pos()), f.Offset(n.End()), strings.TrimPrefix(fmt.Sprintf("%T", n), "*ast.")}
+		if r.nodes[id] == nil {
+			r.nodes[id] = n
 		}
 
 		return true
