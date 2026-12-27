@@ -366,7 +366,8 @@ testdata/
   how long the selected tests take without one (ten times that, at least 2s). The mutants whose selected tests take
   longest run first, so that the run does not end waiting for one of them. A test that kills a mutant is run once alone with no mutant on; if it fails, it
   needed another test, and the mutant is run against every test instead. So is a mutant the selected tests leave alive
-  without one of them getting to it, as where a test only gets there after another. Where the selected tests take very different
+  without one of them getting to it, as where a test only gets there after another. A test that failed while all tests were
+  recorded together does not always pass, so each mutant it kills is run against every test too. Where the selected tests take very different
   times, the quick ones run first in processes of their own, so that a mutant they catch does not wait for a slow one;
   their failure counts only if they pass there without the mutant, and when they pass, all the selected tests still run
   together as above. So `killedBy` may name a quicker test than the first one in the usual order. A mutant that only
