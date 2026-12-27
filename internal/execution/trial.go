@@ -101,14 +101,7 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 		base, copied, recorded mutation.Result
 	)
 
-	wg.Go(func() {
-		base = r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
-			bounded := unmutated
-			bounded.memory = bound
-
-			return r.runBinary(PhaseBaseline, bounded)
-		})
-	})
+	wg.Go(func() { base = r.inSource(g, unmutated) })
 	wg.Go(func() { copied = p.run(filepath.Join(trees[0].Dir(), rel)) })
 	wg.Go(func() {
 		recording := rc.recordAllRun(file)
@@ -254,7 +247,32 @@ func (r *run) passed(g *pkgRun, plan *builtPlan, base mutation.Result, copied ti
 	plan.memory = r.e.memoryBound(g.dir)
 	plan.ran = durations(base.Output)
 
-	r.e.markPassed(g.dir)
+	r.e.MarkPassed(g.dir)
+}
+
+// testLogName starts the names of the files that the runs without a mutant log
+// what they read to.
+const testLogName = "testlog"
+
+// inSource runs unmutated, the tests of g with no mutant on, in the source
+// directory, and notes what they read when they pass.
+func (r *run) inSource(g *pkgRun, unmutated binaryRun) mutation.Result {
+	log := filepath.Join(g.stageDir, testLogName)
+	unmutated.args = append(slices.Clip(unmutated.args), "-test.testlogfile="+log)
+	start := time.Now()
+
+	base := r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+		bounded := unmutated
+		bounded.memory = bound
+
+		return r.runBinary(PhaseBaseline, bounded)
+	})
+
+	if base.Status == mutation.StatusSurvived {
+		r.e.noteReads(g.dir, log, start)
+	}
+
+	return base
 }
 
 // expectedSlack is how many times its budget a package's mutants may be expected

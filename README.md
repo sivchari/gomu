@@ -146,7 +146,7 @@ changes count, and a base that cannot be used is an error.
 | `--changed-lines` | `false` | Mutate only the lines added or modified since the base, not whole files (see [Mutation testing of changed lines](#mutation-testing-of-changed-lines)) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
 | `--base-sha` | | Base commit SHA for incremental analysis. Changed files are the ones committed between it and `HEAD`, computed with a tree diff, so no git history is needed; takes precedence over `--base-branch` |
-| `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant. The new results are still stored |
+| `--fresh` | `false` | Ignore the results stored in `.gomu/` and run every mutant and every package's tests. The new results are still stored |
 | `--shard` | | Run one part of the mutants, written `i/n` (see [Splitting a run over machines](#splitting-a-run-over-machines)) |
 | `--only` | | Run only the mutants with these IDs (repeatable or comma-separated), always afresh, and update only their stored results (see [Exit codes](#exit-codes)) |
 | `--output` | `console` | Output format (console, json, html, text) |
@@ -394,10 +394,9 @@ testdata/
   output, still tests the other packages, and exits 2 whatever the score and the threshold. If the tests pass on the
   original code but not with the mutants switched in, the package's mutants are built one by one instead. A package
   whose results are all reused is checked with a plain `go test`, so reused results never hide tests that stopped
-  passing; Go's test cache answers when nothing the tests read has changed, so this does not see changes outside what
-  that cache tracks, such as a service the tests call (`--fresh` runs everything). The baseline's duration sets the time
-  limit of the mutants. There is one case without a baseline: a package whose mutants are all killed again by the tests
-  that killed them before (see [Reusing results](#reusing-results)). Only those tests run then, so another test of the
+  passing, unless its tests already passed with just what is there now (see [Reusing results](#reusing-results)). The
+  baseline's duration sets the time limit of the mutants. There is one other case without a baseline: a package whose
+  mutants are all killed again by the tests that killed them before. Only those tests run then, so another test of the
   package that fails without any mutation is not reported by that run.
 - **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
   makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
@@ -795,8 +794,8 @@ that holds it. A later run takes the verdict over when
 
 So adding a function no test runs, editing a comment, or reformatting reruns nothing, and
 editing one function reruns the mutants whose tests enter it. Functions are hashed from
-their syntax, so comments and layout do not count. The hash of a function also covers the
-imports of its file.
+their syntax, so comments and layout do not count, except the `// Output:` comment of an
+example, which `go test` checks. The hash of a function also covers the imports of its file.
 
 The global inputs are everything that is not one function's: the package's type, constant
 and variable declarations (struct tags included), its `init` functions, the set of methods
@@ -818,9 +817,35 @@ package, and any change to it reruns them.
 `KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are reused; `ERROR` never
 is. A test run that is ended from outside (a `SIGKILL`, `SIGTERM`, `SIGINT` or `SIGHUP` that gomu
 did not send, say by the OOM killer or a CI runner) is an `ERROR`, not a kill, and runs again
-next time; Windows does not say that a process was ended this way. What cannot be seen is not part of the hashes: environment variables a test reads, and
-files it reads from outside the module or the package's `testdata`. Run with `--fresh` after
-changing those.
+next time; Windows does not say that a process was ended this way. What cannot be seen is not part of the hashes of
+a verdict: environment variables a test reads, services it calls, and files it reads that are
+not among those above, such as one beside `testdata` or outside the module. Run with `--fresh`
+after changing those.
+
+The tests of a package are not run again either, where nothing they were given has changed.
+gomu runs them without any mutation with `-test.testlogfile`, the log `go test` caches its
+results by, and stores with the results the hash of everything above, the environment variables
+and files the tests asked for, and a hash of their values. A later run that finds all of them as
+they were, and has no mutant of the package to run, leaves the tests alone and says so:
+
+```
+Did not rerun the tests of 3 package(s), unchanged since they passed
+```
+
+Files are compared by content, not by time, so a new checkout in CI finds them unchanged, and
+files outside the module count too. Not counted are the temporary directory gomu gives each test
+process, the Go build and module caches, `/dev`, `/proc`, `/sys` and `.gomu/`. The tests also
+run as before when the results do not say they passed, when they failed since, when only the
+killing tests ran (below), when a file they read was written while they ran (so tests that
+rewrite a file of the source tree run each time), when what they read is too much to hash (more
+than 10,000 names, a file over 64 MiB, 256 MiB in all), and with `-count` or `-shuffle` after
+`--`.
+
+As with Go's test cache, nothing is known of what a test is given some other way: the network,
+a database, the clock, and what the processes it starts read. A test that runs `go build`, git
+or its own binary is skipped although a file only that process reads has changed; the program
+it starts is watched, and so is the source of the package and what it imports. Run with
+`--fresh` after changing anything else.
 
 When a mutant has to run again, the test that killed it last time runs first, alone; if it
 fails again the mutant is killed without running the others. The name of that test is kept

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -362,5 +363,76 @@ func TestStore_AdoptTakesTheOtherAsAuthorityOnItsOwnMutants(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("entries = %v, want %v", got, want)
+	}
+}
+
+// What a run says about the tests of a package is kept, beside what another
+// process says about another.
+func TestStore_Passed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Dir, FileName)
+	open := func() *Store {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return s
+	}
+	save := func(s *Store) {
+		if err := s.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first, second := open(), open()
+	first.SetPassed("a", Passed{Inputs: "h1", Reads: analysis.TestReads{Env: []string{"HOME"}, Hash: "r"}})
+	second.SetPassed(".", Passed{Inputs: "h2"})
+	save(first)
+	save(second)
+
+	s := open()
+	if a := s.Passed("a"); a.Inputs != "h1" || !slices.Equal(a.Reads.Env, []string{"HOME"}) || a.Reads.Hash != "r" {
+		t.Errorf("passed a = %+v", a)
+	}
+
+	if s.Passed(".").Inputs != "h2" || s.Passed("b").Inputs != "" {
+		t.Errorf("passed . = %+v, b = %+v", s.Passed("."), s.Passed("b"))
+	}
+
+	// Verdicts that are saved leave it as it is.
+	s.Put([]Entry{entry("m", "a/a.go", mutation.StatusKilled)})
+	save(s)
+	s.SetPassed(".", Passed{})
+	save(s)
+
+	if s = open(); s.Passed("a").Inputs != "h1" || s.Passed(".").Inputs != "" {
+		t.Errorf("passed a = %+v, . = %+v, want h1 and none", s.Passed("a"), s.Passed("."))
+	}
+}
+
+func TestStore_AdoptPassed(t *testing.T) {
+	open := func(passed map[string]string) *Store {
+		s, err := Open(filepath.Join(t.TempDir(), FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for pkg, hash := range passed {
+			s.SetPassed(pkg, Passed{Inputs: hash})
+		}
+
+		return s
+	}
+
+	s := open(map[string]string{"own": "old", "own-silent": "new", "restored": "new"})
+
+	// The other ran mutants of own and own-silent, and says nothing of the
+	// tests of the latter. The rest it was given.
+	s.AdoptPassed(open(map[string]string{"own": "new", "restored": "old", "added": "h"}), []string{"own", "own-silent"})
+
+	for pkg, want := range map[string]string{"own": "new", "own-silent": "new", "restored": "new", "added": "h"} {
+		if got := s.Passed(pkg).Inputs; got != want {
+			t.Errorf("passed %s = %q, want %q", pkg, got, want)
+		}
 	}
 }

@@ -70,6 +70,10 @@ func read(path string) (storedFile, map[string]Entry, error) {
 		return file, nil, fmt.Errorf("failed to read the results: %w", err)
 	}
 
+	if file.Passed == nil {
+		file.Passed = make(map[string]Passed)
+	}
+
 	byID := make(map[string]Entry, len(file.Entries))
 	for _, e := range file.Entries {
 		byID[e.ID] = e

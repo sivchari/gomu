@@ -982,10 +982,21 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	e.refreshReused(plan, root, opts.Verbose)
 
+	if plan.reused > 0 && len(opts.Only) == 0 {
+		e.progress.print(func() { fmt.Fprintln(e.stdout(), reuseSummary(plan.reused, len(mutants))) })
+	}
+
 	e.progress.setPhase("running the tests without any mutation")
 
-	// Nothing that was reused hides tests that do not pass any more.
-	if err := e.checkPackages(ctx, plan.fullyReused(), opts); err != nil {
+	// Nothing that was reused hides tests that do not pass any more: they run
+	// unless they passed with just what is there now.
+	e.assumePassed(plan, opts, root)
+
+	err := e.checkPackages(ctx, plan.fullyReused(), opts)
+
+	e.recordPassed(plan, root, opts.Verbose)
+
+	if err != nil {
 		return &outcome{mutants: len(mutants)}, err
 	}
 
@@ -995,10 +1006,6 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		if r.Reused && r.Status == mutation.StatusKilled {
 			owner[i].killed.Add(1)
 		}
-	}
-
-	if plan.reused > 0 && len(opts.Only) == 0 {
-		e.progress.print(func() { fmt.Fprintln(e.stdout(), reuseSummary(plan.reused, len(mutants))) })
 	}
 
 	// A file whose mutants were all taken over from the last run has nothing
@@ -1023,7 +1030,11 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	// A package none of whose mutants got as far as a test run has had no
 	// baseline either.
-	if err := e.checkPackages(ctx, dirs.sorted(), opts); err != nil {
+	err = e.checkPackages(ctx, dirs.sorted(), opts)
+
+	e.recordPassed(plan, root, opts.Verbose)
+
+	if err != nil {
 		return &outcome{mutants: len(mutants)}, err
 	}
 

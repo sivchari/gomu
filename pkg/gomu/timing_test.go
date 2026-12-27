@@ -14,8 +14,10 @@ func TestRun_TimingListsWhatAReusedRunDoes(t *testing.T) {
 
 	setupChangedLinesRun(t, "return x + 2")
 
+	// With -count the tests run again although nothing changed.
 	opts := &RunOptions{
 		Workers: 1, Timeout: 60, Incremental: true, ChangedLines: true, BaseSHA: "HEAD~1", Verbose: true,
+		TestArgs: []string{"-count=1"},
 	}
 
 	if _, err := runChangedLinesEngine(t, opts); err != nil {

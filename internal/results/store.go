@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -152,6 +154,15 @@ func (e Entry) Result(m mutation.Mutant) mutation.Result {
 	}
 }
 
+// Passed is what the tests of a package last passed with, without any mutation.
+type Passed struct {
+	// Inputs is the hash of all of the package's inputs then
+	// (analysis.PackageInputs.Whole).
+	Inputs string `json:"inputs"`
+	// Reads is what the tests asked for that those do not cover.
+	Reads analysis.TestReads `json:"reads"`
+}
+
 // Store is the results file of a module, held in memory.
 type Store struct {
 	path string
@@ -160,20 +171,33 @@ type Store struct {
 	byID map[string]Entry
 	// allMutants is the mutant set of the last run that decided whole files.
 	allMutants bool
+	// passed is storedFile.Passed.
+	passed map[string]Passed
 	// changes is what was done since the last Save, which the next one applies
 	// to what is on disk then; setAll says that allMutants is part of it.
 	changes []change
 	setAll  bool
 }
 
-// change is one call of Replace, of Put (without files) or of Drop.
+// change is one call of Replace, of Put (without files), of Drop or of
+// SetPassed (with pkg, and without Inputs to forget).
 type change struct {
 	files   []string
 	entries []Entry
 	drop    []string
+	pkg     string
+	passed  Passed
 }
 
-func (c change) apply(byID map[string]Entry) {
+func (c change) apply(byID map[string]Entry, passed map[string]Passed) {
+	switch {
+	case c.pkg == "":
+	case c.passed.Inputs == "":
+		delete(passed, c.pkg)
+	default:
+		passed[c.pkg] = c.passed
+	}
+
 	for id, e := range byID {
 		if slices.Contains(c.files, e.File) {
 			delete(byID, id)
@@ -196,6 +220,9 @@ type storedFile struct {
 	// every replacement operator, not only the minimal set.
 	AllMutants bool    `json:"allMutants,omitempty"`
 	Entries    []Entry `json:"entries"`
+	// Passed maps a package directory, relative to the module root, to what its
+	// tests last passed with.
+	Passed map[string]Passed `json:"passed,omitempty"`
 }
 
 // Open reads the results file at path, and the verdicts of a run that did not
@@ -207,7 +234,7 @@ func Open(path string) (*Store, error) {
 
 	load := func() error {
 		file, byID, err := read(path)
-		s.allMutants, s.byID = file.AllMutants, byID
+		s.allMutants, s.byID, s.passed = file.AllMutants, byID, file.Passed
 
 		return err
 	}
@@ -322,11 +349,41 @@ func (s *Store) Adopt(other *Store, own []string) {
 	s.Drop(gone)
 }
 
+// Passed returns what the tests of the package in pkg, a directory relative to
+// the module root, last passed with; its Inputs are "" if nothing is recorded.
+func (s *Store) Passed(pkg string) Passed {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.passed[pkg]
+}
+
+// SetPassed records what the tests of the package in pkg passed with, or, for
+// a Passed without Inputs, forgets that they passed.
+func (s *Store) SetPassed(pkg string, passed Passed) {
+	s.record(change{pkg: pkg, passed: passed})
+}
+
+// AdoptPassed takes into s what other says of passed tests. For the packages in
+// own, whose mutants other decided, that replaces what s has; of the others s
+// gets what it does not have.
+func (s *Store) AdoptPassed(other *Store, own []string) {
+	other.mu.Lock()
+	passed := maps.Clone(other.passed)
+	other.mu.Unlock()
+
+	for pkg, p := range passed {
+		if s.Passed(pkg).Inputs == "" || slices.Contains(own, pkg) {
+			s.SetPassed(pkg, p)
+		}
+	}
+}
+
 func (s *Store) record(c change) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	c.apply(s.byID)
+	c.apply(s.byID, s.passed)
 	s.changes = append(s.changes, c)
 }
 
@@ -379,10 +436,10 @@ func (s *Store) Save() error {
 		}
 
 		for _, c := range s.changes {
-			c.apply(byID)
+			c.apply(byID, file.Passed)
 		}
 
-		s.byID = byID
+		s.byID, s.passed = byID, file.Passed
 
 		if !s.setAll {
 			s.allMutants = file.AllMutants
@@ -400,7 +457,9 @@ func (s *Store) Save() error {
 
 // writeLocked replaces the results file with what the store holds.
 func (s *Store) writeLocked(dir string) error {
-	data, err := json.MarshalIndent(storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked()}, "", " ")
+	file := storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked(), Passed: s.passed}
+
+	data, err := json.MarshalIndent(file, "", " ")
 	if err != nil {
 		return fmt.Errorf("failed to marshal the results: %w", err)
 	}
