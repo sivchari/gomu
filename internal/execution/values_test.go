@@ -284,10 +284,13 @@ func TestHandler(t *testing.T) {
 `
 
 // racySrc and racyTest have no race: the goroutine writes what Ready only reads
-// for its owner, which asks after the goroutine is done.
+// for its owner, which asks after the goroutine is done. A comparison, or a
+// mutant, that reads it for another races. The goroutine writes the value that
+// is already there, so that what such a mutant returns does not depend on when
+// it reads: only the race detector tells it from the original.
 const racySrc = `package m
 
-var shared int
+var shared = 1
 
 func Ready(owner bool) bool { return owner && shared > 0 }
 `
@@ -302,8 +305,8 @@ func TestReady(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		for i := 0; i < 100; i++ {
-			shared = i
+		for range 100 {
+			shared = 1
 		}
 	}()
 
