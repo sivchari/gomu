@@ -45,9 +45,8 @@ func TestCheap_OneAtATimeUpToThreeChecksOfCopies(t *testing.T) {
 		took []time.Duration // by mutant, see selectionOf
 		done []int
 		// alone are the mutants that are built on their own.
-		alone    []int
-		releases bool
-		want     bool
+		alone []int
+		want  bool
 	}{
 		"no mutant":                     {want: true},
 		"one as long as the check":      {took: []time.Duration{asCheck}, want: true},
@@ -60,7 +59,6 @@ func TestCheap_OneAtATimeUpToThreeChecksOfCopies(t *testing.T) {
 		"a costly one after a done one": {took: []time.Duration{0, time.Hour}, done: []int{0}},
 		"one built on its own":          {took: []time.Duration{0, 0}, alone: []int{1}},
 		"a done one built on its own":   {took: []time.Duration{0, 0}, alone: []int{1}, done: []int{1}, want: true},
-		"one likely to run to the end":  {took: []time.Duration{0}, releases: true},
 	}
 
 	for name, tt := range tests {
@@ -89,10 +87,6 @@ func TestCheap_OneAtATimeUpToThreeChecksOfCopies(t *testing.T) {
 
 			for _, k := range tt.alone {
 				delete(plan.ids, k)
-			}
-
-			if tt.releases {
-				r.mutants[0] = mutation.Mutant{Original: "mu.Unlock()"}
 			}
 
 			if got := r.cheap(g, plan); got != tt.want {

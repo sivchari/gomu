@@ -3,8 +3,6 @@ package execution
 import (
 	"testing"
 	"time"
-
-	"github.com/sivchari/gomu/internal/mutation"
 )
 
 func TestSelection_ExpectedIsTheTestsTimesAndTheLongestStart(t *testing.T) {
@@ -32,27 +30,5 @@ func TestSelection_ExpectedIsTheTestsTimesAndTheLongestStart(t *testing.T) {
 
 	if got, want := sel.expected(passes[:1]), 40*time.Millisecond; got != want {
 		t.Errorf("recorded together, expected = %v, want %v", got, want)
-	}
-}
-
-func TestReleases_IsCodeOthersWaitFor(t *testing.T) {
-	t.Parallel()
-
-	for _, tt := range []struct {
-		original, mutated string
-		want              bool
-	}{
-		{"defer mu.RUnlock()", "", true},
-		{"wg.Done()", "", true},
-		{"close(done)", "", true},
-		{"{\n\t<-ready\n}", "{}", true},
-		{"enclose(x)", "", false},
-		{"n++", "", false},
-		{"mu.Unlock()", "mu.Unlock()", false},
-		{"\"Unlock()\"", "\"\"", false},
-	} {
-		if got := releases(mutation.Mutant{Original: tt.original, Mutated: tt.mutated}); got != tt.want {
-			t.Errorf("releases(%q -> %q) = %v, want %v", tt.original, tt.mutated, got, tt.want)
-		}
 	}
 }

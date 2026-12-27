@@ -10,7 +10,6 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -1030,7 +1029,7 @@ func (r *run) switched(g *pkgRun, plan *builtPlan) []switched {
 
 		// One that survives without a run costs nothing.
 		if !r.unchanged(plan, i, id) {
-			m.cost = r.expectedCost(plan, i, key)
+			m.cost = expectedCost(plan, key)
 		}
 
 		out = append(out, m)
@@ -1060,35 +1059,14 @@ func (r *run) submitSwitched(g *pkgRun, plan *builtPlan, m switched, release fun
 // milliseconds, before its tests.
 const buildCost = 1500
 
-// expectedCost returns how long the run of the switched mutant i, whose site is
-// recorded as key, is expected to take, in milliseconds. It only orders the
-// runs.
-func (r *run) expectedCost(plan *builtPlan, i, key int) int64 {
-	var cost time.Duration
-
-	if plan.sel != nil {
-		passes := plan.sel.passes[key]
-		if len(passes) == 0 {
-			return 0
-		}
-
-		cost = plan.sel.expected(passes)
+// expectedCost returns how long the tests that pass the site recorded as key
+// are expected to take, in milliseconds, or 0 where that is not known.
+func expectedCost(plan *builtPlan, key int) int64 {
+	if plan.sel == nil || len(plan.sel.passes[key]) == 0 {
+		return 0
 	}
 
-	// One that takes away a release is likely to hang until its limit.
-	if releases(r.mutants[i]) {
-		cost += plan.limit
-	}
-
-	return cost.Milliseconds()
-}
-
-// release matches code whose absence is likely to make another wait for ever.
-var release = regexp.MustCompile(`\.(R?Unlock|Done)\(|\bclose\(|<-`)
-
-// releases reports whether m takes code away that others wait for.
-func releases(m mutation.Mutant) bool {
-	return release.MatchString(m.Original) && !release.MatchString(m.Mutated)
+	return plan.sel.expected(plan.sel.passes[key]).Milliseconds()
 }
 
 // builtPlan is a package built once.
