@@ -444,7 +444,10 @@ func (e *Engine) probe(ctx context.Context, dir string, workers int, original fu
 // like.
 func (p *probing) isolate(dir string, base mutation.Result, together bool) {
 	var reason string
+
 	if together {
+		p.e.explain(dir)
+
 		reason = "they fail when several run at once, although each runs in a copy of the module of its own"
 	} else {
 		reason = p.writesSource(base)
