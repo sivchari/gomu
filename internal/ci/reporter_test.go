@@ -45,15 +45,6 @@ func TestReporter_Generate(t *testing.T) {
 			},
 		},
 		{
-			name:         "HTML format",
-			format:       "html",
-			expectedFile: "mutation-report.html",
-			checkContent: func(content string) bool {
-				return strings.Contains(content, "<html>") &&
-					strings.Contains(content, "Mutation Testing Report")
-			},
-		},
-		{
 			name:         "Console format",
 			format:       "console",
 			expectedFile: "",
@@ -213,89 +204,6 @@ func TestReporter_generateJSONReport_ActionKeys(t *testing.T) {
 	}
 }
 
-func TestReporter_generateHTMLReport(t *testing.T) {
-	tests := []struct {
-		name          string
-		summary       *report.Summary
-		qualityResult *QualityGateResult
-	}{
-		{
-			name: "passed",
-			summary: &report.Summary{
-				TotalMutants:  100,
-				KilledMutants: 85,
-				Files: map[string]*report.FileReport{
-					"example.go": {
-						FilePath:      "example.go",
-						TotalMutants:  50,
-						KilledMutants: 45,
-						MutationScore: 90.0,
-					},
-				},
-			},
-			qualityResult: &QualityGateResult{
-				Pass:          true,
-				MutationScore: 85.0,
-				Reason:        "Mutation score meets minimum threshold",
-			},
-		},
-		{
-			name: "failed",
-			summary: &report.Summary{
-				TotalMutants:  100,
-				KilledMutants: 50,
-				Files: map[string]*report.FileReport{
-					"example.go": {
-						FilePath:      "example.go",
-						TotalMutants:  100,
-						KilledMutants: 50,
-						MutationScore: 50.0,
-					},
-				},
-			},
-			qualityResult: &QualityGateResult{
-				Pass:          false,
-				MutationScore: 50.0,
-				Reason:        "Mutation score below minimum threshold",
-			},
-		},
-		{
-			name: "nil_quality_gate",
-			summary: &report.Summary{
-				TotalMutants:  100,
-				KilledMutants: 85,
-				Files: map[string]*report.FileReport{
-					"example.go": {
-						FilePath:      "example.go",
-						TotalMutants:  50,
-						KilledMutants: 45,
-						MutationScore: 90.0,
-					},
-				},
-			},
-			qualityResult: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			tmpDir := t.TempDir()
-			reporter := NewReporter(tmpDir, "html")
-
-			if err := reporter.generateHTMLReport(tt.summary, tt.qualityResult); err != nil {
-				t.Fatalf("Failed to generate HTML report: %v", err)
-			}
-
-			content, err := os.ReadFile(filepath.Join(tmpDir, "mutation-report.html"))
-			if err != nil {
-				t.Fatalf("Failed to read HTML report: %v", err)
-			}
-
-			assertGolden(t, filepath.Join("testdata", "html", tt.name+".golden"), content)
-		})
-	}
-}
-
 func TestReporter_generateJSONReport_WithNilQualityGate(t *testing.T) {
 	tmpDir := t.TempDir()
 	reporter := NewReporter(tmpDir, "json")
@@ -385,61 +293,6 @@ func TestReporter_Generate_InvalidFormat(t *testing.T) {
 	}
 }
 
-func TestReporter_getScoreColor(t *testing.T) {
-	reporter := NewReporter("", "")
-
-	tests := []struct {
-		name     string
-		score    float64
-		expected string
-	}{
-		{
-			name:     "high score (>= 80)",
-			score:    85.0,
-			expected: "#28a745",
-		},
-		{
-			name:     "exact 80",
-			score:    80.0,
-			expected: "#28a745",
-		},
-		{
-			name:     "medium score (60-79)",
-			score:    70.0,
-			expected: "#ffc107",
-		},
-		{
-			name:     "exact 60",
-			score:    60.0,
-			expected: "#ffc107",
-		},
-		{
-			name:     "low score (< 60)",
-			score:    50.0,
-			expected: "#dc3545",
-		},
-		{
-			name:     "very low score",
-			score:    10.0,
-			expected: "#dc3545",
-		},
-		{
-			name:     "zero score",
-			score:    0.0,
-			expected: "#dc3545",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			color := reporter.getScoreColor(tt.score)
-			if color != tt.expected {
-				t.Errorf("Expected color %s for score %.1f, got %s", tt.expected, tt.score, color)
-			}
-		})
-	}
-}
-
 func TestReporter_generateJSONReport_WriteError(t *testing.T) {
 	// Use a directory that doesn't exist to trigger write error
 	reporter := NewReporter("/nonexistent/path", "json")
@@ -456,77 +309,5 @@ func TestReporter_generateJSONReport_WriteError(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "failed to write JSON report") {
 		t.Errorf("Expected error to contain 'failed to write JSON report', got: %v", err)
-	}
-}
-
-func TestReporter_generateHTMLReport_WriteError(t *testing.T) {
-	// Use a directory that doesn't exist to trigger write error
-	reporter := NewReporter("/nonexistent/path", "html")
-
-	summary := &report.Summary{
-		TotalMutants:  100,
-		KilledMutants: 85,
-		Files:         map[string]*report.FileReport{},
-	}
-
-	err := reporter.generateHTMLReport(summary, nil)
-	if err == nil {
-		t.Error("Expected error when writing to non-existent directory")
-	}
-
-	if !strings.Contains(err.Error(), "failed to write HTML report") {
-		t.Errorf("Expected error to contain 'failed to write HTML report', got: %v", err)
-	}
-}
-
-func TestReporter_generateHTMLReport_EdgeCases(t *testing.T) {
-	tmpDir := t.TempDir()
-	reporter := NewReporter(tmpDir, "html")
-
-	tests := []struct {
-		name    string
-		summary *report.Summary
-		quality *QualityGateResult
-	}{
-		{
-			name: "empty files map",
-			summary: &report.Summary{
-				TotalMutants:  0,
-				KilledMutants: 0,
-				Files:         map[string]*report.FileReport{},
-			},
-			quality: nil,
-		},
-		{
-			name: "file with zero mutants",
-			summary: &report.Summary{
-				TotalMutants:  0,
-				KilledMutants: 0,
-				Files: map[string]*report.FileReport{
-					"empty.go": {
-						FilePath:      "empty.go",
-						TotalMutants:  0,
-						KilledMutants: 0,
-						MutationScore: 0.0,
-					},
-				},
-			},
-			quality: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := reporter.generateHTMLReport(tt.summary, tt.quality)
-			if err != nil {
-				t.Fatalf("Failed to generate HTML report: %v", err)
-			}
-
-			// Verify file was created
-			reportPath := filepath.Join(tmpDir, "mutation-report.html")
-			if _, err := os.Stat(reportPath); os.IsNotExist(err) {
-				t.Error("Expected HTML report file to be created")
-			}
-		})
 	}
 }

@@ -164,44 +164,6 @@ func TestFormatPRComment_DisplaysRepoRelativePath(t *testing.T) {
 	}
 }
 
-func TestReporter_HTMLDisplaysRepoRelativePath(t *testing.T) {
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("Getwd: %v", err)
-	}
-
-	rel := filepath.Join("internal", "foo.go")
-	abs := filepath.Join(wd, rel)
-
-	summary := &report.Summary{
-		TotalMutants:  10,
-		KilledMutants: 8,
-		Files: map[string]*report.FileReport{
-			abs: {FilePath: abs, TotalMutants: 10, KilledMutants: 8, MutationScore: 80},
-		},
-	}
-	dir := t.TempDir()
-
-	if err := NewReporter(dir, "html").Generate(summary, nil); err != nil {
-		t.Fatalf("html Generate: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(dir, "mutation-report.html"))
-	if err != nil {
-		t.Fatalf("read html report: %v", err)
-	}
-
-	html := string(data)
-
-	if !strings.Contains(html, "<td>"+rel+"</td>") {
-		t.Errorf("expected repo-relative path %q in html report, got:\n%s", rel, html)
-	}
-
-	if strings.Contains(html, wd) {
-		t.Errorf("html report must not contain the absolute path %q, got:\n%s", wd, html)
-	}
-}
-
 func TestReporter_ScoreExcludesNotViableWithoutGate(t *testing.T) {
 	summary := notViableSummary()
 	dir := t.TempDir()
@@ -217,19 +179,6 @@ func TestReporter_ScoreExcludesNotViableWithoutGate(t *testing.T) {
 
 	if !strings.Contains(string(data), `"mutationScore": 39.66`) {
 		t.Errorf("json score must exclude not-viable mutants, got:\n%s", data)
-	}
-
-	if err := NewReporter(dir, "html").Generate(summary, nil); err != nil {
-		t.Fatalf("html Generate: %v", err)
-	}
-
-	html, err := os.ReadFile(filepath.Join(dir, "mutation-report.html"))
-	if err != nil {
-		t.Fatalf("read html report: %v", err)
-	}
-
-	if got := strings.Count(string(html), "39.7%"); got != 2 {
-		t.Errorf("html must show 39.7%% for the overall and the file score, found %d times:\n%s", got, html)
 	}
 }
 
@@ -389,35 +338,6 @@ func TestReporter_ScoreCountsErrorsAndTimeoutsWithoutGate(t *testing.T) {
 
 	if f := got.Files["internal/foo.go"]; f == nil || f.Errors != 2 || f.TimedOut != 1 {
 		t.Errorf("json file report must carry errors and timedOut, got %+v", f)
-	}
-
-	if err := NewReporter(dir, "html").Generate(summary, nil); err != nil {
-		t.Fatalf("html Generate: %v", err)
-	}
-
-	html, err := os.ReadFile(filepath.Join(dir, "mutation-report.html"))
-	if err != nil {
-		t.Fatalf("read html report: %v", err)
-	}
-
-	// foo.go: (5+1)/(10-1-2) = 85.7%; bar.go: (3+1)/7 = 57.1%; overall 71.4%.
-	for _, want := range []string{
-		"Overall Score: 71.4%",
-		"(killed + timed out) / (total - not viable - errors)",
-		"<p>Killed: 8</p>",
-		"<p>Timed out: 2</p>",
-		"<p>Not viable: 2</p>",
-		"<p>Errors: 4</p>",
-		"<th>Killed</th>",
-		"<th>Timed Out</th>",
-		"<th>Not Viable</th>",
-		"<th>Errors</th>",
-		"<td>10</td>\n            <td>5</td>\n            <td>1</td>\n            <td>1</td>\n            <td>2</td>\n            <td>85.7%</td>",
-		"<td>57.1%</td>",
-	} {
-		if !strings.Contains(string(html), want) {
-			t.Errorf("html report must contain %q, got:\n%s", want, html)
-		}
 	}
 }
 

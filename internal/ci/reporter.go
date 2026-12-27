@@ -75,8 +75,6 @@ func (r *Reporter) Generate(summary *report.Summary, qualityGate *QualityGateEva
 	switch r.outputFormat {
 	case "json":
 		return r.generateJSONReport(summary, qualityResult)
-	case "html":
-		return r.generateHTMLReport(summary, qualityResult)
 	case "console":
 		r.generateConsoleReport(summary, qualityResult)
 
@@ -84,15 +82,6 @@ func (r *Reporter) Generate(summary *report.Summary, qualityGate *QualityGateEva
 	default:
 		return r.generateJSONReport(summary, qualityResult)
 	}
-}
-
-// scoreText returns the score to display, or says that there is none.
-func scoreText(score float64, qualityResult *QualityGateResult) string {
-	if qualityResult != nil && qualityResult.NoScore {
-		return report.NoScoreText
-	}
-
-	return fmt.Sprintf("%.1f%%", score)
 }
 
 // fileScoreText returns the score of a file to display, or says that there is
@@ -156,116 +145,6 @@ func (r *Reporter) generateJSONReport(summary *report.Summary, qualityResult *Qu
 	return nil
 }
 
-// generateHTMLReport generates an HTML report.
-func (r *Reporter) generateHTMLReport(summary *report.Summary, qualityResult *QualityGateResult) error {
-	// Build file details HTML
-	fileDetailsHTML := ""
-
-	for _, file := range sortedFiles(summary.Files) {
-		score := report.MutationScore(report.ScoreInput{
-			Killed:    file.KilledMutants,
-			TimedOut:  file.TimedOut,
-			Total:     file.TotalMutants,
-			NotViable: file.NotViable,
-			Errors:    file.Errors,
-		})
-
-		fileDetailsHTML += fmt.Sprintf(`
-        <tr>
-            <td>%s</td>
-            <td>%d</td>
-            <td>%d</td>
-            <td>%d</td>
-            <td>%d</td>
-            <td>%d</td>
-            <td>%s</td>
-        </tr>`, displayPath(file.FilePath), file.TotalMutants, file.KilledMutants,
-			file.TimedOut, file.NotViable, file.Errors, fileScoreText(file, score))
-	}
-
-	var (
-		mutationScore     float64
-		qualityGateStatus string
-	)
-
-	if qualityResult != nil {
-		mutationScore = qualityResult.MutationScore
-		switch {
-		case qualityResult.Pass && qualityResult.NoScore:
-			qualityGateStatus = "SKIPPED"
-		case qualityResult.Pass:
-			qualityGateStatus = "PASSED"
-		default:
-			qualityGateStatus = fmt.Sprintf("FAILED - %s", qualityResult.Reason)
-		}
-	} else {
-		mutationScore = summaryScore(summary)
-		qualityGateStatus = noQualityGateMessage
-	}
-
-	html := fmt.Sprintf(`<!DOCTYPE html>
-<html>
-<head>
-    <title>Mutation Testing Report</title>
-    <style>
-        body { font-family: Arial, sans-serif; margin: 20px; }
-        .header { background: #f5f5f5; padding: 20px; border-radius: 5px; }
-        .score { font-size: 24px; font-weight: bold; color: %s; }
-        table { border-collapse: collapse; width: 100%%; margin-top: 20px; }
-        th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
-        th { background-color: #f2f2f2; }
-    </style>
-</head>
-<body>
-    <div class="header">
-        <h1>Mutation Testing Report</h1>
-        <div class="score">Overall Score: %s</div>
-        <p>Score formula: %s</p>
-        <p>Quality Gate: %s</p>
-    </div>
-    <h2>Summary</h2>
-    <p>Total Mutants: %d</p>
-    <p>Killed: %d</p>
-    <p>Timed out: %d</p>
-    <p>Not viable: %d</p>
-    <p>Errors: %d</p>
-    <p>Files Analyzed: %d</p>
-    <h2>File Details</h2>
-    <table>
-        <tr>
-            <th>File</th>
-            <th>Total Mutants</th>
-            <th>Killed</th>
-            <th>Timed Out</th>
-            <th>Not Viable</th>
-            <th>Errors</th>
-            <th>Score</th>
-        </tr>%s
-    </table>
-</body>
-</html>`,
-		r.getScoreColor(mutationScore),
-		scoreText(mutationScore, qualityResult),
-		report.ScoreFormula,
-		qualityGateStatus,
-		summary.TotalMutants,
-		summary.KilledMutants,
-		summary.Statistics.TimedOut,
-		summary.Statistics.NotViable,
-		summary.Statistics.Errors,
-		len(summary.Files),
-		fileDetailsHTML,
-	)
-
-	filename := filepath.Join(r.outputDir, "mutation-report.html")
-
-	if err := os.WriteFile(filename, []byte(html), 0644); err != nil {
-		return fmt.Errorf("failed to write HTML report: %w", err)
-	}
-
-	return nil
-}
-
 // generateConsoleReport prints a console report.
 func (r *Reporter) generateConsoleReport(summary *report.Summary, qualityResult *QualityGateResult) {
 	writeConsoleReport(os.Stdout, summary, qualityResult)
@@ -305,17 +184,4 @@ func writeConsoleReport(w io.Writer, summary *report.Summary, qualityResult *Qua
 	fmt.Fprintf(w, "Timed out: %d\n", summary.Statistics.TimedOut)
 	fmt.Fprintf(w, "Not viable: %d\n", summary.Statistics.NotViable)
 	fmt.Fprintf(w, "Errors: %d\n", summary.Statistics.Errors)
-}
-
-// getScoreColor returns color based on score.
-func (r *Reporter) getScoreColor(score float64) string {
-	if score >= 80 {
-		return "#28a745"
-	}
-
-	if score >= 60 {
-		return "#ffc107"
-	}
-
-	return "#dc3545"
 }
