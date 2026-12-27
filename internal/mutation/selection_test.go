@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	jsonv2 "github.com/goccy/go-json/v2"
+	"github.com/sivchari/gomu/internal/jsonopt"
 )
 
 func TestGenerateMutantsSelectionSpans(t *testing.T) {
@@ -63,7 +66,7 @@ func Updated(x int) int {
 			block = true
 		}
 
-		data, err := json.Marshal(m)
+		data, err := jsonv2.Marshal(m, jsonopt.Write)
 		if err != nil {
 			t.Fatal(err)
 		}

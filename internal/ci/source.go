@@ -1,13 +1,16 @@
 package ci
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 )
 
 // Source says where the measured code and the run can be seen, for the links of
@@ -52,7 +55,7 @@ func headCommit() string {
 	}
 
 	if data, err := os.ReadFile(os.Getenv("GITHUB_EVENT_PATH")); err == nil {
-		if json.Unmarshal(data, &event) == nil && commitHash.MatchString(event.PullRequest.Head.SHA) {
+		if json.Unmarshal(data, &event, jsonopt.Read) == nil && commitHash.MatchString(event.PullRequest.Head.SHA) {
 			return event.PullRequest.Head.SHA
 		}
 	}

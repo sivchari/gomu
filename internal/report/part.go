@@ -25,13 +25,13 @@ type Part struct {
 	// testdata of the mutated packages, what they are built with and the Go
 	// toolchain.
 	CodeHash     string `json:"codeHash"`
-	ChangedLines bool   `json:"changedLines,omitempty"`
-	AllMutants   bool   `json:"allMutants,omitempty"`
+	ChangedLines bool   `json:"changedLines,omitzero"`
+	AllMutants   bool   `json:"allMutants,omitzero"`
 	// Unmutated is the number of files whose mutants could not be generated,
 	// and LeftOut the number of mutants the skip rules and //gomu:ignore keep
 	// out.
-	Unmutated int `json:"unmutated,omitempty"`
-	LeftOut   int `json:"leftOut,omitempty"`
+	Unmutated int `json:"unmutated,omitzero"`
+	LeftOut   int `json:"leftOut,omitzero"`
 	// Nothing is what a run without any file or changed line to mutate says;
 	// empty otherwise.
 	Nothing string `json:"nothing,omitempty"`

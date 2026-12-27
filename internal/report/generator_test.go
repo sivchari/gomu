@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	jsonv2 "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -1091,7 +1094,7 @@ func TestFormatTextReport_ScoreFormula(t *testing.T) {
 }
 
 func TestFileReport_JSONIncludesErrorsAndTimedOut(t *testing.T) {
-	data, err := json.Marshal(FileReport{FilePath: "a.go", TotalMutants: 5, Errors: 2, TimedOut: 1})
+	data, err := jsonv2.Marshal(FileReport{FilePath: "a.go", TotalMutants: 5, Errors: 2, TimedOut: 1}, jsonopt.Write)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}

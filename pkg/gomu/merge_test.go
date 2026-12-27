@@ -1,7 +1,6 @@
 package gomu
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	jsonv2 "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/report"
 	"github.com/sivchari/gomu/internal/results"
@@ -59,7 +61,7 @@ func writeParts(t *testing.T, dir string, verdicts []mutation.Result, split [][]
 			describe(summary.Part)
 		}
 
-		data, err := json.Marshal(summary)
+		data, err := jsonv2.Marshal(summary, jsonopt.Write)
 		if err != nil {
 			t.Fatal(err)
 		}

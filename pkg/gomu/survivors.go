@@ -3,7 +3,6 @@ package gomu
 import (
 	"bytes"
 	"cmp"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,7 +12,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/results"
 )
@@ -454,11 +457,11 @@ func writeSurvivorsJSON(w io.Writer, survivors []Survivor) error {
 		survivors = []Survivor{}
 	}
 
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
+	// The text of the source is shown as it is, and an encoder ends the
+	// document with a newline.
+	enc := jsontext.NewEncoder(w, jsonopt.Write, jsontext.EscapeForHTML(false), jsontext.WithIndent("  "))
 
-	if err := enc.Encode(survivors); err != nil {
+	if err := json.MarshalEncode(enc, survivors); err != nil {
 		return fmt.Errorf("failed to write survivors: %w", err)
 	}
 

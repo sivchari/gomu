@@ -1,13 +1,15 @@
 package mutation
 
 import (
-	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	jsonv2 "github.com/goccy/go-json/v2"
+	"github.com/sivchari/gomu/internal/jsonopt"
 )
 
 // TestGenerateMutants_MergesIdenticalMutants checks that mutants of different
@@ -182,7 +184,7 @@ func TestMutant_MutatorLabelAndJSON(t *testing.T) {
 		t.Errorf("single MutatorLabel() = %q", got)
 	}
 
-	data, err := json.Marshal(merged)
+	data, err := jsonv2.Marshal(merged, jsonopt.Write)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -193,7 +195,7 @@ func TestMutant_MutatorLabelAndJSON(t *testing.T) {
 		}
 	}
 
-	data, err = json.Marshal(single)
+	data, err = jsonv2.Marshal(single, jsonopt.Write)
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}

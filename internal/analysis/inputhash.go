@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -16,6 +15,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
+	"github.com/sivchari/gomu/internal/jsonopt"
 )
 
 // listFields are the fields of "go list -json" that the hash is made of.
@@ -156,12 +160,12 @@ func (h *InputHasher) list(dir string, buildFlags, env []string) error {
 		return fmt.Errorf("go list failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 
-	dec := json.NewDecoder(bytes.NewReader(out))
+	dec := jsontext.NewDecoder(bytes.NewReader(out), jsonopt.Read)
 
 	for {
 		var p listedPackage
 
-		if err := dec.Decode(&p); err != nil {
+		if err := json.UnmarshalDecode(dec, &p); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
 			}
@@ -199,7 +203,7 @@ func globalHash(dir string, buildFlags, env []string, options string) (string, e
 
 	var goEnv map[string]string
 
-	if err := json.Unmarshal(out, &goEnv); err != nil {
+	if err := json.Unmarshal(out, &goEnv, jsonopt.Read); err != nil {
 		return "", fmt.Errorf("failed to read the go env output: %w", err)
 	}
 
