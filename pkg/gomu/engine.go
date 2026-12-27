@@ -341,7 +341,6 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 
 	if opts != nil {
 		mutator.SetAllMutants(opts.AllMutants)
-		mutator.SetCompareByDeclaration(opts.ChangedLines)
 		executor.SetTestArgs(opts.TestArgs)
 
 		mode, err := execution.ParseMode(opts.Engine)
