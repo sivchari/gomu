@@ -2,7 +2,9 @@ package analysis
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -181,6 +183,70 @@ func TestInputHasher_BuildFlagsInvalidateEveryPackage(t *testing.T) {
 			t.Errorf("package %s: -tags did not change the hash", dir)
 		}
 	}
+}
+
+// The toolchain and what the go command takes from its environment decide what
+// a test binary does as much as the source does.
+func TestInputHasher_ToolchainAndGoEnvInvalidateEveryPackage(t *testing.T) {
+	root := hashModule(t)
+
+	hash := func(t *testing.T, env ...string) string {
+		t.Helper()
+
+		h, err := NewInputHasher(root, nil, append(os.Environ(), env...), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		sum, err := h.PackageHash(filepath.Join(root, "lib"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return sum
+	}
+
+	for name, values := range map[string][2]string{
+		"GOFLAGS":     {"-tags=a", "-tags=b"},
+		"GOOS":        {"linux", "windows"},
+		"CGO_ENABLED": {"0", "1"},
+	} {
+		if hash(t, name+"="+values[0]) == hash(t, name+"="+values[1]) {
+			t.Errorf("%s did not change the hash", name)
+		}
+	}
+
+	t.Run("toolchain", func(t *testing.T) {
+		before := hash(t)
+
+		goCommand, err := exec.LookPath("go")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		self, err := os.ReadFile(os.Args[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		bin := t.TempDir()
+		fake := filepath.Join(bin, "go")
+
+		if runtime.GOOS == "windows" {
+			fake += ".exe"
+		}
+
+		if err := os.WriteFile(fake, self, 0o700); err != nil { //nolint:gosec // The test runs it.
+			t.Fatal(err)
+		}
+
+		t.Setenv(otherToolchain, goCommand)
+		t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		if hash(t) == before {
+			t.Error("another toolchain did not change the hash")
+		}
+	})
 }
 
 func TestInputHasher_EmbeddedFilesAreInputs(t *testing.T) {

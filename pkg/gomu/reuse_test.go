@@ -519,4 +519,9 @@ func TestRun_InterruptKeepsTheFinishedPackages(t *testing.T) {
 	if resumed.executed() == 0 {
 		t.Error("the resumed run executed nothing, but a package had no results")
 	}
+
+	// That the tests of the finished package passed was stored with it.
+	if !strings.Contains(resumed.output, skippedTests) {
+		t.Errorf("the tests of %s ran again:\n%s", done, resumed.output)
+	}
 }

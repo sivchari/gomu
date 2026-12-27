@@ -345,3 +345,56 @@ func TestMerge_StoreNotWritable(t *testing.T) {
 		})
 	}
 }
+
+// The merged store says the tests of a package passed where the part that ran
+// its mutants says so, and never where they failed in a part.
+func TestMerge_PassedTests(t *testing.T) {
+	quietCI(t)
+
+	root := unitModule(t)
+	reports := t.TempDir()
+	writeParts(t, reports, []mutation.Result{
+		decided("m1", "p/a.go", 3, mutation.StatusKilled),
+		decided("m2", "q/b.go", 3, mutation.StatusKilled),
+		decided("m3", "r/c.go", 3, mutation.StatusError),
+	}, [][]int{{0}, {1}, {2}}, func(p *report.Part) {
+		if p.Index == 3 {
+			p.FailedDirs = []string{"r"}
+		}
+	})
+
+	// Each part also holds what it restored from an earlier run.
+	for part, passed := range map[string]map[string]string{
+		"1": {"p": "new", "q": "old", "r": "new"},
+		"2": {"p": "old", "q": "new"},
+		"3": {},
+	} {
+		store, err := results.Open(filepath.Join(reports, part, results.Dir, results.FileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		for pkg, hash := range passed {
+			store.SetPassed(pkg, results.Passed{Inputs: hash})
+		}
+
+		if err := store.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if out, err := mergeParts(t, reports, nil); err != nil {
+		t.Fatalf("merge: %v\n%s", err, out)
+	}
+
+	store, err := results.Open(filepath.Join(root, results.Dir, results.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for pkg, want := range map[string]string{"p": "new", "q": "new", "r": ""} {
+		if got := store.Passed(pkg).Inputs; got != want {
+			t.Errorf("passed %s = %q, want %q", pkg, got, want)
+		}
+	}
+}

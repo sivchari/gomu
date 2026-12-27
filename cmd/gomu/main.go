@@ -138,7 +138,7 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
 	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
 	cmd.Flags().Bool("select-tests", true, "run each mutant only against the tests that run its code, found by running every test alone once per package; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
-	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant; the new results are still stored")
+	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant and every package's tests; the new results are still stored")
 	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
 	cmd.Flags().String("shard", "", "run the i-th of n parts of the run, written i/n with 1 <= i <= n, to share it between machines; \"gomu merge\" combines the reports (see above)")
 	cmd.Flags().Bool("all-mutants", false, "generate every mutant: each replacement of a comparison or of && and ||, not only the minimal set that no test can tell apart from the others (a < b becomes <=, != and false; with this flag also >, >=, == and !=), and the mutants the skip rules leave out")

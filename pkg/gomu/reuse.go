@@ -404,7 +404,87 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 	}
 
 	e.putPackage(p, plan, root)
+	e.notePassed(p, root)
 	e.saveStore(verbose)
+}
+
+// assumePassed spares the run the tests of the packages of plan that passed
+// before with the inputs they have now, and with what they read then as it is
+// now, and says how many of those with no mutant to run it spared.
+func (e *Engine) assumePassed(plan *reusePlan, opts *RunOptions, root string) {
+	// With -count or -shuffle "go test" runs tests whose result it has, too.
+	if e.store == nil || opts.Fresh || len(opts.Only) > 0 ||
+		buildflags.HasTestFlag(opts.TestArgs, "count") || buildflags.HasTestFlag(opts.TestArgs, "shuffle") {
+		return
+	}
+
+	spared := 0
+
+	for _, p := range plan.packages {
+		if p.inputs == nil {
+			continue
+		}
+
+		passed := e.store.Passed(results.Relative(root, p.dir))
+		if passed.Inputs != p.inputs.Whole || !passed.Reads.Unchanged(root) {
+			continue
+		}
+
+		e.executor.MarkPassed(p.dir)
+
+		if p.pending == 0 {
+			spared++
+		}
+	}
+
+	if spared > 0 {
+		e.progress.print(func() {
+			fmt.Fprintf(e.stdout(), "Did not rerun the tests of %d package(s), unchanged since they passed\n", spared)
+		})
+	}
+}
+
+// notePassed records in the store what the run knows of the tests of p: what
+// they passed with, or nothing where they fail or passed only with other inputs.
+// It reports whether that changed the store.
+func (e *Engine) notePassed(p *packageRun, root string) bool {
+	if e.store == nil {
+		return false
+	}
+
+	pkg := results.Relative(root, p.dir)
+	before, now := e.store.Passed(pkg), results.Passed{}
+
+	if p.inputs != nil && e.executor.Failure(p.dir) == nil {
+		if reads, ran := e.executor.Reads(p.dir); ran {
+			now = results.Passed{Inputs: p.inputs.Whole, Reads: reads}
+		} else if before.Inputs == p.inputs.Whole {
+			// Trusted, or not run here: what was recorded still says when.
+			return false
+		}
+	}
+
+	// The hash of the reads covers which they are.
+	if now.Inputs == before.Inputs && now.Reads.Hash == before.Reads.Hash {
+		return false
+	}
+
+	e.store.SetPassed(pkg, now)
+
+	return true
+}
+
+// recordPassed is notePassed for every package of plan, saving what changed.
+func (e *Engine) recordPassed(plan *reusePlan, root string, verbose bool) {
+	changed := false
+
+	for _, p := range plan.packages {
+		changed = e.notePassed(p, root) || changed
+	}
+
+	if changed {
+		e.saveStore(verbose)
+	}
 }
 
 // putPackage puts the entries of p in the store: in place of what it has for

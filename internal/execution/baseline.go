@@ -4,12 +4,19 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/results"
+	"github.com/sivchari/gomu/internal/schemata"
 )
 
 // FailureKind says why the tests of a package do not pass on the original code.
@@ -44,17 +51,72 @@ func (e *Engine) ForgetPackages() {
 	defer e.checkMu.Unlock()
 
 	clear(e.checked)
+	clear(e.reads)
 	e.deadlines.Clear()
 }
 
-// markPassed records that the tests of dir pass on the original code.
-func (e *Engine) markPassed(dir string) {
+// MarkPassed records that the tests of dir pass on the original code, so that
+// CheckPackages does not run them.
+func (e *Engine) MarkPassed(dir string) {
 	e.checkMu.Lock()
 	defer e.checkMu.Unlock()
 
 	if _, known := e.checked[dir]; !known {
 		e.checked[dir] = nil
 	}
+}
+
+// Reads returns what the tests of the package in dir read in the run in which
+// they passed here without any mutation, and false if there is no record of
+// such a run.
+func (e *Engine) Reads(dir string) (analysis.TestReads, bool) {
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	reads, ok := e.reads[filepath.Clean(dir)]
+
+	return reads, ok
+}
+
+// goCaches returns the build and module caches of the go command on PATH.
+// What they hold follows from inputs that are hashed, and another machine has
+// other parts of it.
+var goCaches = sync.OnceValue(func() []string {
+	out, err := exec.Command("go", "env", "GOCACHE", "GOMODCACHE").Output()
+	if err != nil {
+		return nil
+	}
+
+	return strings.Split(strings.TrimSpace(string(out)), "\n")
+})
+
+// noteReads keeps for Reads what a passing run of the tests of the package in
+// dir, begun at start, logged to the file log. It looks at what was read right
+// away: what later runs, mutants among them, write there is then a change.
+func (e *Engine) noteReads(dir, log string, start time.Time) {
+	root := analysis.FindModuleRoot(dir)
+	// What gomu sets for the tests, and what it writes itself.
+	env := []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR", "PWD", schemata.EnvVar, schemata.EnvRecord, memoryEnv, cpuEnv}
+
+	own := append(e.temp.dirs(), filepath.Join(root, results.Dir))
+	own = append(own, goCaches()...)
+
+	reads, err := analysis.ReadTestLog(log, root, dir, start, env, own)
+	if err != nil {
+		if e.note != nil {
+			e.warnMu.Lock()
+			defer e.warnMu.Unlock()
+
+			fmt.Fprintf(e.note, "Note: the tests of %s run again next time: %v\n", dir, err)
+		}
+
+		return
+	}
+
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	e.reads[dir] = reads
 }
 
 // markFailed records that the run base of the tests of dir did not pass.
@@ -110,16 +172,15 @@ func (e *Engine) Failures() []PackageFailure {
 }
 
 // CheckPackages makes sure that the tests of each package directory in dirs
-// pass on the original code. A package whose baseline a run has seen is not run
-// again. The others run with "go test", so that Go's test cache answers for a
-// package nothing has changed in.
+// pass on the original code. A package whose baseline a run has seen, or that
+// MarkPassed was told of, is not run again. The others run with "go test".
 //
 // timeout is the limit of each run in seconds. Failures are read with Failure
-// and Failures.
+// and Failures, and what passing tests read with Reads.
 func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, timeout int) error {
 	sched := newScheduler()
 
-	for _, dir := range dirs {
+	for i, dir := range dirs {
 		dir = filepath.Clean(dir)
 
 		e.checkMu.Lock()
@@ -137,15 +198,23 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 
 			defer e.timing.Start("go test")()
 
+			// The log flag, which "go test" does not know, also keeps it
+			// from answering with an earlier result, which would write none.
+			log := filepath.Join(e.overlay.goTmpDir(), testLogName+strconv.Itoa(i))
+
+			defer func() { _ = os.Remove(log) }()
+
 			args := append([]string{"test", "-vet=off", "-failfast"}, e.testArgs...)
-			base := e.goTest(ctx, dir, append(args, "."), time.Duration(timeout)*time.Second)
+			start := time.Now()
+			base := e.goTest(ctx, dir, append(args, ".", "-test.testlogfile="+log), time.Duration(timeout)*time.Second)
 
 			switch {
 			case ctx.Err() != nil:
 			case base.Status == mutation.StatusSurvived, base.Error == errNoTestRan:
 				// Flags that select no test of a package leave it untested,
 				// which its mutants say, but nothing in it fails.
-				e.markPassed(dir)
+				e.noteReads(dir, log, start)
+				e.MarkPassed(dir)
 			default:
 				e.markFailed(dir, base)
 			}
