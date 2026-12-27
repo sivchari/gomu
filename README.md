@@ -803,10 +803,11 @@ of each type, blank imports and compiler directives such as `//go:embed`, and it
 files (assembly, cgo, embedded files); the contents of every file the package is built
 with that belongs to the module (or to a `replace`d local directory), and the version of
 every other dependency; `go.mod`, `go.sum` and `go.work`; the package's `testdata`
-directory; the Go version, `GOOS`, `GOARCH`, `CGO_ENABLED`, `GOFLAGS`, the flags after
-`--`, and the gomu version and options that change a verdict (`--timeout`, `--engine`,
-`--select-tests`, `--all-mutants`). A change to any of these reruns the package, and a change to a package
-reruns the packages that import it.
+directory; the Go version, `GOOS`, `GOARCH` and the level of the architecture (`GOAMD64` and
+the like), `CGO_ENABLED`, the C compiler and its flags (`CC`, `CGO_CFLAGS` and the like),
+`GOFLAGS`, `GOEXPERIMENT`, `GOFIPS140`, the flags after `--`, and the gomu version and options
+that change a verdict (`--timeout`, `--engine`, `--select-tests`, `--all-mutants`). A change to
+any of these reruns the package, and a change to a package reruns the packages that import it.
 
 A mutant that every test runs (code that runs while the package is set up, or in a
 goroutine, or very often) and a mutant that is built on its own depend on every function any
