@@ -4,9 +4,9 @@ package report
 import (
 	"encoding/json"
 	"fmt"
+	"html/template"
 	"os"
 	"strings"
-	"text/template"
 	"time"
 
 	"github.com/sivchari/gomu/internal/mutation"
@@ -416,7 +416,10 @@ func (g *Generator) generateHTML(summary *Summary) error {
 	return nil
 }
 
-// htmlTemplate is the template for HTML reports.
+// htmlTemplate is the template for HTML reports. What it shows comes from the
+// code under test and the output of its tests, so it is executed by
+// html/template, which escapes each value for where it stands: none of them is
+// escaped here, and none is to be turned into template.HTML or its relatives.
 const htmlTemplate = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1147,8 +1150,8 @@ const htmlTemplate = `<!DOCTYPE html>
                 <h2>Packages not tested: their tests do not pass without any mutation</h2>
                 {{range .PackageFailures}}
                 <div class="mutant-item">
-                    <div class="mutant-description">{{.Package | html}}: {{.Reason | html}}</div>
-                    <pre><code>{{.Output | html}}</code></pre>
+                    <div class="mutant-description">{{.Package}}: {{.Reason}}</div>
+                    <pre><code>{{.Output}}</code></pre>
                 </div>
                 {{end}}
             </div>
