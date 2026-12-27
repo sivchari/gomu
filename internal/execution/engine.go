@@ -67,6 +67,9 @@ type Engine struct {
 	// checked maps each package directory whose tests have run on the original
 	// code to why they did not pass, or to nil.
 	checked map[string]*PackageFailure
+	// reads holds what the passing runs of the tests of packages read (see
+	// Reads).
+	reads   map[string]analysis.TestReads
 	checkMu sync.Mutex
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
@@ -93,6 +96,7 @@ func New() (*Engine, error) {
 		warn:        os.Stderr,
 		selectTests: true,
 		checked:     make(map[string]*PackageFailure),
+		reads:       make(map[string]analysis.TestReads),
 		gate:        newMemoryGate(physicalMemory()),
 	}, nil
 }

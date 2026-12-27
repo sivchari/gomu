@@ -96,6 +96,24 @@ func (t *testTemp) next() string {
 	return dir
 }
 
+// dirs returns the directory the temporary directories are made in, by each of
+// its names, or none before there is one.
+func (t *testTemp) dirs() []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.root == nil {
+		return nil
+	}
+
+	// /tmp of macOS is a link, which a test may have followed.
+	if resolved, err := filepath.EvalSymlinks(t.root.Path); err == nil && resolved != t.root.Path {
+		return []string{t.root.Path, resolved}
+	}
+
+	return []string{t.root.Path}
+}
+
 // remove removes what the processes left.
 func (t *testTemp) remove() error {
 	t.mu.Lock()

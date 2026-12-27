@@ -544,7 +544,7 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	switch {
 	case base.Status == mutation.StatusSurvived:
 		g.goLimit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
-		r.e.markPassed(g.dir)
+		r.e.MarkPassed(g.dir)
 		r.probeBuilt(g)
 
 		return true
@@ -794,7 +794,7 @@ func (r *run) build(g *pkgRun) {
 	if len(other) == 0 && len(viable) > 0 {
 		if viable = r.killAlone(g, plan, viable); len(viable) == 0 {
 			// Nothing else runs; the tests count as passing from here on.
-			r.e.markPassed(g.dir)
+			r.e.MarkPassed(g.dir)
 			_ = os.RemoveAll(g.stageDir)
 
 			return
@@ -912,7 +912,7 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 	case plan.noTests:
 		// "go test" has nothing to run in such a package, whichever way its
 		// mutants are built.
-		r.e.markPassed(g.dir)
+		r.e.MarkPassed(g.dir)
 
 		for _, k := range viable {
 			i := g.members[k]
@@ -1272,14 +1272,7 @@ func (r *run) baseline(g *pkgRun, plan *builtPlan) mutation.Result {
 
 	var slowest atomic.Int64
 
-	base := r.probe(g.dir, unmutated, &slowest, func() mutation.Result {
-		return r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
-			bounded := unmutated
-			bounded.memory = bound
-
-			return r.runBinary(PhaseBaseline, bounded)
-		})
-	})
+	base := r.probe(g.dir, unmutated, &slowest, func() mutation.Result { return r.inSource(g, unmutated) })
 
 	if base.Status == mutation.StatusSurvived {
 		r.passed(g, plan, base, time.Duration(slowest.Load())*time.Millisecond)

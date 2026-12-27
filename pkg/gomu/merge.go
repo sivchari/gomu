@@ -129,17 +129,28 @@ func (e *Engine) combineStores(root string, reports []shard.Report, summary *rep
 		}
 
 		own := make([]string, len(r.Summary.Results))
+		ownDirs := make([]string, len(r.Summary.Results))
+
 		for i, result := range r.Summary.Results {
 			own[i] = result.Mutant.ID
+			ownDirs[i] = filepath.ToSlash(filepath.Dir(results.Relative(root, result.Mutant.FilePath)))
 		}
 
 		e.store.Adopt(part, own)
+		e.store.AdoptPassed(part, ownDirs)
 
 		combined++
 	}
 
 	if combined == 0 {
 		return
+	}
+
+	// Tests that failed in one part did not pass, whatever another saw.
+	for _, r := range reports {
+		for _, dir := range r.Summary.Part.FailedDirs {
+			e.store.SetPassed(dir, results.Passed{})
+		}
 	}
 
 	// A changed-lines run says nothing about the other mutants of its files.

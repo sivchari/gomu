@@ -27,10 +27,12 @@ func Sub(a, b int) int { return a - b }
 // a slow one, which leaves marker behind when it runs. add is what TestAdd
 // expects of Add(2, 3).
 func aloneTests(marker, add string) string {
+	// Through syscall, which unlike os does not log it: the marker is for the
+	// test that looks for it, not something the package's tests read.
 	return `package calc
 
 import (
-	"os"
+	"syscall"
 	"testing"
 )
 
@@ -47,7 +49,9 @@ func TestSub(t *testing.T) {
 }
 
 func TestSlow(t *testing.T) {
-	os.WriteFile(` + strconv.Quote(marker) + `, nil, 0o600)
+	if fd, err := syscall.Open(` + strconv.Quote(marker) + `, syscall.O_CREAT|syscall.O_WRONLY, 0o600); err == nil {
+		syscall.Close(fd)
+	}
 }
 `
 }
