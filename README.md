@@ -404,6 +404,8 @@ testdata/
   package that fails without any mutation is not reported by that run.
 - **A test that fails only sometimes judges nothing.** A test that failed in one of these runs without a mutant and
   passed in another is left out of the package's mutant runs, instead of failing the package or counting as a kill.
+  A failure with the mutants switched in, none of them on, counts only if the test also passes so: one that passes on
+  the original code only is not unreliable, and still judges the mutants built on their own.
   gomu names it at the end and in `unreliableTests` of the JSON report; a survivor it runs lists it in `leftOut`, a
   mutant only it runs is an `ERROR`, and the exit code does not change. A test that only ever fails with mutants
   running beside it is not noticed. The stored results keep the names, and while the package is unchanged, a run that

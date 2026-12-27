@@ -3,6 +3,7 @@ package execution
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -201,5 +202,61 @@ func TestUnreliable_ATestThatFailsInEveryRunFailsThePackage(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUnreliable_PassesOfGoTestDoNotCountForTheSwitchedBuild has a test that
+// fails in every build of all mutants and passes "go test", which with -v says
+// so: it is not unreliable, and judges what is built on its own.
+func TestUnreliable_PassesOfGoTestDoNotCountForTheSwitchedBuild(t *testing.T) {
+	t.Parallel()
+
+	const src = `package m
+
+func Add(a, b int) int { return a + b }
+
+func Sub(a, b int) int { return a - b }
+`
+
+	// TestSwitched alone runs Sub.
+	const test = `package m
+
+import (
+	"os"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(2, 3) != 5 {
+		t.Fatal("Add")
+	}
+}
+
+func TestSwitched(t *testing.T) {
+	if os.Getenv("GOMU_ACTIVE") != "" {
+		t.Fatal("switched")
+	}
+
+	if Sub(5, 3) != 2 {
+		t.Fatal("Sub")
+	}
+}
+`
+
+	bc, mutants := module(t, map[string]string{"a.go": src, "a_test.go": test}, "a.go")
+	results, e, _ := selectionRun(t, bc, mutants, true, "-v")
+
+	// The build with the values compared failed, and so did the one without.
+	if builds := e.Stats().Builds; builds != 2 {
+		t.Fatalf("%d builds, want 2", builds)
+	}
+
+	if names := e.UnreliableIn(filepath.Dir(mutants[0].FilePath)); len(names) != 0 {
+		t.Errorf("unreliable: %v", names)
+	}
+
+	got := results[mutantAt(t, mutants, src, "func Sub", "-", "+")]
+	if got.Status != mutation.StatusKilled {
+		t.Errorf("Sub: %s (%s), want killed", got.Status, got.Error)
 	}
 }
