@@ -1257,7 +1257,7 @@ const htmlTemplate = `<!DOCTYPE html>
                         <div class="mutant-description">{{.Mutant.Description}}</div>
                         {{if .KilledBy}}
                         <div class="mutant-function">🎯 Killed by: <code>{{.KilledBy}}</code></div>
-                        {{end}}
+                        {{end}}{{if .KilledIn}}<div class="mutant-function">📦 Caught by the tests of: <code>{{.KilledIn}}</code></div>{{end}}
                         {{if .CoveredBy}}
                         <div class="mutant-function">🧪 Covered by: <code>{{range $i, $t := .CoveredBy}}{{if $i}}, {{end}}{{$t}}{{end}}</code></div>
                         {{end}}
