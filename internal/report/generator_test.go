@@ -675,7 +675,8 @@ func TestGenerateHTML(t *testing.T) {
 		"Total Mutants",
 		"Duration",
 		"Mutation Score",
-		"(killed + timed out) / (total - not viable - errors)",
+		// As it is written in the page: "+" is escaped.
+		"(killed &#43; timed out) / (total - not viable - errors)",
 		"Killed",
 		"Survived",
 		"test.go:15:8",
