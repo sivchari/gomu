@@ -95,14 +95,15 @@ func applyToFile(fset *token.FileSet, file *ast.File, mutant Mutant) (applied, b
 	return res, mutated
 }
 
-// nodeAt returns the node of file that applyToFile numbered index.
-func nodeAt(file *ast.File, index int) ast.Node {
+// nodeAt returns the node under root that applyToFile would number index in a
+// file that is root.
+func nodeAt(root ast.Node, index int) ast.Node {
 	var (
 		found   ast.Node
 		visited int
 	)
 
-	astutil.Apply(file, nil, func(c *astutil.Cursor) bool {
+	astutil.Apply(root, nil, func(c *astutil.Cursor) bool {
 		node := c.Node()
 		if node == nil {
 			return true

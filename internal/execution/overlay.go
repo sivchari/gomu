@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/tempdir"
@@ -14,6 +15,9 @@ import (
 type OverlayMutator struct {
 	baseDir string
 	held    *tempdir.Dir
+	// parsed is the file MutatedSource changed last. Mutants come file by file,
+	// so that keeping one is enough to parse each file about once.
+	parsed atomic.Pointer[mutation.Source]
 }
 
 // OverlayConfig represents the JSON structure for go build/test -overlay option.
@@ -54,7 +58,23 @@ func (om *OverlayMutator) goTmpDir() string {
 // with mutant applied, without touching the disk. Only the code the mutant
 // changes is written again, so the lines of the file do not move.
 func (om *OverlayMutator) MutatedSource(mutant mutation.Mutant) (originalPath string, mutated []byte, err error) {
-	return om.apply(mutant, mutation.ApplyMutantToSourceKeepingLines)
+	return om.apply(mutant, om.splice)
+}
+
+// splice is mutation.ApplyMutantToSourceKeepingLines, parsing src only when it
+// is not what was parsed last.
+func (om *OverlayMutator) splice(src []byte, path string, mutant mutation.Mutant) ([]byte, error) {
+	s := om.parsed.Load()
+	if s == nil || !s.Holds(path, src) {
+		var err error
+		if s, err = mutation.NewSource(path, src); err != nil {
+			return nil, err //nolint:wrapcheck // The caller says what failed.
+		}
+
+		om.parsed.Store(s)
+	}
+
+	return s.Apply(mutant) //nolint:wrapcheck // The caller says what failed.
 }
 
 // apply returns mutant's file and its content with mutant applied by
