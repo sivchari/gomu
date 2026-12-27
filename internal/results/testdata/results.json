@@ -1,0 +1,77 @@
+{
+ "version": 2,
+ "allMutants": true,
+ "entries": [
+  {
+   "id": "zero",
+   "file": "",
+   "line": 0,
+   "mutator": "",
+   "original": "",
+   "mutated": "",
+   "status": "",
+   "inputHash": ""
+  },
+  {
+   "id": "full",
+   "file": "é/\u003ca\u003e.go",
+   "line": 12,
+   "function": "T.F",
+   "mutator": "arithmetic",
+   "original": "\u003ca\u003e\u0026\u003c/a\u003e \"q\" é 🧬 \u2028\u2029\t\n\u0000",
+   "mutated": "\u003ca\u003e\u0026\u003c/a\u003e \"q\" é 🧬 \u2028\u2029\t\n\u0000",
+   "status": "KILLED",
+   "killedBy": "TestA",
+   "coveredBy": [
+    "TestA",
+    "TestB"
+   ],
+   "scope": "function",
+   "inputHash": "ih",
+   "functions": {
+    "T.F": "3",
+    "a": "2",
+    "z": "1",
+    "é": "4"
+   },
+   "tests": "th",
+   "durationMs": 42,
+   "minimalSet": true
+  }
+ ],
+ "passed": {
+  "\u003c": {
+   "inputs": "k",
+   "reads": {
+    "hash": ""
+   }
+  },
+  "a": {
+   "inputs": "i",
+   "reads": {
+    "hash": ""
+   }
+  },
+  "z": {
+   "inputs": "h",
+   "reads": {
+    "env": [
+     "A"
+    ],
+    "stats": [
+     "s"
+    ],
+    "opens": [
+     "o"
+    ],
+    "hash": "x"
+   }
+  },
+  "é": {
+   "inputs": "j",
+   "reads": {
+    "hash": ""
+   }
+  }
+ }
+}

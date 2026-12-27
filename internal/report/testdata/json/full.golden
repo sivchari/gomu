@@ -1,0 +1,196 @@
+{
+  "totalFiles": 3,
+  "processedFiles": 2,
+  "totalMutants": 2,
+  "killedMutants": 1,
+  "reusedMutants": 1,
+  "results": [
+    {
+      "mutant": {
+        "id": "m1",
+        "filePath": "z.go",
+        "line": 3,
+        "column": 4,
+        "startOffset": 5,
+        "endOffset": 9,
+        "nodeType": "BinaryExpr",
+        "operand": 1,
+        "type": "arithmetic_binary",
+        "mutator": "arithmetic",
+        "mutators": [
+          "arithmetic",
+          "conditional"
+        ],
+        "original": "a \u003c b",
+        "mutated": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+        "description": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+        "context": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+        "function": "T.F"
+      },
+      "status": "SURVIVED",
+      "change": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+      "output": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+      "error": "e",
+      "executionTime": 12,
+      "testsRun": 3,
+      "testsFailed": 1,
+      "testOutput": [
+        {
+          "name": "TestA",
+          "package": "p",
+          "status": "FAIL",
+          "duration": 7,
+          "output": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /"
+        },
+        {
+          "name": "",
+          "status": ""
+        }
+      ],
+      "engine": "schemata",
+      "exitCode": 2,
+      "killedBy": "TestA",
+      "coveredBy": [
+        "TestA",
+        "TestB"
+      ],
+      "leftOut": [
+        "TestC"
+      ],
+      "reused": true
+    },
+    {
+      "mutant": {
+        "id": "",
+        "filePath": "",
+        "line": 0,
+        "column": 0,
+        "type": "",
+        "original": "",
+        "mutated": "",
+        "description": ""
+      },
+      "status": ""
+    }
+  ],
+  "files": {
+    "B.go": null,
+    "a.go": {
+      "filePath": "a.go",
+      "totalMutants": 0,
+      "killedMutants": 0,
+      "survived": 0,
+      "timedOut": 0,
+      "errors": 0,
+      "notViable": 0,
+      "mutationScore": 1e-7
+    },
+    "sub/dir2.go": {
+      "filePath": "",
+      "totalMutants": 0,
+      "killedMutants": 0,
+      "survived": 0,
+      "timedOut": 0,
+      "errors": 0,
+      "notViable": 0,
+      "mutationScore": 0
+    },
+    "z.go": {
+      "filePath": "z.go",
+      "totalMutants": 2,
+      "killedMutants": 1,
+      "survived": 1,
+      "timedOut": 1,
+      "errors": 1,
+      "notViable": 1,
+      "notCovered": 1,
+      "mutationScore": 33.333333333333336
+    },
+    "é/\u003cb\u003e\u0026.go": {
+      "filePath": "é/\u003cb\u003e\u0026.go",
+      "totalMutants": 0,
+      "killedMutants": 0,
+      "survived": 0,
+      "timedOut": 0,
+      "errors": 0,
+      "notViable": 0,
+      "mutationScore": 1e+21
+    }
+  },
+  "duration": 1234567890,
+  "statistics": {
+    "killed": 1,
+    "survived": 1,
+    "notCovered": 1,
+    "timedOut": 1,
+    "errors": 1,
+    "notViable": 1,
+    "lineCoverage": 12.5,
+    "mutationTypes": {
+      "\u003ccustom\u003e": {
+        "total": 2,
+        "killed": 0,
+        "survived": 0
+      },
+      "arithmetic": {
+        "total": 0,
+        "killed": 0,
+        "survived": 0
+      },
+      "logical": {
+        "total": 1,
+        "killed": 1,
+        "survived": 1,
+        "notCovered": 1
+      }
+    },
+    "mutationScore": 33.333333333333336
+  },
+  "timestamp": "2026-01-02T03:04:05.6+09:00",
+  "version": "0.1.0",
+  "packageFailures": [
+    {
+      "package": "p",
+      "reason": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+      "output": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /"
+    },
+    {
+      "package": "",
+      "reason": ""
+    }
+  ],
+  "unreliableTests": [
+    {
+      "package": "p",
+      "test": "TestA",
+      "output": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /"
+    },
+    {
+      "package": "",
+      "test": ""
+    }
+  ],
+  "part": {
+    "index": 1,
+    "count": 2,
+    "gomu": "g",
+    "commit": "c",
+    "options": "\u003ca href=\"x\"\u003e\u0026\u003c/a\u003e 日本語 🧬 \u2028\u2029 \t\n\r\b\f\u0000\u001f \\ /",
+    "testArgs": [
+      "-tags=x"
+    ],
+    "mutants": 2,
+    "mutantsHash": "mh",
+    "codeHash": "ch",
+    "changedLines": true,
+    "allMutants": true,
+    "unmutated": 1,
+    "leftOut": 2,
+    "nothing": "n",
+    "failedDirs": [
+      "p"
+    ]
+  },
+  "mutationScore": 33.333333333333336,
+  "survivedMutants": 1
+}

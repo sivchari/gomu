@@ -1,0 +1,43 @@
+{
+  "totalFiles": 0,
+  "processedFiles": 0,
+  "totalMutants": 0,
+  "killedMutants": 0,
+  "results": [
+    {
+      "mutant": {
+        "id": "",
+        "filePath": "",
+        "line": 0,
+        "column": 0,
+        "type": "",
+        "original": "",
+        "mutated": "",
+        "description": ""
+      },
+      "status": ""
+    }
+  ],
+  "files": {},
+  "duration": 0,
+  "statistics": {
+    "killed": 1,
+    "survived": 0,
+    "timedOut": 0,
+    "errors": 0,
+    "notViable": 0,
+    "mutationScore": 0
+  },
+  "timestamp": "0001-01-01T00:00:00Z",
+  "part": {
+    "index": 0,
+    "count": 0,
+    "gomu": "",
+    "options": "",
+    "mutants": 0,
+    "mutantsHash": "",
+    "codeHash": ""
+  },
+  "mutationScore": 0,
+  "survivedMutants": 0
+}
