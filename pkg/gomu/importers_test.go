@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/shard"
 )
 
 // importersApp is the package of the fixture whose tests see what those of lib
@@ -407,5 +408,49 @@ func TestRun_Importers(t *testing.T) {
 
 	if survived == 0 {
 		t.Errorf("a weaker test of app left every mutant of Half killed\n%s", third.output)
+	}
+}
+
+// TestMerge_ImporterCodeDiffers checks that parts whose code differs only in a
+// package that imports a mutated one, and has no mutant, are not merged.
+func TestMerge_ImporterCodeDiffers(t *testing.T) {
+	if testing.Short() {
+		t.Skip("spawns the Go toolchain")
+	}
+
+	quietCI(t)
+	shardProject(t)
+
+	const use = "package use_test\n\nimport (\n\t\"testing\"\n\n\t\"example.com/split/small\"\n)\n\n" +
+		"func TestUse(t *testing.T) { small.Double(1) }\n"
+
+	writeProjectFile(t, ".", "use/use.go", "package use\n")
+	writeProjectFile(t, ".", "use/use_test.go", use)
+
+	reports := t.TempDir()
+	part := func(i int) {
+		opts := shardOptions(i, 2)
+		opts.Fresh = true
+
+		if out, err := runShard(t, opts); err != nil {
+			t.Fatalf("part %d: %v\n%s", i, err, out)
+		}
+
+		copyFile(t, shard.ReportName, filepath.Join(reports, strconv.Itoa(i), shard.ReportName))
+	}
+
+	part(1)
+	writeProjectFile(t, ".", "use/use_test.go", use+"\nfunc TestMore(t *testing.T) {}\n")
+	part(2)
+
+	if out, err := mergeParts(t, reports, &MergeOptions{}); err == nil || !strings.Contains(err.Error(), "differ") {
+		t.Errorf("merge of parts run on different tests of use: %v\n%s", err, out)
+	}
+
+	// The same code merges.
+	part(1)
+
+	if out, err := mergeParts(t, reports, &MergeOptions{}); err != nil {
+		t.Errorf("merge of parts run on the same code: %v\n%s", err, out)
 	}
 }
