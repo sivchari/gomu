@@ -25,29 +25,59 @@ type UnreliableTest struct {
 	Excerpt string
 }
 
-// seen is what the runs of the tests of a package without a mutant showed.
+// seen is what the runs of the tests of a package without a mutant showed. The
+// build of all mutants is not the original program: a test that fails in it is
+// unreliable only if it passes in it too, while a failure on the original counts
+// whichever build the test passed in.
 type seen struct {
-	passed map[string]bool
-	// failed holds the excerpt of a failure of each test that had one.
-	failed map[string]string
+	// passed holds every test seen to pass, built those that did in the build
+	// of all mutants that is being run.
+	passed, built map[string]bool
+	// failed holds the excerpt of a failure on the original of each test that
+	// had one, builtFailed of each that had one in that build.
+	failed, builtFailed map[string]string
 	// took is how long the slowest of the runs that passed took.
 	took time.Duration
+}
+
+// newSeen returns a seen of no run.
+func newSeen() *seen {
+	return &seen{
+		passed: make(map[string]bool), built: make(map[string]bool),
+		failed: make(map[string]string), builtFailed: make(map[string]string),
+	}
+}
+
+// unreliable maps each test that both failed and passed to the excerpt of a
+// failure.
+func (s *seen) unreliable() map[string]string {
+	tests := make(map[string]string)
+
+	for name, failure := range s.builtFailed {
+		if s.built[name] {
+			tests[name] = failure
+		}
+	}
+
+	for name, failure := range s.failed {
+		if s.passed[name] {
+			tests[name] = failure
+		}
+	}
+
+	return tests
 }
 
 // passedLine matches the line -test.v prints for a top-level test that passed.
 var passedLine = regexp.MustCompile(`(?m)^--- PASS: (\S+)`)
 
-// observe notes what res, a run of all tests of the package in dir with no
-// mutant on, showed. Its failures count only where original is set: a run in
-// the source directory. What fails in a copy of the module only may depend on
-// where it is, which running there again settles.
-func (e *Engine) observe(dir string, res mutation.Result, original bool) {
-	e.checkMu.Lock()
-	defer e.checkMu.Unlock()
-
+// notePasses records what passed in res, a run of all tests of the package in
+// dir with no mutant on, and returns what was seen of the package. e.checkMu
+// must be held.
+func (e *Engine) notePasses(dir string, res mutation.Result) *seen {
 	s := e.seen[dir]
 	if s == nil {
-		s = &seen{passed: make(map[string]bool), failed: make(map[string]string)}
+		s = newSeen()
 		e.seen[dir] = s
 	}
 
@@ -59,9 +89,38 @@ func (e *Engine) observe(dir string, res mutation.Result, original bool) {
 		s.took = max(s.took, time.Duration(res.ExecutionTime)*time.Millisecond)
 	}
 
-	if !original {
+	return s
+}
+
+// observe notes what res, a run of all tests of the package in dir in the build
+// of all mutants with none switched on, showed. Its failures count only where
+// inSource is set: a run in the source directory. What fails in a copy of the
+// module only may depend on where it is, which running there again settles.
+func (e *Engine) observe(dir string, res mutation.Result, inSource bool) {
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	s := e.notePasses(dir, res)
+
+	for _, m := range passedLine.FindAllStringSubmatch(res.Output, -1) {
+		s.built[m[1]] = true
+	}
+
+	if !inSource {
 		return
 	}
+
+	for _, m := range failedTest.FindAllStringSubmatch(res.Output, -1) {
+		s.builtFailed[m[1]] = excerpt(res.Output)
+	}
+}
+
+// observeOriginal is observe for a "go test" of the original package.
+func (e *Engine) observeOriginal(dir string, res mutation.Result) {
+	e.checkMu.Lock()
+	defer e.checkMu.Unlock()
+
+	s := e.notePasses(dir, res)
 
 	for _, m := range failedTest.FindAllStringSubmatch(res.Output, -1) {
 		s.failed[m[1]] = excerpt(res.Output)
@@ -76,13 +135,15 @@ func (e *Engine) explain(dir string) {
 
 	if s := e.seen[dir]; s != nil {
 		clear(s.failed)
+		clear(s.builtFailed)
 	}
 }
 
-// explainBuild forgets the failures that res, a run of a build of the tests of
-// the package in dir, has of tests that never passed in that build: it is the
-// build they fail in, and its mutants are built another way.
-func (e *Engine) explainBuild(dir string, res mutation.Result) {
+// explainBuild settles what the runs of the build of all mutants of the package
+// in dir showed, after one of them failed: a test that failed there and never
+// passed there says nothing by that. Later runs, which may be of another build,
+// are counted by themselves.
+func (e *Engine) explainBuild(dir string) {
 	e.checkMu.Lock()
 	defer e.checkMu.Unlock()
 
@@ -91,16 +152,25 @@ func (e *Engine) explainBuild(dir string, res mutation.Result) {
 		return
 	}
 
-	for _, m := range failedTest.FindAllStringSubmatch(res.Output, -1) {
-		if !s.passed[m[1]] {
-			delete(s.failed, m[1])
+	for name, failure := range s.builtFailed {
+		if s.built[name] {
+			s.failed[name] = failure
 		}
 	}
+
+	clear(s.builtFailed)
+	clear(s.built)
 }
 
 // UnreliableIn returns the names of the tests of the package in dir that both
 // failed and passed without a mutant, sorted.
 func (e *Engine) UnreliableIn(dir string) []string {
+	return slices.Sorted(maps.Keys(e.UnreliableExcerpts(dir)))
+}
+
+// UnreliableExcerpts maps the tests of UnreliableIn(dir) to the excerpt of a
+// failure.
+func (e *Engine) UnreliableExcerpts(dir string) map[string]string {
 	if abs, err := filepath.Abs(dir); err == nil {
 		dir = abs
 	}
@@ -113,38 +183,12 @@ func (e *Engine) UnreliableIn(dir string) []string {
 		return nil
 	}
 
-	var names []string
-
-	for _, name := range slices.Sorted(maps.Keys(s.failed)) {
-		if s.passed[name] {
-			names = append(names, name)
-		}
-	}
-
-	return names
-}
-
-// UnreliableExcerpts maps the tests of UnreliableIn(dir) to the excerpt of a
-// failure.
-func (e *Engine) UnreliableExcerpts(dir string) map[string]string {
-	names := e.UnreliableIn(dir)
-	if len(names) == 0 {
+	tests := s.unreliable()
+	if len(tests) == 0 {
 		return nil
 	}
 
-	if abs, err := filepath.Abs(dir); err == nil {
-		dir = abs
-	}
-
-	e.checkMu.Lock()
-	defer e.checkMu.Unlock()
-
-	excerpts := make(map[string]string, len(names))
-	for _, name := range names {
-		excerpts[name] = e.seen[dir].failed[name]
-	}
-
-	return excerpts
+	return tests
 }
 
 // LeaveOutKnown takes the tests of the package in dir that an earlier run found
@@ -161,9 +205,9 @@ func (e *Engine) LeaveOutKnown(dir string, tests map[string]string) {
 	e.checkMu.Lock()
 	defer e.checkMu.Unlock()
 
-	s := &seen{passed: make(map[string]bool, len(tests)), failed: maps.Clone(tests)}
-	for name := range tests {
-		s.passed[name] = true
+	s := newSeen()
+	for name, failure := range tests {
+		s.passed[name], s.failed[name] = true, failure
 	}
 
 	e.seen[dir] = s
@@ -179,10 +223,9 @@ func (e *Engine) Unreliable() []UnreliableTest {
 	var tests []UnreliableTest
 
 	for _, dir := range dirs {
-		for _, name := range e.UnreliableIn(dir) {
-			e.checkMu.Lock()
-			tests = append(tests, UnreliableTest{Dir: dir, Name: name, Excerpt: e.seen[dir].failed[name]})
-			e.checkMu.Unlock()
+		excerpts := e.UnreliableExcerpts(dir)
+		for _, name := range slices.Sorted(maps.Keys(excerpts)) {
+			tests = append(tests, UnreliableTest{Dir: dir, Name: name, Excerpt: excerpts[name]})
 		}
 	}
 

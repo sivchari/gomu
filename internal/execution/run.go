@@ -547,7 +547,7 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	}
 
 	base := r.runGoBaseline(g)
-	r.e.observe(g.dir, base, true)
+	r.e.observeOriginal(g.dir, base)
 
 	took, unreliable := r.e.passedElsewhere(g.dir, base)
 
@@ -833,7 +833,7 @@ func (r *run) build(g *pkgRun) {
 
 	next = func(base mutation.Result) {
 		if base.Status != mutation.StatusSurvived {
-			r.e.explainBuild(g.dir, base)
+			r.e.explainBuild(g.dir)
 		}
 
 		switch {
