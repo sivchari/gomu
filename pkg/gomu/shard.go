@@ -126,7 +126,17 @@ func (e *Engine) codeHash(opts *RunOptions, scope, root string, mutants []mutati
 		lines = append(lines, results.Relative(root, dir)+"\x00"+hash)
 	}
 
-	return shard.HashLines(lines)
+	// The tests of the importers judge the mutants too.
+	for _, importers := range e.importersOf(opts, scope, root, mutants) {
+		for _, p := range importers {
+			lines = append(lines, p.importPath+"\x00"+p.hash)
+		}
+	}
+
+	// One package may import several of the mutated ones.
+	slices.Sort(lines)
+
+	return shard.HashLines(slices.Compact(lines))
 }
 
 // concludePart ends the run of one part: it writes the report that Merge reads,

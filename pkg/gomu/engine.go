@@ -974,6 +974,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	done()
 
+	// Hashed before any test runs, so that a file edited while the run lasts
+	// does not give its hash to an answer about what it was before.
+	importers := e.importersOf(opts, scope, root, mutants)
+
 	// Saved before any verdict: it says which mutant set the verdicts that
 	// follow are of, should the run not get to save again.
 	if e.store != nil && !plan.partial {
@@ -1000,19 +1004,13 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 		return &outcome{mutants: len(mutants)}, err
 	}
 
+	// A file whose mutants were all taken over from the last run has none
+	// pending and nothing left to report once the others run.
 	for i, r := range plan.results {
-		owner[i].pending.Add(1)
-
-		if r.Reused && r.Status == mutation.StatusKilled {
+		if !r.Reused {
+			owner[i].pending.Add(1)
+		} else if r.Status == mutation.StatusKilled {
 			owner[i].killed.Add(1)
-		}
-	}
-
-	// A file whose mutants were all taken over from the last run has nothing
-	// left to report once the others run.
-	for i, r := range plan.results {
-		if r.Reused {
-			owner[i].pending.Add(-1)
 		}
 	}
 
@@ -1039,6 +1037,10 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	}
 
 	reused := plan.reused - e.discardVerdicts(plan.results)
+
+	if err := e.judgeByImporters(ctx, plan.results, importers, opts, root); err != nil {
+		return &outcome{mutants: len(mutants)}, err
+	}
 
 	return &outcome{
 		results:   plan.results,

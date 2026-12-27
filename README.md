@@ -387,6 +387,14 @@ testdata/
   value that depends on time or chance may differ in a later run although it did not in that one. A mutant an earlier
   run saw killed therefore runs anyway, `--verify` checks such verdicts against a build of the mutant on its own, and
   `--select-tests=false` runs every test.
+- **Then the packages that import it.** A mutant that survived its own package's tests, or that none of them runs, is run
+  against the tests of every other package of the module whose test binary links the mutated one, directly or not,
+  whichever packages the run was pointed at. The first one that catches it names itself in `killedIn` (and `coveredBy`
+  writes its tests as `import/path.TestName`); one that only runs the code turns `NOT_COVERED` into `SURVIVED`. A
+  package whose tests do not pass without any mutation takes no part, and gomu says so; that does not change the exit
+  code. What each of them answered is [reused](#reusing-results) while its package and everything that package is built
+  from are unchanged, the mutated package included: a run with nothing changed starts no test for it, and after a change
+  to one importer's tests only that one is asked again.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
@@ -847,6 +855,17 @@ a database, the clock, and what the processes it starts read. A test that runs `
 or its own binary is skipped although a file only that process reads has changed; the program
 it starts is watched, and so is the source of the package and what it imports. Run with
 `--fresh` after changing anything else.
+
+What the tests of an [importing package](#how-mutants-are-built-and-checked) said of a mutant
+is kept per importer, with a hash of the importer's files, its test files and `testdata`, and
+everything it is built from. It is taken over while that hash is the same; an importer that is
+new or has changed is asked, and one is only asked while no other's kill still stands.
+`ERROR` is not kept. As for a package of its own, the tests of an importer whose answers are
+taken over run again, without a mutation, unless they passed with just what is there now. A
+package whose tests do not pass without any mutation takes no part and what it answered before
+is dropped, so it is tried again by every run that needs an answer. `--fresh` and `--only` ask
+every importer again. A part of a split run keeps its answers with its results, which
+`gomu merge` combines without running anything.
 
 When a mutant has to run again, the test that killed it last time runs first, alone; if it
 fails again the mutant is killed without running the others. The name of that test is kept
