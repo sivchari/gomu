@@ -195,7 +195,8 @@ func TestRunSingleMutation_CheckerAgreesWithGoBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create engine: %v", err)
 	}
-	defer withChecker.Close()
+	// Not deferred: the parallel subtests run after this function returns.
+	t.Cleanup(func() { _ = withChecker.Close() })
 
 	withChecker.SetCompileChecker(checker)
 
@@ -203,7 +204,8 @@ func TestRunSingleMutation_CheckerAgreesWithGoBuild(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create engine: %v", err)
 	}
-	defer plain.Close()
+
+	t.Cleanup(func() { _ = plain.Close() })
 
 	notViable := 0
 
