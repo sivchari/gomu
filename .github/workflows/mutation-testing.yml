@@ -20,13 +20,19 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
+    # The gomu of the base, named by its content (no commit in the binary): the
+    # results of another gomu are not reused, so one built from the pull request
+    # would run every mutant again after each push.
     # Its own caches: files in the default ones would keep the action's
     # setup-go from restoring them.
     - name: Build gomu binary
       run: |
-        go build -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
+        git fetch --depth=1 origin "$BASE"
+        git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+        go build -C "$RUNNER_TEMP/base" -buildvcs=false -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       env:
+        BASE: ${{ github.event.pull_request.base.sha || github.sha }}
         GOMODCACHE: ${{ runner.temp }}/gomod
         GOCACHE: ${{ runner.temp }}/gocache
 
@@ -61,7 +67,12 @@ jobs:
         go-version: '1.26.0'  # As in go.mod: another one is downloaded over the cache
 
     - name: Build gomu binary
-      run: go build -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
+      run: |
+        git fetch --depth=1 origin "$BASE"
+        git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+        go build -C "$RUNNER_TEMP/base" -buildvcs=false -o "$RUNNER_TEMP/bin/gomu" ./cmd/gomu
+      env:
+        BASE: ${{ github.event.pull_request.base.sha || github.sha }}
 
     - name: Download the reports of the parts
       uses: actions/download-artifact@v4
