@@ -96,6 +96,10 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 		cmd.Env = append(cmd.Env, memoryEnv+"="+strconv.FormatInt(run.memory, 10))
 	}
 
+	if limit > 0 {
+		cmd.Env = append(cmd.Env, cpuBound(limit))
+	}
+
 	isolate(cmd)
 
 	start := time.Now()
@@ -215,7 +219,7 @@ func testEnv(dir, active, record string) []string {
 // must be spelled the way the caller spelled dir.
 func cleanEnv(dir string) []string {
 	env := os.Environ()
-	for _, name := range []string{schemata.EnvVar, schemata.EnvRecord, memoryEnv, "PWD"} {
+	for _, name := range []string{schemata.EnvVar, schemata.EnvRecord, memoryEnv, cpuEnv, "PWD"} {
 		env = withoutEnv(env, name)
 	}
 
