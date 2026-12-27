@@ -126,6 +126,19 @@ func ReadTestLog(log, root, dir string, since time.Time, env, dirs []string) (Te
 	return reads, err
 }
 
+// NoReads returns the TestReads of a package of the module in root whose tests
+// asked for nothing, as of one without a test file.
+func NoReads(root string) (TestReads, error) {
+	var (
+		reads TestReads
+		err   error
+	)
+
+	reads.Hash, err = reads.hash(root)
+
+	return reads, err
+}
+
 // Unchanged reports whether what was read is still as it was, in the module in
 // root.
 func (r TestReads) Unchanged(root string) bool {

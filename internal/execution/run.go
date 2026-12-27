@@ -912,6 +912,7 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 	case plan.noTests:
 		// "go test" has nothing to run in such a package, whichever way its
 		// mutants are built.
+		r.e.noteNoTests(g.dir)
 		r.e.MarkPassed(g.dir)
 
 		for _, k := range viable {
