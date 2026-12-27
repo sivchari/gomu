@@ -7,11 +7,13 @@ import (
 	"path/filepath"
 
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/tempdir"
 )
 
 // OverlayMutator manages overlay-based mutation without modifying original files.
 type OverlayMutator struct {
 	baseDir string
+	held    *tempdir.Dir
 }
 
 // OverlayConfig represents the JSON structure for go build/test -overlay option.
@@ -32,13 +34,14 @@ type MutationContext struct {
 func NewOverlayMutator() (*OverlayMutator, error) {
 	// Unique although made at once: the clock of some systems ticks only every
 	// microsecond.
-	baseDir, err := os.MkdirTemp("", fmt.Sprintf("gomu_overlay_%d_", os.Getpid()))
+	held, err := tempdir.New("", fmt.Sprintf("gomu_overlay_%d_", os.Getpid()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create overlay base directory: %w", err)
 	}
 
 	return &OverlayMutator{
-		baseDir: baseDir,
+		baseDir: held.Path,
+		held:    held,
 	}, nil
 }
 
@@ -136,7 +139,7 @@ func (om *OverlayMutator) CleanupMutation(ctx *MutationContext) error {
 
 // Cleanup removes all temporary files.
 func (om *OverlayMutator) Cleanup() error {
-	if err := os.RemoveAll(om.baseDir); err != nil {
+	if err := om.held.Remove(); err != nil {
 		return fmt.Errorf("failed to cleanup overlay directory: %w", err)
 	}
 

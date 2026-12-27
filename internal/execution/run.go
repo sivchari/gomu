@@ -3,8 +3,10 @@ package execution
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -85,6 +87,7 @@ type phaseCounter struct{ runs, nanos atomic.Int64 }
 func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	start := time.Now()
 	b.protectGitIndex = r.e.protectGitIndex
+	b.temp = &r.e.temp
 	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
 		b.dir = dir
 
@@ -306,6 +309,13 @@ func (e *Engine) warnf(format string, args ...any) {
 func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers, timeout int, onResult func(int, mutation.Result)) ([]mutation.Result, error) {
 	if len(mutants) == 0 {
 		return nil, nil
+	}
+
+	// Close removed the directory of an engine that is used again.
+	if _, err := os.Stat(e.overlay.baseDir); errors.Is(err, fs.ErrNotExist) {
+		if e.overlay, err = NewOverlayMutator(); err != nil {
+			return nil, err
+		}
 	}
 
 	r := &run{
@@ -1227,6 +1237,7 @@ func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original f
 	return r.e.probe(r.ctx, dir, r.workers, original, func(dir string) mutation.Result {
 		run := run
 		run.dir = dir
+		run.temp = &r.e.temp
 
 		defer r.e.gate.acquire(r.e.memoryBound(at))()
 
