@@ -8,9 +8,9 @@ branding:
 
 inputs:
   go-version:
-    description: 'Go version to use'
+    description: 'Go version to use. Defaults to the one go.mod in the working directory asks for'
     required: false
-    default: '1.21'
+    default: ''
   
   
   working-directory:
@@ -37,9 +37,9 @@ inputs:
   
   # Performance Settings
   workers:
-    description: 'Number of parallel workers'
+    description: 'Number of parallel workers. Defaults to one per CPU'
     required: false
-    default: '4'
+    default: ''
   
   timeout:
     description: 'Seconds the tests of a package may take without a mutant. A mutant gets ten times as long as they took (at least 2s), never more than this'
@@ -63,9 +63,9 @@ inputs:
     default: ''
 
   base-branch:
-    description: 'Base branch for incremental analysis'
+    description: 'Base branch for incremental analysis. Defaults to the default branch of the repository'
     required: false
-    default: 'main'
+    default: ${{ github.event.repository.default_branch || 'main' }}
 
   base-sha:
     description: 'Base commit SHA for incremental analysis. When set, only the base commit is fetched and no full history is needed (shallow clones work). Defaults to the pull request base SHA; takes precedence over base-branch.'
@@ -109,21 +109,25 @@ runs:
   using: 'composite'
   steps:
     - name: Set up Go
-      uses: actions/setup-go@v4
+      uses: actions/setup-go@v5
       with:
+        # go-version wins when it is given.
         go-version: ${{ inputs.go-version }}
+        go-version-file: ${{ inputs.working-directory }}/go.mod
         # Also restores the modules and the build cache.
         cache-dependency-path: ${{ inputs.working-directory }}/go.sum
     
     - name: Fetch base for incremental analysis
       shell: bash
+      env:
+        BASE_BRANCH: ${{ inputs.base-branch }}
       run: |
         git config --global user.email "action@github.com"
         git config --global user.name "GitHub Action"
         if [ -n "${{ inputs.base-sha }}" ]; then
           git fetch --depth=1 origin "${{ inputs.base-sha }}"
         else
-          git fetch origin main:main || git fetch origin main || true
+          git fetch origin "$BASE_BRANCH:$BASE_BRANCH" || git fetch origin "$BASE_BRANCH" || true
         fi
     
     - name: Install dependencies
@@ -207,6 +211,11 @@ runs:
           changed_lines=(--changed-lines)
         fi
 
+        workers=()
+        if [ -n "${{ inputs.workers }}" ]; then
+          workers=(--workers "${{ inputs.workers }}")
+        fi
+
         shard=()
         if [ -n "$SHARD" ]; then
           shard=(--shard "$SHARD")
@@ -224,8 +233,8 @@ runs:
         gomu run \
           "${changed_lines[@]}" \
           "${shard[@]}" \
+          "${workers[@]}" \
           --ci-mode \
-          --workers=${{ inputs.workers }} \
           --timeout=${{ inputs.timeout }} \
           --threshold=${{ inputs.threshold }} \
           --incremental=${{ inputs.incremental }} \
