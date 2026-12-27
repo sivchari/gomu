@@ -79,18 +79,64 @@ type Entry struct {
 	// minimal set of mutants. It is false for one that generated every
 	// replacement operator, as every run did before there was a minimal set.
 	MinimalSet bool `json:"minimalSet,omitempty"`
-	// Elsewhere is what the verdict became once the tests of the packages that
-	// import the mutated one had run, where they added to it. Reuse does not
-	// read it, as every run asks those tests again: it is for listing what a
-	// run did not catch.
-	Elsewhere *Elsewhere `json:"elsewhere,omitempty"`
+	// Answers is what the tests of the packages that import the mutated one
+	// said, by import path, of a mutant that survived its own package's tests
+	// or that none of them runs. Status stays what those tests say: an answer
+	// is added to it (see Combine) and holds only while its importer is as it
+	// was.
+	Answers map[string]Answer `json:"importers,omitempty"`
 }
 
-// Elsewhere is the verdict of a mutant once the tests of the packages that
-// import its own had run.
-type Elsewhere struct {
+// Answer is what the tests of one importing package said of a mutant. A run
+// that could not judge gives none.
+type Answer struct {
+	// InputHash is analysis.PackageInputs.Whole of the importer then, which
+	// covers its tests and all it imports, the mutated package included.
+	InputHash string          `json:"inputHash"`
 	Status    mutation.Status `json:"status"`
+	KilledBy  string          `json:"killedBy,omitempty"`
 	CoveredBy []string        `json:"coveredBy,omitempty"`
+	// Error says why a TIMED_OUT run was stopped.
+	Error string `json:"error,omitempty"`
+}
+
+// Caught reports whether the importer's tests killed the mutant or did not end
+// with it.
+func (a Answer) Caught() bool {
+	return a.Status == mutation.StatusKilled || a.Status == mutation.StatusTimedOut
+}
+
+// Combine returns own, the verdict of a mutant by the tests of its own package,
+// with the answers of the importers added. The first importer, by import path,
+// that caught a mutant that those tests missed decides; one that only ran it
+// makes it covered. Tests of importers are listed with their import path.
+func Combine(own mutation.Result, answers map[string]Answer) mutation.Result {
+	if own.Status != mutation.StatusSurvived && own.Status != mutation.StatusNotCovered {
+		return own
+	}
+
+	for _, importer := range slices.Sorted(maps.Keys(answers)) {
+		answer := answers[importer]
+
+		covered := make([]string, len(answer.CoveredBy))
+		for i, test := range answer.CoveredBy {
+			covered[i] = importer + "." + test
+		}
+
+		if answer.Caught() {
+			own.Status, own.KilledIn, own.KilledBy = answer.Status, importer, answer.KilledBy
+			own.CoveredBy, own.Error, own.Output = covered, answer.Error, ""
+
+			return own
+		}
+
+		if answer.Status == mutation.StatusSurvived {
+			own.Status = mutation.StatusSurvived
+			own.CoveredBy = slices.Concat(own.CoveredBy, covered)
+		}
+	}
+
+	return own
 }
 
 // Reusable reports whether a verdict of this status may be taken over by a

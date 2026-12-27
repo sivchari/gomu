@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,8 +69,21 @@ func TestScale(t *testing.T) {
 }
 `
 
+const importersCliTest = `package cli_test
+
+import (
+	"testing"
+
+	"example.com/imp/lib"
+)
+
+func TestCli(t *testing.T) {
+	lib.Triple(1)
+}
+`
+
 // importersProject writes a module in which lib is imported by app, directly
-// and through mid, and by broken, whose tests fail.
+// and through mid, and by cli.
 func importersProject(t *testing.T) string {
 	t.Helper()
 
@@ -89,13 +103,146 @@ func importersProject(t *testing.T) string {
 		"mid/mid.go":      "package mid\n\nimport \"example.com/imp/lib\"\n\nfunc Quad(x int) int { return lib.Double(lib.Double(x)) }\n",
 		"app/app.go":      "package app\n",
 		"app/app_test.go": importersAppTest,
-		"broken/broken_test.go": "package broken\n\nimport (\n\t\"testing\"\n\n\t\"example.com/imp/lib\"\n)\n\n" +
-			"func TestBroken(t *testing.T) {\n\tlib.Half(1)\n\tt.Fatal(\"always\")\n}\n",
+		"cli/cli.go":      "package cli\n",
+		"cli/cli_test.go": importersCliTest,
 	} {
 		writeProjectFile(t, root, name, content)
 	}
 
 	return root
+}
+
+// processes is how many test processes the run started.
+func (r reuseRun) processes() (n int) {
+	for _, phase := range r.engine.executor.Stats().Phases {
+		n += phase.Processes
+	}
+
+	return n
+}
+
+// requireAsked checks of which importers the run ran the tests.
+func requireAsked(t *testing.T, run reuseRun, app, cli bool) {
+	t.Helper()
+
+	for importer, want := range map[string]bool{importersApp: app, "example.com/imp/cli": cli} {
+		if got := strings.Contains(run.output, "Running the tests of "+importer+" "); got != want {
+			t.Errorf("asked %s: %v, want %v\n%s", importer, got, want, run.output)
+		}
+	}
+}
+
+// TestRun_ImportersReused checks that what an importer answered is taken over
+// while the importer and all it is built from are as they were.
+func TestRun_ImportersReused(t *testing.T) {
+	project := importersProject(t)
+
+	first := runProject(t, project, &RunOptions{})
+	requireOK(t, first)
+	requireImporterVerdicts(t, first)
+	requireAsked(t, first, true, true)
+
+	again := runProject(t, project, &RunOptions{})
+	requireOK(t, again)
+	requireImporterVerdicts(t, again)
+	requireImporterSurvivors(t, project)
+	requireAsked(t, again, false, false)
+
+	if n, mutants, builds := again.processes(), again.executed(), again.engine.executor.Stats().Builds; n+mutants+builds != 0 {
+		t.Errorf("a run with nothing changed started %d test processes, %d mutants and %d builds\n%s", n, mutants, builds, again.output)
+	}
+
+	writeProjectFile(t, project, "app/app_test.go", importersAppTest+"\nfunc TestMore(t *testing.T) {}\n")
+
+	app := runProject(t, project, &RunOptions{})
+	requireOK(t, app)
+	requireImporterVerdicts(t, app)
+	requireAsked(t, app, true, false)
+
+	writeProjectFile(t, project, "cli/cli_test.go", importersCliTest+"\nfunc TestMore(t *testing.T) {}\n")
+
+	cli := runProject(t, project, &RunOptions{})
+	requireOK(t, cli)
+	requireImporterVerdicts(t, cli)
+	requireAsked(t, cli, false, true)
+
+	fresh := runProject(t, project, &RunOptions{Fresh: true})
+	requireOK(t, fresh)
+	requireImporterVerdicts(t, fresh)
+	requireAsked(t, fresh, true, true)
+}
+
+// TestRun_ImportersReadsChanged checks that the tests of an importer whose
+// answers are taken over run again once something they read has changed, and
+// that the answers do not count while they fail.
+func TestRun_ImportersReadsChanged(t *testing.T) {
+	project := importersProject(t)
+	marker := filepath.Join(t.TempDir(), "app")
+
+	// Neither source nor test data, so no hash covers it. The marker goes
+	// through syscall, which unlike os does not log it.
+	writeProjectFile(t, project, "app/fixtures/want", "ok")
+	writeProjectFile(t, project, "app/fixture_test.go", `package app_test
+
+import (
+	"os"
+	"strings"
+	"syscall"
+	"testing"
+)
+
+func TestFixture(t *testing.T) {
+	if fd, err := syscall.Open(`+strconv.Quote(marker)+`, syscall.O_CREAT|syscall.O_WRONLY, 0o600); err == nil {
+		syscall.Close(fd)
+	}
+
+	if got, err := os.ReadFile("fixtures/want"); err != nil || !strings.HasPrefix(string(got), "ok") {
+		t.Fatal("fixture")
+	}
+}
+`)
+
+	run := func(name string, ran, asked bool) reuseRun {
+		t.Helper()
+
+		r := runProject(t, project, &RunOptions{})
+		requireOK(t, r)
+
+		if got := slowRan(t, marker); got != ran {
+			t.Errorf("%s: the tests of app ran = %v, want %v\n%s", name, got, ran, r.output)
+		}
+
+		if got := strings.Contains(r.output, "Running the tests of "+importersApp+" "); got != asked {
+			t.Errorf("%s: app was asked = %v, want %v\n%s", name, got, asked, r.output)
+		}
+
+		return r
+	}
+
+	requireImporterVerdicts(t, run("first run", true, true))
+	requireImporterVerdicts(t, run("nothing changed", false, false))
+
+	writeProjectFile(t, project, "app/fixtures/want", "ok, still")
+	requireImporterVerdicts(t, run("the fixture changed", true, false))
+	requireImporterVerdicts(t, run("nothing changed since", false, false))
+
+	writeProjectFile(t, project, "app/fixtures/want", "broken")
+
+	broken := run("the fixture breaks the test", true, false)
+
+	for _, res := range viable(t, broken, "Half") {
+		if res.Status != mutation.StatusNotCovered || res.KilledIn != "" {
+			t.Errorf("Half %s with app failing: %s in %q, want NOT_COVERED", res.Mutant.Description, res.Status, res.KilledIn)
+		}
+	}
+
+	if len(broken.summary.PackageFailures) != 0 {
+		t.Errorf("the failing importer counts as a failure of the run: %+v", broken.summary.PackageFailures)
+	}
+
+	writeProjectFile(t, project, "app/fixtures/want", "ok")
+	requireImporterVerdicts(t, run("the fixture is back", true, true))
+	requireImporterVerdicts(t, run("nothing changed at last", false, false))
 }
 
 // viable returns the results of the mutants of function that compile.
@@ -203,8 +350,11 @@ func requireImporterSurvivors(t *testing.T, project string) {
 // package whose tests do not pass takes no part.
 func TestRun_Importers(t *testing.T) {
 	project := importersProject(t)
+	writeProjectFile(t, project, "broken/broken_test.go",
+		"package broken\n\nimport (\n\t\"testing\"\n\n\t\"example.com/imp/lib\"\n)\n\n"+
+			"func TestBroken(t *testing.T) {\n\tlib.Half(1)\n\tt.Fatal(\"always\")\n}\n")
 
-	// Only lib is mutated: app and broken are found in the module.
+	// Only lib is mutated: app, cli and broken are found in the module.
 	var warnings bytes.Buffer
 
 	first := runProjectContext(t.Context(), t, project+"/lib", &RunOptions{}, func(e *Engine) {
