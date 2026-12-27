@@ -28,6 +28,8 @@ type TypedPackage struct {
 	// Fset holds the positions of Files, which are shared: do not modify them.
 	Fset  *token.FileSet
 	Files []*ast.File
+	// Sources holds what each of Files was parsed from.
+	Sources [][]byte
 	// Info covers Files, with partial results if the package has type errors.
 	Info  *types.Info
 	Types *types.Package
@@ -219,10 +221,16 @@ func (t *typedPackages) loadPackage(dir string) (*TypedPackage, error) {
 func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error) {
 	fset := token.NewFileSet()
 	files := make([]*ast.File, 0, len(root.GoFiles))
+	sources := make([][]byte, 0, len(root.GoFiles))
 	paths := make(map[string]int, len(root.GoFiles))
 
 	for _, name := range root.GoFiles {
-		f, err := parser.ParseFile(fset, name, nil, parser.ParseComments|parser.SkipObjectResolution)
+		src, err := os.ReadFile(name)
+		if err != nil {
+			return nil, fmt.Errorf("the package cannot be read: %w", err)
+		}
+
+		f, err := parser.ParseFile(fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
 			return nil, fmt.Errorf("the package does not parse: %w", err)
 		}
@@ -233,6 +241,7 @@ func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error)
 
 		paths[filepath.Clean(name)] = len(files)
 		files = append(files, f)
+		sources = append(sources, src)
 	}
 
 	if len(files) == 0 {
@@ -248,6 +257,7 @@ func (t *typedPackages) typeCheck(root *packages.Package) (*TypedPackage, error)
 		Path:    root.PkgPath,
 		Fset:    fset,
 		Files:   files,
+		Sources: sources,
 		Sizes:   root.TypesSizes,
 		paths:   paths,
 		imports: imports,

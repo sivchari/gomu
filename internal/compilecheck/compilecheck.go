@@ -13,6 +13,7 @@ import (
 	"go/parser"
 	"go/types"
 	"strings"
+	"sync"
 
 	"github.com/sivchari/gomu/internal/analysis"
 )
@@ -46,6 +47,11 @@ type Result struct {
 // is safe for concurrent use.
 type Checker struct {
 	bc *analysis.BuildContext
+
+	// spares are the copies of the package sparesOf that no check is using.
+	mu       sync.Mutex
+	sparesOf *analysis.TypedPackage
+	spares   []*scratch
 }
 
 // New returns a Checker backed by the packages bc loads. A nil bc is valid:
@@ -56,6 +62,10 @@ func New(bc *analysis.BuildContext) *Checker {
 
 // Check type-checks the package of filePath with src as the content of
 // filePath. src must be the whole mutated file.
+//
+// Where src changes the body of one function only, that function is checked by
+// itself first. Src is taken to compile if it passes; every other answer comes
+// from checking the whole package.
 func (c *Checker) Check(filePath string, src []byte) Result {
 	pkg, err := c.bc.LoadPackage(filePath)
 	if err != nil {
@@ -71,6 +81,10 @@ func (c *Checker) Check(filePath string, src []byte) Result {
 	i, ok := pkg.Index(filePath)
 	if !ok {
 		return Result{Verdict: Unknown, Message: "file is not part of the loaded package"}
+	}
+
+	if c.bodyCompiles(pkg, i, src) {
+		return Result{Verdict: Compiles}
 	}
 
 	// The file set is shared with every other check; the mutated file is
