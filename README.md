@@ -413,7 +413,11 @@ testdata/
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
   SIGINT, SIGTERM or SIGHUP (unless gomu was started ignoring it, as by `nohup`) the group is killed with `SIGKILL`,
   children included (on Windows, with `taskkill /T`). A second signal ends gomu at once. A process that leaves the group
-  (`setsid`) is not reached, and a gomu that is itself killed with `SIGKILL` leaves a test that loops running.
+  (`setsid`) is not reached. A gomu that is itself killed with `SIGKILL` can do none of this: on macOS and Windows it
+  leaves a looping test running. On Linux a test binary with the memory watcher also limits its own CPU time
+  (`RLIMIT_CPU`), to the time limit (plus 10s) on every CPU, so the kernel ends a test left looping, after seconds to
+  hours of CPU time depending on the limit. A test that sleeps or waits uses none and stays. Tests cannot raise this
+  limit.
 - **A deadlock ends at once.** A mutant that removes an `Unlock`, a send or a `close` often leaves every goroutine
   asleep. The Go runtime says so and the run ends, long before its limit; the mutant is `TIMED_OUT`, as it would have
   been there, with `Test execution deadlocked` as its error. A deadlock the runtime cannot see (a timer is set, a

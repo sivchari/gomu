@@ -516,7 +516,7 @@ func (e *Engine) goTest(parent context.Context, dir string, args []string, timeo
 	defer removeTemp()
 
 	cmd := e.goCommand(ctx, dir, args)
-	cmd.Env = append(append(cmd.Env, env...), tempEnv...)
+	cmd.Env = append(append(append(cmd.Env, env...), tempEnv...), cpuBound(timeout))
 
 	start := time.Now()
 	output, err := cmd.CombinedOutput()
