@@ -2,6 +2,7 @@
 package execution
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -74,6 +75,10 @@ type Engine struct {
 	// Reads).
 	reads   map[string]analysis.TestReads
 	checkMu sync.Mutex
+
+	// judgeDir, when set, is the directory whose tests judge the mutants instead
+	// of those of their own package (see RunImporter).
+	judgeDir string
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
 	overlayRun func(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result
@@ -324,7 +329,7 @@ func goTestArgs(overlayPath string, extra []string) []string {
 // it starts and that binary's children are killed at the timeout and when
 // parent ends.
 func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout time.Duration) mutation.Result {
-	dir := filepath.Dir(mutCtx.OriginalPath)
+	dir := cmp.Or(e.judgeDir, filepath.Dir(mutCtx.OriginalPath))
 
 	overlayPath, env, err := e.boundOverlay(dir, mutCtx)
 	if err != nil {
