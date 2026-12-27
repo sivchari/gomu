@@ -387,6 +387,13 @@ testdata/
   value that depends on time or chance may differ in a later run although it did not in that one. A mutant an earlier
   run saw killed therefore runs anyway, `--verify` checks such verdicts against a build of the mutant on its own, and
   `--select-tests=false` runs every test.
+- **Then the packages that import it.** A mutant that survived its own package's tests, or that none of them runs, is run
+  against the tests of every other package of the module whose test binary links the mutated one, directly or not,
+  whichever packages the run was pointed at. The first one that catches it names itself in `killedIn` (and `coveredBy`
+  writes its tests as `import/path.TestName`); one that only runs the code turns `NOT_COVERED` into `SURVIVED`. A
+  package whose tests do not pass without any mutation takes no part, and gomu says so; that does not change the exit
+  code. These verdicts are not reused: the stored results keep what a package's own tests say, and every run asks the
+  importing packages again.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is

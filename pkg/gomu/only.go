@@ -199,11 +199,17 @@ func reportOnly(w io.Writer, ids []string, decided []mutation.Result) error {
 func onlyLine(id string, r mutation.Result) string {
 	switch r.Status {
 	case mutation.StatusKilled:
+		line := id + " KILLED"
 		if r.KilledBy != "" {
-			return id + " KILLED by " + r.KilledBy
+			line += " by " + r.KilledBy
 		}
 
-		return id + " KILLED"
+		// The tests of a package that imports the mutated one.
+		if r.KilledIn != "" {
+			line += " in " + r.KilledIn
+		}
+
+		return line
 	case mutation.StatusNotCovered:
 		return id + " NOT_COVERED (no test runs this code)"
 	case mutation.StatusNotViable:

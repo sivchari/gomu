@@ -209,6 +209,11 @@ func listSurvivors(root string, entries []results.Entry, allMutants bool) ([]Sur
 	var files []string
 
 	for _, e := range entries {
+		// What the tests of importing packages made of the verdict.
+		if e.Elsewhere != nil {
+			e.Status, e.CoveredBy = e.Elsewhere.Status, e.Elsewhere.CoveredBy
+		}
+
 		if e.Status != mutation.StatusSurvived && e.Status != mutation.StatusNotCovered {
 			continue
 		}

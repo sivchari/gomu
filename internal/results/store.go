@@ -79,6 +79,18 @@ type Entry struct {
 	// minimal set of mutants. It is false for one that generated every
 	// replacement operator, as every run did before there was a minimal set.
 	MinimalSet bool `json:"minimalSet,omitempty"`
+	// Elsewhere is what the verdict became once the tests of the packages that
+	// import the mutated one had run, where they added to it. Reuse does not
+	// read it, as every run asks those tests again: it is for listing what a
+	// run did not catch.
+	Elsewhere *Elsewhere `json:"elsewhere,omitempty"`
+}
+
+// Elsewhere is the verdict of a mutant once the tests of the packages that
+// import its own had run.
+type Elsewhere struct {
+	Status    mutation.Status `json:"status"`
+	CoveredBy []string        `json:"coveredBy,omitempty"`
 }
 
 // Reusable reports whether a verdict of this status may be taken over by a
