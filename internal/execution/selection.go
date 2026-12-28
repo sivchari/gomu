@@ -426,7 +426,7 @@ func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
 	rc := &recorder{r: r, g: g, plan: plan, done: done}
 
 	r.sched.submitCost(prioRun, costFirst, func() {
-		if r.ctx.Err() != nil || g.baselineFailed.Load() {
+		if r.ctx.Err() != nil {
 			done(nil)
 
 			return
@@ -627,7 +627,7 @@ func (rc *recorder) record(i int) {
 		}
 	}()
 
-	if rc.r.ctx.Err() != nil || rc.g.baselineFailed.Load() || rc.failure() != "" {
+	if rc.r.ctx.Err() != nil || rc.failure() != "" {
 		return
 	}
 
@@ -697,7 +697,7 @@ func (rc *recorder) failure() string {
 
 // finish hands the selection on, once every unit has run.
 func (rc *recorder) finish() {
-	if rc.r.ctx.Err() != nil || rc.g.baselineFailed.Load() {
+	if rc.r.ctx.Err() != nil {
 		rc.done(nil)
 
 		return

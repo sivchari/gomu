@@ -68,9 +68,9 @@ func TestLess(t *testing.T) {
 }
 `
 
-// TestRunAll_FirstRunsMadeAtOnceRecordOnce checks a package with few mutants
-// and workers to make its first runs at once, which records in one of them.
-func TestRunAll_FirstRunsMadeAtOnceRecordOnce(t *testing.T) {
+// TestRunAll_RecordsOnceAndRunsTheMutant checks that a single recording
+// suffices and the mutant still runs even when the recorded operands differ.
+func TestRunAll_RecordsOnceAndRunsTheMutant(t *testing.T) {
 	t.Parallel()
 
 	bc, mutants := module(t, map[string]string{"a.go": valuesSrc, "a_test.go": unequalTest}, "a.go")

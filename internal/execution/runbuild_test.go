@@ -17,8 +17,8 @@ import (
 // The tests in this file build a package for real, one as small as will do:
 // what run.build decides cannot be reached without a test binary of it.
 
-// runBuilt runs the one mutant with two workers, which keeps the first runs of
-// the package apart. It stops a run that builds the package again, or keeps
+// runBuilt runs one mutant with two workers.
+// It stops a run that builds the package again, or keeps
 // running its baseline, since such a run would never end.
 func runBuilt(t *testing.T, e *Engine, mutants []mutation.Mutant) mutation.Result {
 	t.Helper()

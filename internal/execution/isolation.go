@@ -77,8 +77,6 @@ type copyPool struct {
 	mu   sync.Mutex
 	free []*workspace.Tree
 	made int
-	// took is how long the first copy made took.
-	took time.Duration
 	// err is why the tree cannot be copied, once it could not for a reason that
 	// stays.
 	err error
@@ -109,7 +107,6 @@ func (p *copyPool) take() (*workspace.Tree, error) {
 	// The last element of the path is the module's, since a test may look at
 	// the name of the directory it is in.
 	at := filepath.Join(p.base, strconv.Itoa(n))
-	start := time.Now()
 
 	tree, err := p.copyTo(filepath.Join(at, filepath.Base(p.root)))
 	if err != nil {
@@ -126,31 +123,7 @@ func (p *copyPool) take() (*workspace.Tree, error) {
 		return nil, err
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	if p.took == 0 {
-		p.took = time.Since(start)
-	}
-
 	return tree, nil
-}
-
-// checkTime returns how long a check of copies for workers processes (see
-// Engine.probe) is expected to take: a run of the tests, since it runs them at
-// once, reading the source, and the copies it has yet to make, one after
-// another.
-func (p *copyPool) checkTime(run, read time.Duration, workers int) time.Duration {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	return run + read + time.Duration(max(0, probeCopies(workers)-p.made))*p.took
-}
-
-// probeCopies is how many copies a check for workers processes runs the tests
-// in, beside the run in the source directory.
-func probeCopies(workers int) int {
-	return max(1, min(workers, probeProcesses)-1)
 }
 
 // copyTo copies the tree to dir, again while the source changes under it, such
@@ -199,47 +172,6 @@ type copies struct {
 	mu       sync.Mutex
 	pools    map[string]*copyPool // by root
 	packages map[string]*isolation
-	before   map[string]workspace.Snapshot // by package, see Engine.keepSource
-}
-
-// keepSource notes how the source was before runs of the tests of the package
-// in dir that decided nothing about it. A probe judges the writes from then on:
-// what those runs made is there by the time it starts, and a test that makes a
-// file only where there is none would not be seen to.
-func (e *Engine) keepSource(dir string, before workspace.Snapshot) {
-	e.copies.mu.Lock()
-	defer e.copies.mu.Unlock()
-
-	if e.copies.before == nil {
-		e.copies.before = make(map[string]workspace.Snapshot)
-	}
-
-	e.copies.before[dir] = before
-}
-
-// keptSource returns what keepSource noted for the package in dir.
-func (e *Engine) keptSource(dir string) (workspace.Snapshot, bool) {
-	e.copies.mu.Lock()
-	defer e.copies.mu.Unlock()
-
-	before, ok := e.copies.before[dir]
-
-	return before, ok
-}
-
-// sourceBefore returns how the source was before the first run of the tests of
-// the package in dir: as kept, or else as it is in pool now.
-func (e *Engine) sourceBefore(dir string, pool *copyPool) (workspace.Snapshot, error) {
-	if before, ok := e.keptSource(dir); ok {
-		return before, nil
-	}
-
-	before, err := workspace.Take(pool.root, pool.skip)
-	if err != nil {
-		return before, fmt.Errorf("execution: %w", err)
-	}
-
-	return before, nil
 }
 
 // isolationOf returns how the processes of the package in dir are kept apart,
@@ -382,12 +314,12 @@ func (e *Engine) probe(ctx context.Context, dir string, workers int, original fu
 		return original()
 	}
 
-	at := probeCopies(workers)
+	at := max(1, min(workers, probeProcesses)-1)
 	p := &probing{e: e, pool: pool, rel: rel, run: run, ownWrites: map[string]bool{}}
 
-	p.before, err = e.sourceBefore(dir, pool)
+	p.before, err = workspace.Take(pool.root, pool.skip)
 	if err != nil {
-		e.runInPlace(dir, err.Error())
+		e.runInPlace(dir, "execution: "+err.Error())
 
 		return original()
 	}
@@ -667,5 +599,5 @@ func (e *Engine) removeCopies() {
 		}
 	}
 
-	e.copies.pools, e.copies.packages, e.copies.before = nil, nil, nil
+	e.copies.pools, e.copies.packages = nil, nil
 }
