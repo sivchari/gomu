@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -416,15 +415,14 @@ func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage stri
 // one, the test binary of the package in dir. It returns an empty path for a
 // package without tests, and the output of the go command when it fails.
 func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage string) (bin, output string, err error) {
-	bin = filepath.Join(stage, "package.test")
-	if runtime.GOOS == "windows" {
-		bin += ".exe"
-	}
+	// Given a directory, "go test -c" names the binary itself, as "go test"
+	// does. A test can read that name from os.Args[0].
+	built := filepath.Join(stage, "built")
 
 	// "go test" links the binaries it throws away without symbols and debug
 	// information, and -c alone keeps them. A -ldflags of the user's comes
 	// later and replaces this one.
-	args := []string{"test", "-c", "-o", bin, "-vet=off", "-ldflags=-s -w"}
+	args := []string{"test", "-c", "-o", built + string(os.PathSeparator), "-vet=off", "-ldflags=-s -w"}
 	if overlayPath != "" {
 		args = append(args, "-overlay="+overlayPath)
 	}
@@ -435,17 +433,9 @@ func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage strin
 		return "", string(out), fmt.Errorf("failed to build the tests: %w", err)
 	}
 
-	if _, err := os.Stat(bin); err != nil {
-		// "go test -c" writes no binary for a package without tests; any
-		// other error means the build's outcome is unknown.
-		if errors.Is(err, fs.ErrNotExist) {
-			return "", "", nil
-		}
+	bin, err = builtBinary(built, runtime.GOOS)
 
-		return "", "", fmt.Errorf("failed to find the test binary: %w", err)
-	}
-
-	return bin, "", nil
+	return bin, "", err
 }
 
 // boundOverlay returns the overlay and the environment that run the mutant of
