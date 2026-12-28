@@ -205,8 +205,6 @@ func TestSelection_KeepsChoosingWhenATestDoesNotRecordAlone(t *testing.T) {
 			sub := mutantAt(t, mutants, src, "func Sub", "-", "+")
 
 			e := engineFor(t, bc, ModeSchemata)
-			// Tried first and alone, where it fails whatever the mutant does.
-			e.SetPriorKillers(map[string]string{mutants[add].ID: "TestUse"})
 
 			dir := filepath.Dir(mutants[add].FilePath)
 			e.SetTracked(map[string][]string{dir: {filepath.Join(dir, "a_test.go")}})
@@ -299,13 +297,9 @@ func TestSelection_OnlyUncoveredSurvivorsChange(t *testing.T) {
 	}
 }
 
-// TestSelection_StateLeftByAnEarlierTest records a decision. TestGet passes
-// alone and after TestSet, but it only fails the mutants of Get and of Set
-// after TestSet has left state behind. Every test runs alone, both when the
-// sites are recorded and when a mutant is run, so the verdict is the one the
-// tests give alone: the mutants survive. Without selection the suite runs in
-// one process and kills them. --verify reports exactly such mutants as
-// disagreements.
+// TestSelection_StateLeftByAnEarlierTest checks mutants of Get and of Set that
+// the tests passing them leave alive alone, and that TestGet only fails after
+// TestSet has left state behind: the run of every test kills them.
 func TestSelection_StateLeftByAnEarlierTest(t *testing.T) {
 	t.Parallel()
 
@@ -324,8 +318,8 @@ func TestSelection_StateLeftByAnEarlierTest(t *testing.T) {
 			t.Fatalf("%s: the whole suite should kill it: %s", c.where, without[0].Status)
 		}
 
-		if with[0].Status != mutation.StatusSurvived || !slices.Equal(with[0].CoveredBy, []string{c.test}) {
-			t.Errorf("%s: %s covered by %v; want SURVIVED, covered by %s only", c.where, with[0].Status, with[0].CoveredBy, c.test)
+		if with[0].Status != mutation.StatusKilled || !slices.Equal(with[0].CoveredBy, []string{c.test}) {
+			t.Errorf("%s: %s covered by %v; want KILLED, covered by %s only", c.where, with[0].Status, with[0].CoveredBy, c.test)
 		}
 	}
 }

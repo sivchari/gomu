@@ -173,21 +173,6 @@ func TestBuild_PackageThatCannotBeRewritten_BuiltOnItsOwn(t *testing.T) {
 	}
 }
 
-// pickOne returns the first mutant of the function name.
-func pickOne(t *testing.T, mutants []mutation.Mutant, name string) mutation.Mutant {
-	t.Helper()
-
-	for _, m := range mutants {
-		if m.Function == name {
-			return m
-		}
-	}
-
-	t.Fatalf("no mutant of %s", name)
-
-	return mutation.Mutant{}
-}
-
 // buildNow builds the one package of mutants as build finds it once the compile
 // checks are over, which said of each what verdicts says, and runs what that
 // queues.
@@ -232,72 +217,4 @@ func TestBuild_NothingLeftToRun_TestsNotNotedToPass(t *testing.T) {
 	if len(e.checked) != 0 {
 		t.Errorf("checked = %v, want no package noted", e.checked)
 	}
-}
-
-// TestBuild_MutantThatCannotBeSwitched_PackageRunsItsTests checks that killers
-// stand for the tests of a package only where each mutant of it is switched.
-func TestBuild_MutantThatCannotBeSwitched_PackageRunsItsTests(t *testing.T) {
-	t.Parallel()
-
-	tests := map[string]struct {
-		functions []string
-		verdicts  []compilecheck.Verdict
-	}{
-		"beside one that is switched": {
-			functions: []string{"Add", "Sub"},
-			verdicts:  []compilecheck.Verdict{compilecheck.Compiles, compilecheck.Unknown},
-		},
-		"alone": {functions: []string{"Add"}, verdicts: []compilecheck.Verdict{compilecheck.Unknown}},
-	}
-
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			bc, all, _ := aloneModule(t, "")
-
-			var mutants []mutation.Mutant
-			for _, function := range tt.functions {
-				mutants = append(mutants, pickOne(t, all, function))
-			}
-
-			e := engineFor(t, bc, ModeSchemata)
-			e.SetWarnWriter(io.Discard)
-			e.SetPriorKillers(killersBy(mutants, aloneKillers))
-			e.SetBaselineOptional([]string{filepath.Dir(mutants[0].FilePath)})
-
-			for _, got := range buildNow(e, mutants, tt.verdicts) {
-				if got.Status != mutation.StatusKilled {
-					t.Errorf("%s: %s (%s), want every mutant run and killed", got.Mutant.Function, got.Status, got.Error)
-				}
-			}
-
-			if n := e.Stats().Overlaid; n != 1 {
-				t.Errorf("%d built on their own, want 1", n)
-			}
-		})
-	}
-}
-
-// TestBuild_KillersDecideAll_PackageCountsAsPassing checks what is left when
-// nothing else of a package runs.
-func TestBuild_KillersDecideAll_PackageCountsAsPassing(t *testing.T) {
-	t.Parallel()
-
-	bc, all, _ := aloneModule(t, "")
-	mutants := []mutation.Mutant{pickOne(t, all, "Add")}
-
-	results, e := aloneRun(t, bc, mutants, killersBy(mutants, aloneKillers))
-
-	wantKilledBy(t, results, aloneKillers)
-
-	if n := e.Stats().Phases[PhaseBaseline].Processes; n != 0 {
-		t.Errorf("%d baseline runs, want none", n)
-	}
-
-	if failure, noted := e.checked[filepath.Dir(mutants[0].FilePath)]; !noted || failure != nil {
-		t.Errorf("checked = %v, want the package noted to pass", e.checked)
-	}
-
-	noStageLeft(t, e)
 }

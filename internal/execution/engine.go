@@ -44,18 +44,12 @@ type Engine struct {
 	note            io.Writer
 	warnMu          sync.Mutex
 	stats           statsCounters
-	// selectTests makes a mutant run only against the tests that run its code.
+	// selectTests makes the tests that run the code of a mutant run first.
 	selectTests bool
-	// priorKillers maps the ID of a mutant to the test that killed it in an
-	// earlier run, which is run first.
-	priorKillers map[string]string
 	// tracked maps a package directory to its test files; the functions of
 	// these packages are recorded.
 	tracked map[string][]string
-	// baselineOptional are the package directories whose mutants their killers
-	// may decide alone (see SetBaselineOptional).
-	baselineOptional map[string]bool
-	copies           copies
+	copies  copies
 	// temp holds the temporary directories of the test processes.
 	temp testTemp
 	// gate bounds the memory of the test processes that run at once.

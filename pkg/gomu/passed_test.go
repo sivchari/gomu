@@ -170,8 +170,7 @@ func TestSwitched(t *testing.T) {
 func TestRun_PassingWithOtherFlagsDoesNotCount(t *testing.T) {
 	for _, arg := range []string{"-short", "-run=Add|Sub|Slow"} {
 		t.Run(arg, func(t *testing.T) {
-			// With a survivor, the killers alone do not decide the package.
-			project, _ := aloneProject(t, "\nfunc Half(x int) int { return x / 2 }\n")
+			project, _ := aloneProject(t, "")
 
 			writeProjectFile(t, project, "long_test.go", `package calc
 
@@ -271,32 +270,5 @@ func TestBroken(t *testing.T) {
 
 	if !slowRan(t, marker) {
 		t.Errorf("the tests of the package did not run once they could pass again\n%s", r.output)
-	}
-}
-
-// Mutants that their killers decide alone leave the tests of the package
-// unrun, which the next run with nothing to run does.
-func TestRun_KillersAloneDoNotCountAsPassedTests(t *testing.T) {
-	project, marker := aloneProject(t, "")
-
-	requireOK(t, runProject(t, project, &RunOptions{}))
-	slowRan(t, marker)
-
-	writeProjectFile(t, project, "calc.go", aloneSource+"\nvar unused int\n")
-
-	alone := runProject(t, project, &RunOptions{})
-	requireOK(t, alone)
-
-	if slowRan(t, marker) {
-		t.Fatalf("the killers were not tried alone\n%s", alone.output)
-	}
-
-	for _, ran := range []bool{true, false} {
-		r := runProject(t, project, &RunOptions{})
-		requireOK(t, r)
-
-		if got := slowRan(t, marker); got != ran {
-			t.Errorf("the tests of the package ran = %v, want %v\n%s", got, ran, r.output)
-		}
 	}
 }

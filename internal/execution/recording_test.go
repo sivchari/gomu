@@ -148,9 +148,9 @@ func TestRunAll_DoesNotRunAllTestsAgainWhereTheirRecordingFailed(t *testing.T) {
 }
 
 // compareWithEveryTest runs every mutant of a.go in files with test selection
-// and without it, which must give each the same status, and returns the engine
-// of the run with it and what that run warned.
-func compareWithEveryTest(t *testing.T, files map[string]string) (*Engine, string) {
+// and without it, which must give each the same status. It returns the engine
+// of the run with it, what that run warned and the results of the run without.
+func compareWithEveryTest(t *testing.T, files map[string]string) (*Engine, string, []mutation.Result) {
 	t.Helper()
 
 	bc, mutants := module(t, files, "a.go")
@@ -183,7 +183,7 @@ func compareWithEveryTest(t *testing.T, files map[string]string) (*Engine, strin
 		}
 	}
 
-	return selected, warnings.String()
+	return selected, warnings.String(), without
 }
 
 // countSrc counts what one test leaves for the next: Accept(0) counted by
@@ -271,7 +271,7 @@ func TestRunAll_AgreesWithRunningEveryTest(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 
-			e, warnings := compareWithEveryTest(t, c.files)
+			e, warnings, _ := compareWithEveryTest(t, c.files)
 
 			if stats := e.Stats(); stats.Overlaid != 0 || stats.Selected != 1 || warnings != "" {
 				t.Errorf("%d built on their own, %d selected, warnings %q; want one build and no warning",

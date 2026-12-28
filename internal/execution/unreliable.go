@@ -305,15 +305,9 @@ func (e *Engine) judged(res mutation.Result) mutation.Result {
 
 		res.Status, res.KilledBy = mutation.StatusError, ""
 		res.Error = "only " + by + " can tell, which also fails without any mutation"
-	case res.Status == mutation.StatusSurvived && len(res.CoveredBy) == 0:
+	case res.Status == mutation.StatusSurvived:
 		// Every test ran for it.
 		res.LeftOut = names
-	case res.Status == mutation.StatusSurvived:
-		for _, name := range res.CoveredBy {
-			if unreliable(name) {
-				res.LeftOut = append(res.LeftOut, name)
-			}
-		}
 	}
 
 	return res

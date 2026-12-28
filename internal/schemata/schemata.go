@@ -121,12 +121,6 @@ func (p *Plan) ActiveLimited(id int, limit int64) string {
 	return p.ActiveValue(id) + ":" + strconv.FormatInt(limit, 10)
 }
 
-// ActiveReporting is ActiveLimited for a run that makes file when it first
-// passes the site of mutant id; with file "" it makes none.
-func (p *Plan) ActiveReporting(id int, limit int64, file string) string {
-	return p.ActiveLimited(id, limit) + ":" + file
-}
-
 // RecordValue returns the value of GOMU_RECORD that makes a run write the
 // sites it passes to file.
 func (p *Plan) RecordValue(file string) string {
