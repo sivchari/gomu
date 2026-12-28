@@ -34,12 +34,23 @@ var rootCmd = &cobra.Command{
 	Long: `gomu is a mutation testing tool that helps validate the quality of your Go test suite.
 It introduces controlled changes (mutations) to your code and checks if your tests catch them.
 
+Run gomu in a Go module to get started. Use gomu run --help for run options.
+
 Features:
 - Results of unchanged packages are reused between runs
 - Git integration for change detection  
 - Parallel execution with goroutines
 - Go-specific mutations (generics, error handling, etc.)`,
-	RunE: runMutationTesting,
+	RunE: func(cmd *cobra.Command, args []string) error {
+		run := newRunCommand()
+		run.SetContext(cmd.Context())
+		run.SetOut(cmd.OutOrStdout())
+		run.SetErr(cmd.ErrOrStderr())
+
+		paths, testArgs := splitPathsAndTestArgs(cmd, args)
+
+		return runMutationTesting(run, paths, testArgs)
+	},
 	// Usage is noise once flags have parsed and RunE fails (for example on a
 	// quality-gate miss); main prints the error itself, so cobra must not too.
 	SilenceUsage:  true,
@@ -116,9 +127,13 @@ says, and leaves the threshold and the pull request comment to "gomu merge".
 By default each package is built once, with every mutant it can switch at run
 time compiled in (--engine=schemata). Mutants that cannot be switched, such as
 those in constant expressions, are built one by one. --engine=overlay builds
-one program per mutant, as before; --verify N cross-checks N mutants.`,
+one program per mutant.`,
 		Args: cobra.ArbitraryArgs,
-		RunE: runMutationTesting,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			paths, testArgs := splitPathsAndTestArgs(cmd, args)
+
+			return runMutationTesting(cmd, paths, testArgs)
+		},
 		// See rootCmd: cobra's usage dump after a RunE error is noise.
 		SilenceUsage: true,
 	}
@@ -142,7 +157,6 @@ one program per mutant, as before; --verify N cross-checks N mutants.`,
 	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
 	cmd.Flags().String("shard", "", "run the i-th of n parts of the run, written i/n with 1 <= i <= n, to share it between machines; \"gomu merge\" combines the reports (see above)")
 	cmd.Flags().Bool("all-mutants", false, "generate every mutant: each replacement of a comparison or of && and ||, not only the minimal set that no test can tell apart from the others (a < b becomes <=, != and false; with this flag also >, >=, == and !=), and the mutants the skip rules leave out")
-	cmd.Flags().Int("verify", 0, "run this many randomly chosen mutants decided by the schemata engine through the overlay engine as well, and use the overlay's result where they disagree")
 
 	return cmd
 }
@@ -242,7 +256,7 @@ func splitPathsAndTestArgs(cmd *cobra.Command, args []string) (paths, testArgs [
 	return args[:dashAt], args[dashAt:]
 }
 
-func runMutationTesting(cmd *cobra.Command, args []string) error {
+func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 	// --list is informational only: print the supported mutators and exit
 	// without discovering files or running any mutation.
 	if list, _ := cmd.Flags().GetBool("list"); list {
@@ -254,8 +268,6 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	if err := validateFlags(cmd); err != nil {
 		return err
 	}
-
-	paths, testArgs := splitPathsAndTestArgs(cmd, args)
 
 	shardIndex, shardCount, err := shardFlag(cmd)
 	if err != nil {
@@ -276,7 +288,6 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 	failOnGate, _ := cmd.Flags().GetBool("fail-on-gate")
 	includeGenerated, _ := cmd.Flags().GetBool("include-generated")
 	engineName, _ := cmd.Flags().GetString("engine")
-	verify, _ := cmd.Flags().GetInt("verify")
 	selectTests, _ := cmd.Flags().GetBool("select-tests")
 	fresh, _ := cmd.Flags().GetBool("fresh")
 	only, _ := cmd.Flags().GetStringSlice("only")
@@ -331,7 +342,6 @@ func runMutationTesting(cmd *cobra.Command, args []string) error {
 		IncludeGenerated: includeGenerated,
 		TestArgs:         testArgs,
 		Engine:           engineName,
-		Verify:           verify,
 		NoTestSelection:  !selectTests,
 		Fresh:            fresh,
 		Only:             only,
@@ -399,7 +409,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "verify", "select-tests", "fresh", "only", "shard", "all-mutants"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "select-tests", "fresh", "only", "shard", "all-mutants"}
 
 	var ignored []string
 
