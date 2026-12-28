@@ -56,10 +56,12 @@ go build -o gomu ./cmd/gomu
 
 ## Quick Start
 
-1. **Run on the whole module:**
+1. **Run in a Go module:**
 ```bash
-gomu run
+gomu
 ```
+
+This uses the same defaults as `gomu run` and requires no configuration file.
 
 2. **Run in CI environment:**
 ```bash
@@ -141,7 +143,6 @@ changes count, and a base that cannot be used is an error.
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant first against the tests that run its code, and against every test only where those pass (see below). `false` runs every test for every mutant |
 | `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
-| `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--changed-lines` | `false` | Mutate only the lines added or modified since the base, not whole files (see [Mutation testing of changed lines](#mutation-testing-of-changed-lines)) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
@@ -642,7 +643,7 @@ gomu merge reports/      # every mutation-report.json in and below reports/
 - Where a report has its part's `.gomu/results.json` beside it, `gomu merge` stores those verdicts in `.gomu/`, so
   that the next run of any part can reuse all of them.
 - `--shard` works with `--changed-lines`, `--base-sha`, `--incremental=false`, `--dry-run` (which lists the part's
-  mutants) and `--verify` (which checks mutants of the part), but not with `--only`.
+  mutants). `--shard` and `--only` are mutually exclusive.
 
 With the GitHub Action, run the parts as a matrix and merge in a job of its own:
 

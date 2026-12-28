@@ -102,12 +102,18 @@ func writeFiles(t *testing.T, dir string, files map[string]string) {
 func gomuRun(t *testing.T, dir string, args ...string) (int, string) {
 	t.Helper()
 
+	return invokeGomu(t, dir, append([]string{"run", "--incremental=false"}, args...)...)
+}
+
+func invokeGomu(t *testing.T, dir string, args ...string) (int, string) {
+	t.Helper()
+
 	bin, err := buildGomu()
 	if err != nil {
 		t.Fatalf("go build: %v", err)
 	}
 
-	cmd := exec.Command(bin, append([]string{"run", "--incremental=false"}, args...)...)
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
 
 	for _, kv := range os.Environ() {
@@ -317,6 +323,22 @@ func TestRun_OnlyWithFailingTestsCouldNotRun(t *testing.T) {
 	wantRun(t, code, out, exitFailure, "./good: tests fail")
 }
 
+func TestRun_WithoutConfig(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		args []string
+	}{
+		{name: "root"},
+		{name: "run", args: []string{"run"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeModule(t, map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest})
+			code, out := invokeGomu(t, dir, tt.args...)
+			wantRun(t, code, out, 0, "gomu: testing", "Mutation Score:")
+		})
+	}
+}
+
 func TestRun_Threshold(t *testing.T) {
 	dir := writeModule(t, map[string]string{"good/good.go": goodSource, "good/good_test.go": weakTest})
 
@@ -354,6 +376,7 @@ func TestRun_RejectsInvalidFlags(t *testing.T) {
 		{"--threshold=-1", []string{"--threshold", "between 0 and 100"}},
 		{"--threshold=101", []string{"--threshold", "between 0 and 100"}},
 		{"--threshold=NaN", []string{"--threshold", "between 0 and 100"}},
+		{"--verify=1", []string{"unknown flag: --verify"}},
 		{"--no-such-flag", []string{"--no-such-flag"}},
 	}
 
