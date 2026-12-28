@@ -53,7 +53,6 @@ func (e *Engine) ForgetPackages() {
 	clear(e.checked)
 	clear(e.reads)
 	clear(e.seen)
-	e.deadlines.Clear()
 }
 
 // MarkPassed records that the tests of dir pass on the original code, so that
@@ -97,7 +96,7 @@ var goCaches = sync.OnceValue(func() []string {
 func (e *Engine) noteReads(dir, log string, start time.Time) {
 	root := analysis.FindModuleRoot(dir)
 	// What gomu sets for the tests, and what it writes itself.
-	env := []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR", "PWD", schemata.EnvVar, schemata.EnvRecord, memoryEnv, cpuEnv}
+	env := []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR", "PWD", schemata.EnvVar, schemata.EnvRecord, memoryEnv}
 
 	own := append(e.temp.dirs(), filepath.Join(root, results.Dir))
 	own = append(own, goCaches()...)
@@ -135,9 +134,9 @@ func failureKind(base mutation.Result) FailureKind {
 	switch {
 	case base.Status == mutation.StatusTimedOut && base.Error == ErrorMemoryLimit:
 		return FailureMemory
-	case base.Status == mutation.StatusTimedOut && base.Error != errDeadlock:
+	case base.Status == mutation.StatusTimedOut:
 		return FailureTimeout
-	case base.Status == mutation.StatusKilled, base.Error == errDeadlock:
+	case base.Status == mutation.StatusKilled:
 		return FailureTests
 	case isTestBinaryFailure(base.Output):
 		return FailureBuild
@@ -211,7 +210,7 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 			bin, base := e.buildTests(ctx, dir, "", stage, limit)
 			if bin != "" {
 				args := append(e.leaveOut(dir, e.testRun().Flags), "-test.testlogfile="+log)
-				base = e.execute(ctx, dir, binaryRun{bin: bin, dir: dir, args: args, timeout: limit})
+				base = e.execute(ctx, binaryRun{bin: bin, dir: dir, args: args, timeout: limit})
 			}
 
 			switch {

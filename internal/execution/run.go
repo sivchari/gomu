@@ -91,13 +91,12 @@ func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	}
 
 	start := time.Now()
-	source := b.dir
-	res := r.e.inPackage(source, func(dir string) mutation.Result {
+	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
 		b.dir = dir
 
 		defer r.e.timing.Start(phase.String())()
 
-		return r.e.execute(r.ctx, source, b)
+		return r.e.execute(r.ctx, b)
 	})
 
 	r.e.stats.phases[phase].runs.Add(1)
@@ -561,7 +560,7 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 		bounded := original
 		bounded.memory = bound
 
-		return r.e.execute(r.ctx, g.dir, bounded)
+		return r.e.execute(r.ctx, bounded)
 	})
 	res.ExecutionTime += built.Milliseconds()
 
@@ -1183,7 +1182,7 @@ func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original f
 
 		start := time.Now()
 		done := r.e.timing.Start(PhaseCopy.String())
-		res := r.e.execute(r.ctx, at, run)
+		res := r.e.execute(r.ctx, run)
 
 		done()
 

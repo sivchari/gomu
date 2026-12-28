@@ -19,7 +19,7 @@ import (
 func TestAdd(t *testing.T) {
 	for _, name := range []string{
 		"APP_MODE", "TMPDIR", "TMP", "TEMP", "GOTMPDIR", "PWD",
-		"GOMU_ACTIVE", "GOMU_RECORD", "GOMU_MEMORY_LIMIT", "GOMU_CPU_LIMIT",
+		"GOMU_ACTIVE", "GOMU_RECORD", "GOMU_MEMORY_LIMIT",
 	} {
 		_ = os.Getenv(name)
 	}
@@ -80,7 +80,7 @@ func TestReads_LeavesOutWhatGomuSets(t *testing.T) {
 				t.Errorf("Env = %v, want APP_MODE in it", reads.Env)
 			}
 
-			for _, set := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR", "PWD", "GOMU_ACTIVE", "GOMU_RECORD", "GOMU_MEMORY_LIMIT", "GOMU_CPU_LIMIT"} {
+			for _, set := range []string{"TMPDIR", "TMP", "TEMP", "GOTMPDIR", "PWD", "GOMU_ACTIVE", "GOMU_RECORD", "GOMU_MEMORY_LIMIT"} {
 				if slices.Contains(reads.Env, set) {
 					t.Errorf("Env = %v, want %s, which gomu sets, left out", reads.Env, set)
 				}
@@ -89,9 +89,7 @@ func TestReads_LeavesOutWhatGomuSets(t *testing.T) {
 	}
 }
 
-// TestCheckPackages_ADeadlockIsSeenAndLeavesNoReads runs tests that log what
-// they read and have no timeout of their own.
-func TestCheckPackages_ADeadlockIsSeenAndLeavesNoReads(t *testing.T) {
+func TestCheckPackages_AFailedTestLeavesNoReads(t *testing.T) {
 	t.Parallel()
 
 	dir := newTestModule(t, map[string]string{
@@ -100,17 +98,12 @@ func TestCheckPackages_ADeadlockIsSeenAndLeavesNoReads(t *testing.T) {
 
 import (
 	"os"
-	"sync"
 	"testing"
 )
 
-func TestStuck(t *testing.T) {
+func TestFail(t *testing.T) {
 	_ = os.Getenv("APP_MODE")
-
-	var mu sync.Mutex
-
-	mu.Lock()
-	mu.Lock()
+	t.Fatal("failed")
 }
 `,
 	})
@@ -121,7 +114,6 @@ func TestStuck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// One not seen at once would have run into the limit instead.
 	if f := e.Failure(dir); f == nil || f.Kind != FailureTests {
 		t.Errorf("Failure() = %+v, want the tests to fail", f)
 	}

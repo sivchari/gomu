@@ -79,8 +79,7 @@ func largestChild(t *testing.T) int64 {
 }
 
 func TestRunAll_StopsAMutantThatAppendsForEver(t *testing.T) {
-	// The watcher stops looking while nothing is allocated, and must start
-	// again when something is.
+	// A pause before the allocation must not disable the bound.
 	quiet := strings.Replace(appendTest, "\tif len", "\ttime.Sleep(time.Second)\n\n\tif len", 1)
 
 	tests := []struct {
@@ -174,10 +173,8 @@ func TestRunAll_APackageThatHoldsMuchMemoryKeepsItsVerdicts(t *testing.T) {
 	}
 }
 
-// deadlockTest blocks for ever, with a child running, when Add is mutated. It
-// is a format whose verbs take what the test does first and the directory that
-// gets the pids.
-const deadlockTest = `package m
+// timeoutTest waits with a child running when Add is mutated.
+const timeoutTest = `package m
 
 import (
 	"os"
@@ -188,7 +185,10 @@ import (
 )
 
 func TestAdd(t *testing.T) {
-	%s
+	if _, ok := t.Deadline(); !ok {
+		t.Fatal("no deadline")
+	}
+
 	// The second makes the limit of the mutant ten, and not the two that are the
 	// least, within which a busy machine may not get to what follows.
 	if Add(5, 3) == 8 {
@@ -211,91 +211,16 @@ func TestAdd(t *testing.T) {
 }
 `
 
-// TestRunAll_ADeadlockEndsAtOnce checks that a mutant that leaves every
-// goroutine asleep is seen for what it is, unless the tests ask for the
-// deadline of the run, which takes a timer that hides it.
-func TestRunAll_ADeadlockEndsAtOnce(t *testing.T) {
-	// Some of the cases wait for the limit, so all of them wait at once.
-	t.Parallel()
-
-	tests := []struct {
-		name, first, want string
-	}{
-		{name: "deadlock", want: "Test execution deadlocked"},
-		{
-			name:  "tests that ask for the deadline",
-			first: `if _, ok := t.Deadline(); !ok { t.Fatal("no deadline") }`,
-			want:  errTimedOut,
-		},
-	}
-
-	for _, tt := range tests {
-		for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
-			t.Run(tt.name+"/"+string(mode), func(t *testing.T) {
-				t.Parallel()
-
-				hangDir := t.TempDir()
-				test := fmt.Sprintf(deadlockTest, tt.first, hangDir)
-
-				bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": test}, "a.go")
-
-				i := mutantAt(t, mutants, hangSrc, "func Add", "+", "-")
-
-				// The limit covers building the tests, where "go test" runs them.
-				results, err := engineFor(t, bc, mode).RunAll(context.Background(), mutants[i:i+1], 1, 60, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-
-				got := results[0]
-				if got.Status != mutation.StatusTimedOut || got.Error != tt.want {
-					t.Errorf("status %s (%s), want TIMED_OUT (%s)\n%s", got.Status, got.Error, tt.want, got.Output)
-				}
-
-				// A run of the original that fails in the switched binary
-				// falls back to the overlay, which would hide what is wrong.
-				if got.Engine != string(mode) {
-					t.Errorf("engine = %s, want %s", got.Engine, mode)
-				}
-
-				for _, name := range []string{"test.pid", "child.pid"} {
-					pid := readPid(filepath.Join(hangDir, name))
-					if pid == 0 {
-						t.Fatalf("%s was not written", name)
-					}
-
-					waitFor(t, name+" to die", func() bool { return gone(pid) })
-				}
-			})
-		}
-	}
-}
-
-// printingTest says what the runtime says of a deadlock, and fails.
-const printingTest = `package m
-
-import (
-	"fmt"
-	"testing"
-)
-
-func TestAdd(t *testing.T) {
-	if Add(5, 3) != 8 {
-		fmt.Println("fatal error: all goroutines are asleep - deadlock!")
-		t.Fatal("Add")
-	}
-}
-`
-
-func TestRunAll_ATestThatPrintsTheDeadlockMessageKills(t *testing.T) {
+func TestRunAll_TimeoutStopsTheTestAndItsChild(t *testing.T) {
 	t.Parallel()
 
 	for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
 		t.Run(string(mode), func(t *testing.T) {
 			t.Parallel()
 
-			bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": printingTest}, "a.go")
-
+			dir := t.TempDir()
+			test := fmt.Sprintf(timeoutTest, dir)
+			bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": test}, "a.go")
 			i := mutantAt(t, mutants, hangSrc, "func Add", "+", "-")
 
 			results, err := engineFor(t, bc, mode).RunAll(context.Background(), mutants[i:i+1], 1, 60, nil)
@@ -303,8 +228,18 @@ func TestRunAll_ATestThatPrintsTheDeadlockMessageKills(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got := results[0]; got.Status != mutation.StatusKilled {
-				t.Errorf("status %s (%s), want KILLED", got.Status, got.Error)
+			got := results[0]
+			if got.Status != mutation.StatusTimedOut || got.Error != errTimedOut || got.Engine != string(mode) {
+				t.Errorf("status %s (%s) via %s, want TIMED_OUT (%s) via %s", got.Status, got.Error, got.Engine, errTimedOut, mode)
+			}
+
+			for _, name := range []string{"test.pid", "child.pid"} {
+				pid := readPid(filepath.Join(dir, name))
+				if pid == 0 {
+					t.Fatalf("%s was not written", name)
+				}
+
+				waitFor(t, name+" to die", func() bool { return gone(pid) })
 			}
 		})
 	}
