@@ -109,16 +109,17 @@ func (e *Engine) execute(ctx context.Context, dir string, b binaryRun) mutation.
 	return runTestBinary(ctx, b).result()
 }
 
-// testFlags returns the flags "go test" would run tests under.
+// testFlags returns the flags "go test" would run tests under: those of
+// GOFLAGS that are about running them, then the given ones.
 func (e *Engine) testFlags() []string {
-	return e.testArgs
+	e.askGo()
+
+	return slices.Concat(e.goFlags, e.testArgs)
 }
 
 // testRun is testFlags as they apply to a compiled test binary. Without -exec,
 // the binary of another system runs through the go_GOOS_GOARCH_exec on PATH.
 func (e *Engine) testRun() buildflags.TestRun {
-	e.askGo()
-
 	run := buildflags.Split(e.testFlags())
 	if run.Exec == nil {
 		run.Exec = e.crossExec
@@ -130,16 +131,18 @@ func (e *Engine) testRun() buildflags.TestRun {
 // askGo asks "go env" once what "go test" would take from it.
 func (e *Engine) askGo() {
 	e.goEnvOnce.Do(func() {
-		out, err := exec.Command("go", "env", "GOOS", "GOARCH").Output()
+		out, err := exec.Command("go", "env", "GOFLAGS", "GOOS", "GOARCH").Output()
 
 		lines := strings.Split(string(out), "\n")
-		if err != nil || len(lines) < 2 {
-			e.warnf("Warning: tests of another system get no go_GOOS_GOARCH_exec, go env failed: %v\n", err)
+		if err != nil || len(lines) < 3 {
+			e.warnf("Warning: the test flags of GOFLAGS are not applied, go env failed: %v\n", err)
 
 			return
 		}
 
-		if goos, goarch := lines[0], lines[1]; goos != runtime.GOOS || goarch != runtime.GOARCH {
+		e.goFlags = buildflags.RunFlags(lines[0])
+
+		if goos, goarch := lines[1], lines[2]; goos != runtime.GOOS || goarch != runtime.GOARCH {
 			if path, err := exec.LookPath("go_" + goos + "_" + goarch + "_exec"); err == nil {
 				e.crossExec = []string{path}
 			}

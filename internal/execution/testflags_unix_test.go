@@ -113,6 +113,55 @@ func TestRunAll_FlagsReachTheTestsAsGoTestGivesThem(t *testing.T) {
 	}
 }
 
+// TestRunAll_TestFlagsOfGOFLAGSReachEveryRun: "go test" applies them, so the
+// original code, the recording, the mutants of both engines and the check of a
+// package whose results are reused run under them. AddTest passes only with
+// -short.
+func TestRunAll_TestFlagsOfGOFLAGSReachEveryRun(t *testing.T) {
+	tests := []struct {
+		goflags string
+		want    mutation.Status
+		passes  bool
+	}{
+		{goflags: "", want: mutation.StatusError},
+		{goflags: "-short", want: mutation.StatusKilled, passes: true},
+		{goflags: "-short '-run=^TestNothing$'", want: mutation.StatusError, passes: true},
+	}
+
+	for _, tt := range tests {
+		for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
+			t.Run(string(mode)+" "+tt.goflags, func(t *testing.T) {
+				// -count=1 also keeps an empty value from being taken for unset.
+				t.Setenv("GOFLAGS", "-count=1 "+tt.goflags)
+
+				bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
+				i := mutantAt(t, mutants, addSrc, "func Add", "+", "-")
+				e := engineFor(t, bc, mode)
+
+				results, err := e.RunAll(context.Background(), mutants[i:i+1], 1, 60, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				if got := results[0]; got.Status != tt.want {
+					t.Errorf("status %s, want %s\n%s\n%s", got.Status, tt.want, got.Error, got.Output)
+				}
+
+				dir := filepath.Dir(mutants[i].FilePath)
+				e.ForgetPackages()
+
+				if err := e.CheckPackages(context.Background(), []string{dir}, 1, 60); err != nil {
+					t.Fatal(err)
+				}
+
+				if failure := e.Failure(dir); (failure == nil) != tt.passes {
+					t.Errorf("failure of the check = %+v, want passing %t", failure, tt.passes)
+				}
+			})
+		}
+	}
+}
+
 func TestRunAll_VetFlagChecksTheMutants(t *testing.T) {
 	t.Parallel()
 

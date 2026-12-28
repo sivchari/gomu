@@ -5,6 +5,7 @@ package buildflags
 
 import (
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -243,8 +244,20 @@ func (r TestRun) FlagsSuffice() bool {
 	return len(r.Own) == 0 && r.Exec == nil && !r.JSON && r.Vet == ""
 }
 
-// splitQuoted splits s at white space, as the go command splits -exec: a field
-// that starts with a quote ends at the next one.
+// RunFlags returns the flags in goflags, a value of GOFLAGS, that say how tests
+// are run. The go command reads the build flags there itself, and -vet yields to
+// the one gomu gives it.
+func RunFlags(goflags string) []string {
+	return slices.DeleteFunc(splitQuoted(goflags), func(flag string) bool {
+		name, _ := parseFlagName(flag)
+		name = strings.TrimPrefix(name, "test.")
+
+		return !testValueFlags[name] && !testBoolFlags[name] && name != "exec" && name != "json"
+	})
+}
+
+// splitQuoted splits s at white space, as the go command splits GOFLAGS and
+// -exec: a field that starts with a quote ends at the next one.
 func splitQuoted(s string) []string {
 	var fields []string
 

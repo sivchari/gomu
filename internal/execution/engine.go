@@ -30,8 +30,10 @@ type Engine struct {
 	testArgs []string
 	checker  *compilecheck.Checker
 	bc       *analysis.BuildContext
-	// crossExec runs the binaries of another system (see askGo).
+	// goFlags are the test flags of GOFLAGS, and crossExec runs the binaries of
+	// another system (see askGo).
 	goEnvOnce sync.Once
+	goFlags   []string
 	crossExec []string
 
 	mode   Mode
