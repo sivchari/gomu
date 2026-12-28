@@ -339,7 +339,7 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 			return e.execute(parent, dir, binaryRun{
 				bin:     bin,
 				dir:     at,
-				args:    e.leaveOut(dir, "-test.skip=", e.testRun().Flags),
+				args:    e.leaveOut(dir, e.testRun().Flags),
 				timeout: timeout,
 				memory:  e.memoryBound(dir),
 			})
@@ -412,7 +412,8 @@ func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage strin
 	}
 
 	if out, err := e.goCommand(ctx, dir, append(args, ".")).CombinedOutput(); err != nil {
-		return "", string(out), err //nolint:wrapcheck // The callers say what was being built.
+		// Unwrapped: its text is the Error of the result.
+		return "", string(out), err
 	}
 
 	bin, err = builtBinary(built, runtime.GOOS)

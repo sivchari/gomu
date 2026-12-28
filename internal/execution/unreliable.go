@@ -254,9 +254,9 @@ func (e *Engine) passedElsewhere(dir string, res mutation.Result) (time.Duration
 	return e.seen[dir].took, true
 }
 
-// leaveOut returns args, the flags of a run of the tests of the package in dir,
-// with flag, "-skip=" or "-test.skip=", leaving out the unreliable ones.
-func (e *Engine) leaveOut(dir, flag string, args []string) []string {
+// leaveOut returns args, the flags of a test binary that runs the tests of the
+// package in dir, with a -test.skip that leaves out the unreliable ones.
+func (e *Engine) leaveOut(dir string, args []string) []string {
 	names := e.UnreliableIn(dir)
 	if len(names) == 0 {
 		return args
@@ -275,7 +275,7 @@ func (e *Engine) leaveOut(dir, flag string, args []string) []string {
 		}
 	}
 
-	return append(slices.Clip(args), flag+pattern)
+	return append(slices.Clip(args), "-test.skip="+pattern)
 }
 
 // judged takes from res, the result of a mutant, what leaving out unreliable
