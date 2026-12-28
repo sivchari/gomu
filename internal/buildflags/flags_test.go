@@ -184,6 +184,15 @@ func TestSplit(t *testing.T) {
 	}
 }
 
+func TestRunFlags(t *testing.T) {
+	got := RunFlags(" -short -tags=a '-run=^Test A$' -race -vet=off -exec=env -json -trimpath -test.v ")
+	want := []string{"-short", "-run=^Test A$", "-exec=env", "-json", "-test.v"}
+
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("RunFlags = %q, want %q", got, want)
+	}
+}
+
 func TestHasTestFlag(t *testing.T) {
 	if !HasTestFlag([]string{"-timeout=5s"}, "timeout") || !HasTestFlag([]string{"-test.timeout", "5s"}, "timeout") {
 		t.Error("HasTestFlag must see -timeout in both forms")
