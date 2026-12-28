@@ -445,12 +445,6 @@ type pkgRun struct {
 	// outstanding counts the jobs still using the stage directory.
 	outstanding atomic.Int64
 	stageDir    string
-	// baselineFailed is set when the tests of g fail with no mutant on.
-	baselineFailed atomic.Bool
-	// checking is held to read by each mutant built on its own while it runs,
-	// and to write while copies are checked between mutants: how the processes
-	// of the package are kept apart is not settled then.
-	checking sync.RWMutex
 	// goLimit is how long a mutant built on its own may take to build, and to
 	// run, from how long both took on the original package. It is zero until
 	// that run passed.
@@ -734,42 +728,39 @@ func (r *run) build(g *pkgRun) {
 
 	r.warnOutdated(g, other)
 
-	var copies sync.WaitGroup
-
-	copies.Go(func() { r.warmCopies(g.dir, len(viable)) })
-
 	plan, planErr := r.plan(g, viable)
-
-	copies.Wait()
-
-	// next runs the mutants once the baseline is known. A package whose
-	// rewritten form fails its tests while the original passes them has its
-	// mutants built one by one.
-	next := func(base mutation.Result) {
-		if base.Status != mutation.StatusSurvived {
-			r.e.explainBuild(g.dir)
-		}
-
-		switch {
-		case base.Status == mutation.StatusSurvived:
-			r.dispatch(g, plan, planErr, viable, other, reasons)
-		case !r.originalPasses(g, base):
-			// Every mutant of the package has been reported, and nothing is
-			// left to run.
-			_ = os.RemoveAll(g.stageDir)
-		default:
-			r.dispatch(g, nil, "the tests do not pass with the mutants switched in", viable, other, reasons)
-		}
-	}
-
-	switch {
-	case plan == nil || plan.noTests:
+	if plan == nil || plan.noTests {
 		r.dispatch(g, plan, planErr, viable, other, reasons)
-	case r.selecting:
-		r.baselineAndRecord(g, plan, next)
-	default:
-		next(r.baseline(g, plan))
+
+		return
 	}
+
+	// If only the rewritten package fails, build each mutant on its own.
+	if base := r.baseline(g, plan); base.Status != mutation.StatusSurvived {
+		r.e.explainBuild(g.dir)
+
+		if !r.originalPasses(g, base) {
+			_ = os.RemoveAll(g.stageDir)
+
+			return
+		}
+
+		r.dispatch(g, nil, "the tests do not pass with the mutants switched in", viable, other, reasons)
+
+		return
+	}
+
+	if !r.selecting {
+		r.dispatch(g, plan, planErr, viable, other, reasons)
+
+		return
+	}
+
+	r.recordThen(g, plan, func(sel *selection) {
+		plan.sel = sel
+
+		r.dispatch(g, plan, planErr, viable, other, reasons)
+	})
 }
 
 // warnOutdated says, once a run, that this build of gomu is too old to
@@ -805,29 +796,6 @@ func (r *run) originalPasses(g *pkgRun, base mutation.Result) bool {
 	}
 
 	return r.goBaseline(g)
-}
-
-// baselineAndRecord runs the baseline of g, which says where its tests can
-// run, and records them, and calls next with the baseline once both are done.
-// They run at once where that decides what both would one after the other (see
-// run.runTrial), and in turn otherwise.
-func (r *run) baselineAndRecord(g *pkgRun, plan *builtPlan, next func(mutation.Result)) {
-	if base, ok := r.runTrial(g, plan); ok {
-		r.afterTrial(g, plan, base, next)
-
-		return
-	}
-
-	base := r.baseline(g, plan)
-	if base.Status != mutation.StatusSurvived {
-		g.baselineFailed.Store(true)
-	}
-
-	r.recordThen(g, plan, func(sel *selection) {
-		plan.sel = sel
-
-		next(base)
-	})
 }
 
 // dispatch queues the test runs of the members of g: those switched in plan
@@ -896,9 +864,6 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		r.sched.submitCost(prioRun, buildCost+g.goLimit.Milliseconds()/10, func() {
 			defer release()
 
-			g.checking.RLock()
-			defer g.checking.RUnlock()
-
 			if r.ctx.Err() != nil {
 				return
 			}
@@ -922,16 +887,17 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		return
 	}
 
-	// One job runs them where only one process may at a time, so that no other
-	// worker waits for it.
-	if plan.trial != nil {
-		r.sched.submit(prioRun, func() { r.runSerially(g, plan, release) })
-
-		return
-	}
-
 	for _, m := range r.switched(g, plan) {
-		r.submitSwitched(g, plan, m, release)
+		r.sched.submitCost(prioRun, m.cost, func() {
+			defer release()
+
+			if r.ctx.Err() != nil {
+				return
+			}
+
+			r.e.stats.switched.Add(1)
+			r.finish(m.i, r.runSwitched(g, plan, m.i, m.id, m.key))
+		})
 	}
 }
 
@@ -960,23 +926,6 @@ func (r *run) switched(g *pkgRun, plan *builtPlan) []switched {
 	}
 
 	return out
-}
-
-// runOne runs the mutant m of g and calls release.
-func (r *run) runOne(g *pkgRun, plan *builtPlan, m switched, release func()) {
-	defer release()
-
-	if r.ctx.Err() != nil {
-		return
-	}
-
-	r.e.stats.switched.Add(1)
-	r.finish(m.i, r.runSwitched(g, plan, m.i, m.id, m.key))
-}
-
-// submitSwitched queues the run of the mutant m of g.
-func (r *run) submitSwitched(g *pkgRun, plan *builtPlan, m switched, release func()) {
-	r.sched.submitCost(prioRun, m.cost, func() { r.runOne(g, plan, m, release) })
 }
 
 // buildCost is what the build of a mutant on its own is expected to take, in
@@ -1012,9 +961,6 @@ type builtPlan struct {
 	memory int64
 	// ran is what -test.v says each test took in the baseline.
 	ran map[string]time.Duration
-	// trial is set while the mutants run in the one copy that the first runs
-	// of the tests checked (see run.runTrial).
-	trial *trial
 }
 
 // mutantLimit returns how long the tests may run with a mutant switched on,
@@ -1158,6 +1104,53 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	}
 
 	return bin, nil
+}
+
+// unmutatedRun is the run of all tests of g with no mutant on, with -test.v.
+func (r *run) unmutatedRun(g *pkgRun, plan *builtPlan) binaryRun {
+	return binaryRun{
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    append(slices.Clone(r.testBinArgs), "-test.v"),
+		active:  plan.rewritten.ActiveValue(0),
+		timeout: time.Duration(r.timeout) * time.Second,
+	}
+}
+
+// passed takes from base, a passing run of the tests of g, what the mutants of
+// plan are judged by. copied is the longest a run in a copy took.
+func (r *run) passed(g *pkgRun, plan *builtPlan, base mutation.Result, copied time.Duration) {
+	plan.limit = max(plan.limit, r.limit(max(time.Duration(base.ExecutionTime)*time.Millisecond, copied)))
+	plan.memory = r.e.memoryBound(g.dir)
+	plan.ran = durations(base.Output)
+
+	r.e.MarkPassed(g.dir)
+}
+
+// testLogName starts the names of the files that the runs without a mutant log
+// what they read to.
+const testLogName = "testlog"
+
+// inSource runs unmutated, the tests of g with no mutant on, in the source
+// directory, and notes what they read when they pass.
+func (r *run) inSource(g *pkgRun, unmutated binaryRun) mutation.Result {
+	log := filepath.Join(g.stageDir, testLogName)
+	unmutated.args = append(slices.Clip(unmutated.args), "-test.testlogfile="+log)
+	start := time.Now()
+
+	base := r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+		bounded := unmutated
+		bounded.memory = bound
+
+		return r.runBinary(PhaseBaseline, bounded)
+	})
+	r.e.observe(g.dir, base, true)
+
+	if base.Status == mutation.StatusSurvived {
+		r.e.noteReads(g.dir, log, start)
+	}
+
+	return base
 }
 
 // baseline runs the tests of the rewritten package with no mutant on, and

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -145,6 +146,45 @@ func TestRunAll_TestsThatShareAPathRunOneAtATime(t *testing.T) {
 	}
 }
 
+// TestRunAll_FewWorkersDoNotRunTestsAtOnce checks that one worker never
+// starts two test processes at a time, including during the check of copies.
+func TestRunAll_FewWorkersDoNotRunTestsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	shared := t.TempDir()
+	test := `package m
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestAdd(t *testing.T) {
+	lock := ` + strconv.Quote(filepath.Join(shared, "lock")) + `
+	if err := os.Mkdir(lock, 0o700); err != nil {
+		os.WriteFile(` + strconv.Quote(filepath.Join(shared, "overlap")) + `, nil, 0o600)
+	} else {
+		defer os.Remove(lock)
+		time.Sleep(200 * time.Millisecond)
+	}
+	if Add(1, 2) != 3 {
+		t.Error("wrong")
+	}
+}
+`
+
+	bc, mutants := module(t, map[string]string{"a.go": survivor, "a_test.go": test}, "a.go")
+
+	if _, err := engineFor(t, bc, ModeSchemata).RunAll(context.Background(), mutants, 1, 60, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(shared, "overlap")); err == nil {
+		t.Error("two processes of the tests ran at once with one worker")
+	}
+}
+
 // TestRunAll_TestsThatNeedTheSourceDirectoryRunInIt reads what a copy leaves
 // out.
 func TestRunAll_TestsThatNeedTheSourceDirectoryRunInIt(t *testing.T) {
@@ -225,6 +265,38 @@ func TestAdd(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(filepath.Dir(mutants[0].FilePath), "left")); err == nil {
 		t.Error("a mutant's test wrote into the source directory")
+	}
+}
+
+// TestRunAll_TestsThatWriteOneFileBothWaysRunOneAtATime writes a file both in
+// the directory the tests run in and beside its own source file.
+func TestRunAll_TestsThatWriteOneFileBothWaysRunOneAtATime(t *testing.T) {
+	// With -trimpath, runtime.Caller gives no full path to write by.
+	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
+
+	test := `package m
+
+import (
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	_, file, _, _ := runtime.Caller(0)
+	os.WriteFile("seen", []byte(os.Args[0]), 0o600)
+	os.WriteFile(filepath.Join(filepath.Dir(file), "seen"), []byte(os.Args[0]), 0o600)
+	if Add(1, 2) != 3 {
+		t.Fatal("wrong")
+	}
+}
+`
+
+	_, warnings := runIsolated(t, ModeSchemata, map[string]string{"a.go": survivor, "a_test.go": test})
+
+	if !strings.Contains(warnings, "one process at a time") || !strings.Contains(warnings, "seen") {
+		t.Errorf("no note about the file the tests write: %q", warnings)
 	}
 }
 
