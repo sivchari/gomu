@@ -144,12 +144,12 @@ func (e *Engine) Close() error {
 	return err
 }
 
-// RunMutations executes tests for all mutants in parallel.
+// RunMutations executes the tests of different packages in parallel.
 func (e *Engine) RunMutations(mutants []mutation.Mutant) ([]mutation.Result, error) {
 	return e.RunMutationsWithOptions(mutants, 4, 30)
 }
 
-// RunMutationsWithOptions executes tests for all mutants in parallel with custom options.
+// RunMutationsWithOptions runs packages in parallel with custom options.
 func (e *Engine) RunMutationsWithOptions(mutants []mutation.Mutant, workers, timeout int) ([]mutation.Result, error) {
 	return e.RunAll(context.Background(), mutants, workers, timeout, nil)
 }

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
-	"github.com/sivchari/gomu/internal/testenv"
 )
 
 // fixedDirTest makes a directory of a fixed name in the package directory and
@@ -28,30 +27,6 @@ func TestAdd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.Remove("busy")
-
-	time.Sleep(200 * time.Millisecond)
-
-	if Add(1, 0) != 1 {
-		t.Fatal("wrong")
-	}
-}
-`
-
-// sharedPathTest fails when another process holds the path, which no copy of
-// the module separates.
-const sharedPathTest = `package m
-
-import (
-	"os"
-	"testing"
-	"time"
-)
-
-func TestAdd(t *testing.T) {
-	if err := os.Mkdir(PATH, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	defer os.Remove(PATH)
 
 	time.Sleep(200 * time.Millisecond)
 
@@ -125,30 +100,9 @@ func TestRunAll_FixedPathsInThePackageDirectoryDoNotCollide(t *testing.T) {
 	}
 }
 
-// TestRunAll_TestsThatShareAPathRunOneAtATime shares a path outside the
-// module, which the baseline finds.
-func TestRunAll_TestsThatShareAPathRunOneAtATime(t *testing.T) {
-	t.Parallel()
-
-	shared := filepath.Join(t.TempDir(), "busy")
-	test := strings.ReplaceAll(sharedPathTest, "PATH", "`"+shared+"`")
-
-	results, warnings := runIsolated(t, ModeSchemata, map[string]string{"a.go": survivor, "a_test.go": test})
-
-	for _, r := range results {
-		if strings.Contains(r.Output, "file exists") {
-			t.Errorf("%s was killed by another process: %s", r.Mutant.Description, r.Output)
-		}
-	}
-
-	if !strings.Contains(warnings, "one process at a time") {
-		t.Errorf("no note that the processes run one at a time: %q", warnings)
-	}
-}
-
-// TestRunAll_FewWorkersDoNotRunTestsAtOnce checks that one worker never
-// starts two test processes at a time, including during the check of copies.
-func TestRunAll_FewWorkersDoNotRunTestsAtOnce(t *testing.T) {
+// A collision need not fail the tests. Like a server that ignores a bind
+// error, the second process carries on, leaving evidence of the overlap.
+func TestRunAll_OneProcessPerPackage(t *testing.T) {
 	t.Parallel()
 
 	shared := t.TempDir()
@@ -168,20 +122,33 @@ func TestAdd(t *testing.T) {
 		defer os.Remove(lock)
 		time.Sleep(200 * time.Millisecond)
 	}
+	_ = Sub(2, 1)
 	if Add(1, 2) != 3 {
 		t.Error("wrong")
 	}
 }
 `
 
-	bc, mutants := module(t, map[string]string{"a.go": survivor, "a_test.go": test}, "a.go")
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": test}, "a.go")
+	add := mutantAt(t, mutants, addSrc, "func Add", "+", "-")
+	sub := mutantAt(t, mutants, addSrc, "func Sub", "-", "+")
+	picked := []mutation.Mutant{mutants[add], mutants[sub]}
 
-	if _, err := engineFor(t, bc, ModeSchemata).RunAll(context.Background(), mutants, 1, 60, nil); err != nil {
-		t.Fatal(err)
-	}
+	for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
+		e := engineFor(t, bc, mode)
 
-	if _, err := os.Stat(filepath.Join(shared, "overlap")); err == nil {
-		t.Error("two processes of the tests ran at once with one worker")
+		got, err := e.RunAll(t.Context(), picked, 4, 60, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got[0].Status != mutation.StatusKilled || got[1].Status != mutation.StatusSurvived {
+			t.Errorf("%s: Add %s, Sub %s", mode, got[0].Status, got[1].Status)
+		}
+
+		if _, err := os.Stat(filepath.Join(shared, "overlap")); !os.IsNotExist(err) {
+			t.Fatalf("%s: two test processes ran at once: %v", mode, err)
+		}
 	}
 }
 
@@ -265,69 +232,5 @@ func TestAdd(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(filepath.Dir(mutants[0].FilePath), "left")); err == nil {
 		t.Error("a mutant's test wrote into the source directory")
-	}
-}
-
-// TestRunAll_TestsThatWriteOneFileBothWaysRunOneAtATime writes a file both in
-// the directory the tests run in and beside its own source file.
-func TestRunAll_TestsThatWriteOneFileBothWaysRunOneAtATime(t *testing.T) {
-	// With -trimpath, runtime.Caller gives no full path to write by.
-	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
-
-	test := `package m
-
-import (
-	"os"
-	"path/filepath"
-	"runtime"
-	"testing"
-)
-
-func TestAdd(t *testing.T) {
-	_, file, _, _ := runtime.Caller(0)
-	os.WriteFile("seen", []byte(os.Args[0]), 0o600)
-	os.WriteFile(filepath.Join(filepath.Dir(file), "seen"), []byte(os.Args[0]), 0o600)
-	if Add(1, 2) != 3 {
-		t.Fatal("wrong")
-	}
-}
-`
-
-	_, warnings := runIsolated(t, ModeSchemata, map[string]string{"a.go": survivor, "a_test.go": test})
-
-	if !strings.Contains(warnings, "one process at a time") || !strings.Contains(warnings, "seen") {
-		t.Errorf("no note about the file the tests write: %q", warnings)
-	}
-}
-
-// TestRunAll_TestsThatWriteByFullPathRunOneAtATime writes beside its own
-// source file, which it finds by runtime.Caller: the copy does not hold that
-// write, and the run says so.
-func TestRunAll_TestsThatWriteByFullPathRunOneAtATime(t *testing.T) {
-	// With -trimpath, runtime.Caller gives no full path to write by.
-	t.Setenv("GOFLAGS", testenv.OriginalGOFLAGS())
-
-	test := `package m
-
-import (
-	"os"
-	"path/filepath"
-	"runtime"
-	"testing"
-)
-
-func TestAdd(t *testing.T) {
-	_, file, _, _ := runtime.Caller(0)
-	os.WriteFile(filepath.Join(filepath.Dir(file), "seen"), []byte(os.Args[0]), 0o600)
-	if Add(1, 2) != 3 {
-		t.Fatal("wrong")
-	}
-}
-`
-
-	_, warnings := runIsolated(t, ModeSchemata, map[string]string{"a.go": survivor, "a_test.go": test})
-
-	if !strings.Contains(warnings, "one process at a time") || !strings.Contains(warnings, "seen") {
-		t.Errorf("no note about the file the tests write: %q", warnings)
 	}
 }

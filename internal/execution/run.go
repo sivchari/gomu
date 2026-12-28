@@ -279,14 +279,13 @@ func (e *Engine) warnf(format string, args ...any) {
 	fmt.Fprintf(e.warn, format, args...)
 }
 
-// RunAll runs the tests of every mutant, workers at a time, and returns the
-// results in the order of mutants. timeout, in seconds, is how long the tests of
+// RunAll runs up to workers packages in parallel and returns the results in
+// the order of mutants. timeout, in seconds, is how long the tests of
 // a package may take without a mutant, and an upper bound for a run with one,
 // whose limit otherwise follows from how long the tests took without (see
-// mutantLimit). Mutants of all packages share one queue, so
-// the build of one package overlaps with the test runs of another. workers
-// bounds the test processes and builds; the compile checks that come before
-// them use as many goroutines as there are CPUs (see scheduleSchemata).
+// mutantLimit). One worker runs all test processes of a package in turn:
+// even copies of the module share resources such as ports. Compile checks
+// use as many goroutines as there are CPUs (see scheduleSchemata).
 //
 // onResult, if not nil, is called once per mutant as soon as its result is
 // known, possibly from several goroutines at once. When ctx ends, running
@@ -308,7 +307,6 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 		e:        e,
 		ctx:      ctx,
 		timeout:  timeout,
-		workers:  workers,
 		mutants:  mutants,
 		results:  make([]mutation.Result, len(mutants)),
 		onResult: onResult,
@@ -369,7 +367,6 @@ type run struct {
 	e        *Engine
 	ctx      context.Context
 	timeout  int
-	workers  int
 	mutants  []mutation.Mutant
 	results  []mutation.Result
 
@@ -411,20 +408,18 @@ func (r *run) scheduleOverlayBecause(reason string) {
 // run of each mutant.
 func (r *run) scheduleOverlay() {
 	for _, g := range r.groups() {
-		r.sched.submitCost(prioBuild, int64(len(g.members)), func() {
+		r.sched.submit(len(g.members), func() {
 			if r.ctx.Err() != nil || !r.goBaseline(g) {
 				return
 			}
 
 			for _, i := range g.members {
-				r.sched.submit(prioRun, func() {
-					if r.ctx.Err() != nil {
-						return
-					}
+				if r.ctx.Err() != nil {
+					return
+				}
 
-					r.e.stats.overlaid.Add(1)
-					r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, nil))
-				})
+				r.e.stats.overlaid.Add(1)
+				r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, nil))
 			}
 		})
 	}
@@ -440,10 +435,8 @@ type pkgRun struct {
 	verdicts []compilecheck.Result
 	done     []bool
 	// checks counts the members whose compile check is still outstanding.
-	checks atomic.Int64
-	// outstanding counts the jobs still using the stage directory.
-	outstanding atomic.Int64
-	stageDir    string
+	checks   atomic.Int64
+	stageDir string
 	// goLimit is how long a mutant built on its own may take to build, and to
 	// run, from how long both took on the original package. It is zero until
 	// that run passed.
@@ -546,11 +539,6 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 	original := binaryRun{bin: bin, dir: g.dir, args: r.e.leaveOut(g.dir, r.e.testRun().Flags), timeout: timeout}
 
 	res = r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
-		// Tests that run one process at a time do so here too.
-		if s := r.e.isolationOf(g.dir); s != nil {
-			defer s.acquire()()
-		}
-
 		defer r.e.timing.Start("original baseline")()
 
 		bounded := original
@@ -579,13 +567,8 @@ func (r *run) probeOriginal(g *pkgRun, original binaryRun) {
 	// What is left out may have grown since the original ran.
 	original.args = r.e.leaveOut(g.dir, append(r.e.testRun().Flags, "-test.v"))
 
-	var slowest atomic.Int64
-
-	r.probe(g.dir, original, &slowest, func() mutation.Result {
-		return r.runBinary(PhaseBaseline, original)
-	})
-
-	g.goLimit = max(g.goLimit, r.limit(time.Duration(slowest.Load())*time.Millisecond))
+	_, copied := r.probe(original, func() mutation.Result { return r.runBinary(PhaseBaseline, original) })
+	g.goLimit = max(g.goLimit, r.limit(copied))
 }
 
 // failPackage reports every mutant of g that is still open as an error, because
@@ -658,7 +641,7 @@ func (r *run) scheduleSchemata() {
 func (r *run) check(g *pkgRun, k int) {
 	defer func() {
 		if g.checks.Add(-1) == 0 {
-			r.sched.submitCost(prioBuild, int64(len(g.members)), func() { r.build(g) })
+			r.sched.submit(len(g.members), func() { r.build(g) })
 			r.sched.release()
 		}
 	}()
@@ -695,8 +678,7 @@ func (r *run) check(g *pkgRun, k int) {
 	}
 }
 
-// build rewrites g's package, builds it once, and queues a test run for every
-// mutant of it that is still open.
+// build rewrites g's package, builds it once, and runs its remaining mutants.
 func (r *run) build(g *pkgRun) {
 	var viable, other []int // indexes into g.members
 
@@ -724,6 +706,10 @@ func (r *run) build(g *pkgRun) {
 	r.warnOutdated(g, other)
 
 	plan, planErr := r.plan(g, viable)
+	if g.stageDir != "" {
+		defer func() { _ = os.RemoveAll(g.stageDir) }()
+	}
+
 	if plan == nil || plan.noTests {
 		r.dispatch(g, plan, planErr, viable, other, reasons)
 
@@ -735,8 +721,6 @@ func (r *run) build(g *pkgRun) {
 		r.e.explainBuild(g.dir)
 
 		if !r.originalPasses(g, base) {
-			_ = os.RemoveAll(g.stageDir)
-
 			return
 		}
 
@@ -745,17 +729,11 @@ func (r *run) build(g *pkgRun) {
 		return
 	}
 
-	if !r.selecting {
-		r.dispatch(g, plan, planErr, viable, other, reasons)
-
-		return
+	if r.selecting {
+		plan.sel = r.record(g, plan)
 	}
 
-	r.recordThen(g, plan, func(sel *selection) {
-		plan.sel = sel
-
-		r.dispatch(g, plan, planErr, viable, other, reasons)
-	})
+	r.dispatch(g, plan, planErr, viable, other, reasons)
 }
 
 // warnOutdated says, once a run, that this build of gomu is too old to
@@ -793,7 +771,7 @@ func (r *run) originalPasses(g *pkgRun, base mutation.Result) bool {
 	return r.goBaseline(g)
 }
 
-// dispatch queues the test runs of the members of g: those switched in plan
+// dispatch runs the members of g: those switched in plan
 // and, in other, those built on their own for the reasons given.
 func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other []int, reasons map[int]string) {
 	switch {
@@ -830,111 +808,45 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 	// Mutants built on their own have a baseline of their own, which decides how
 	// long they get.
 	if len(other) > 0 && !r.goBaseline(g) {
-		_ = os.RemoveAll(g.stageDir)
-
 		return
 	}
 
-	count := len(other)
-	if plan != nil && !plan.noTests {
-		count += len(plan.ids)
-	}
-
-	g.outstanding.Store(int64(count))
-
-	if count == 0 && g.stageDir != "" {
-		_ = os.RemoveAll(g.stageDir)
-	}
-
-	release := func() {
-		if g.outstanding.Add(-1) == 0 && g.stageDir != "" {
-			_ = os.RemoveAll(g.stageDir)
-		}
-	}
-
 	for _, k := range other {
+		if r.ctx.Err() != nil {
+			return
+		}
+
 		i := g.members[k]
 
-		// Building one takes longer than all but a mutant that hangs.
-		r.sched.submitCost(prioRun, buildCost+g.goLimit.Milliseconds()/10, func() {
-			defer release()
+		r.e.stats.overlaid.Add(1)
+		r.e.stats.fallback(r.mutants[i], reasons[k])
 
-			if r.ctx.Err() != nil {
-				return
-			}
+		res := r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &g.verdicts[k])
 
-			r.e.stats.overlaid.Add(1)
-			r.e.stats.fallback(r.mutants[i], reasons[k])
+		// Every test of the package judged it, whatever it reaches.
+		if plan != nil && plan.sel != nil {
+			res.Functions = plan.sel.functionsFor(r.mutants[i].Function, nil, true)
+		}
 
-			verdict := g.verdicts[k]
-			res := r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &verdict)
-
-			// Every test of the package judged it, whatever it reaches.
-			if plan != nil && plan.sel != nil {
-				res.Functions = plan.sel.functionsFor(r.mutants[i].Function, nil, true)
-			}
-
-			r.finish(i, res)
-		})
+		r.finish(i, res)
 	}
 
 	if plan == nil || plan.noTests {
 		return
 	}
 
-	for _, m := range r.switched(g, plan) {
-		r.sched.submitCost(prioRun, m.cost, func() {
-			defer release()
-
-			if r.ctx.Err() != nil {
-				return
-			}
-
-			r.e.stats.switched.Add(1)
-			r.finish(m.i, r.runSwitched(g, plan, m.i, m.id, m.key))
-		})
-	}
-}
-
-// switched is a mutant that is switched on in the binary of its package.
-type switched struct {
-	// i is its index in run.mutants, id the GOMU_ACTIVE value of it and key
-	// what its site is recorded as.
-	i, id, key int
-	// cost is how long its run is expected to take, in milliseconds.
-	cost int64
-}
-
-// switched returns the mutants of g that plan switches, in the order of the
-// package's members.
-func (r *run) switched(g *pkgRun, plan *builtPlan) []switched {
-	out := make([]switched, 0, len(plan.ids))
-
-	for k := range g.members {
-		id, ok := plan.ids[k]
-		if !ok {
-			continue
+	for _, k := range viable {
+		if r.ctx.Err() != nil {
+			return
 		}
 
-		key := plan.rewritten.Key[k]
-		out = append(out, switched{i: g.members[k], id: id, key: key, cost: expectedCost(plan, key)})
+		if id, ok := plan.ids[k]; ok {
+			i := g.members[k]
+
+			r.e.stats.switched.Add(1)
+			r.finish(i, r.runSwitched(g, plan, i, id, plan.rewritten.Key[k]))
+		}
 	}
-
-	return out
-}
-
-// buildCost is what the build of a mutant on its own is expected to take, in
-// milliseconds, before its tests.
-const buildCost = 1500
-
-// expectedCost returns how long the tests that pass the site recorded as key
-// are expected to take, in milliseconds, or 0 where that is not known.
-func expectedCost(plan *builtPlan, key int) int64 {
-	if plan.sel == nil || len(plan.sel.passes[key]) == 0 {
-		return 0
-	}
-
-	return plan.sel.expected(plan.sel.passes[key]).Milliseconds()
 }
 
 // builtPlan is a package built once.
@@ -1154,55 +1066,12 @@ func (r *run) inSource(g *pkgRun, unmutated binaryRun) mutation.Result {
 func (r *run) baseline(g *pkgRun, plan *builtPlan) mutation.Result {
 	unmutated := r.unmutatedRun(g, plan)
 
-	var slowest atomic.Int64
-
-	base := r.probe(g.dir, unmutated, &slowest, func() mutation.Result { return r.inSource(g, unmutated) })
-
+	base, copied := r.probe(unmutated, func() mutation.Result { return r.inSource(g, unmutated) })
 	if base.Status == mutation.StatusSurvived {
-		r.passed(g, plan, base, time.Duration(slowest.Load())*time.Millisecond)
+		r.passed(g, plan, base, copied)
 	}
 
 	return base
-}
-
-// probe is Engine.probe for the test binary of run. It leaves in slowest how
-// long the longest run in a copy took, in milliseconds.
-func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original func() mutation.Result) mutation.Result {
-	at := run.dir
-
-	return r.e.probe(r.ctx, dir, r.workers, original, func(dir string) mutation.Result {
-		run := run
-		run.dir = dir
-
-		defer r.e.gate.acquire(r.e.memoryBound(at))()
-
-		start := time.Now()
-		done := r.e.timing.Start(PhaseCopy.String())
-		res := r.e.execute(r.ctx, run)
-
-		done()
-
-		r.e.stats.phases[PhaseCopy].runs.Add(1)
-		r.e.stats.phases[PhaseCopy].nanos.Add(int64(time.Since(start)))
-
-		// Not for the original build, whose passes say nothing of this one.
-		if run.active != "" {
-			r.e.observe(at, res, false)
-		}
-
-		storeMax(slowest, res.ExecutionTime)
-
-		return res
-	})
-}
-
-// storeMax raises v to n if it is less.
-func storeMax(v *atomic.Int64, n int64) {
-	for {
-		if old := v.Load(); n <= old || v.CompareAndSwap(old, n) {
-			return
-		}
-	}
 }
 
 // runSwitched runs the test binary of g with the mutant i, whose ID is id and
@@ -1265,79 +1134,62 @@ func (r *run) verifySample(workers int) {
 		switched = switched[:r.e.verify]
 	}
 
+	sample := make(map[int]bool, len(switched))
+	for _, i := range switched {
+		sample[i] = true
+	}
+
 	sched := newScheduler()
 
-	var mu sync.Mutex
-
-	limits := r.overlayLimits(switched)
-
-	for _, i := range switched {
-		sched.submit(prioRun, func() {
-			if r.ctx.Err() != nil {
-				return
-			}
-
-			mine := r.results[i]
-			theirs := r.e.runOverlay(r.ctx, r.mutants[i], limits[i]())
-
-			// A run cut short says nothing about the mutant.
-			if r.ctx.Err() != nil {
-				return
-			}
-
-			r.e.stats.verified.Add(1)
-
-			// A mutant no test runs is one the overlay's run lets survive.
-			if theirs.Status == mine.Status || (mine.Status == mutation.StatusNotCovered && theirs.Status == mutation.StatusSurvived) {
-				return
-			}
-
-			r.e.stats.mismatches.Add(1)
-
-			mu.Lock()
-			defer mu.Unlock()
-
-			fmt.Fprintf(r.e.warn, "Warning: schemata and overlay disagree on %s:%d:%d (%s): schemata %s, overlay %s; using the overlay's result\n",
-				r.mutants[i].FilePath, r.mutants[i].Line, r.mutants[i].Column, r.mutants[i].Description, mine.Status, theirs.Status)
-
-			r.results[i] = theirs
-		})
+	for _, g := range r.groups() {
+		g.members = slices.DeleteFunc(g.members, func(i int) bool { return !sample[i] })
+		if len(g.members) > 0 {
+			sched.submit(len(g.members), func() { r.verifyPackage(g) })
+		}
 	}
 
 	sched.run(workers)
 }
 
-// overlayLimits returns, for each of the mutants in indexes, how long it may run
-// when built on its own, which the tests of the original package tell, once per
-// package.
-func (r *run) overlayLimits(indexes []int) map[int]func() time.Duration {
-	byDir := make(map[string]func() time.Duration)
-	limits := make(map[int]func() time.Duration, len(indexes))
-
-	for _, i := range indexes {
-		path, err := filepath.Abs(r.mutants[i].FilePath)
-		if err != nil {
-			path = r.mutants[i].FilePath
-		}
-
-		g := &pkgRun{dir: filepath.Dir(path), paths: []string{path}}
-
-		if byDir[g.dir] == nil {
-			stage := filepath.Join(r.e.overlay.baseDir, "limit_"+strconv.Itoa(i))
-			byDir[g.dir] = sync.OnceValue(func() time.Duration {
-				defer func() { _ = os.RemoveAll(stage) }()
-
-				base, _ := r.runOriginal(g, stage)
-				if base.Status != mutation.StatusSurvived {
-					return time.Duration(r.timeout) * time.Second
-				}
-
-				return r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
-			})
-		}
-
-		limits[i] = byDir[g.dir]
+// verifyPackage runs the sampled mutants of one package in their own builds.
+func (r *run) verifyPackage(g *pkgRun) {
+	if r.ctx.Err() != nil {
+		return
 	}
 
-	return limits
+	stage := filepath.Join(r.e.overlay.baseDir, "limit_"+strconv.Itoa(g.members[0]))
+
+	defer func() { _ = os.RemoveAll(stage) }()
+
+	limit := time.Duration(r.timeout) * time.Second
+	if base, _ := r.runOriginal(g, stage); base.Status == mutation.StatusSurvived {
+		limit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+	}
+
+	for _, i := range g.members {
+		if r.ctx.Err() != nil {
+			return
+		}
+
+		mine := r.results[i]
+		theirs := r.e.runOverlay(r.ctx, r.mutants[i], limit)
+
+		// A run cut short says nothing about the mutant.
+		if r.ctx.Err() != nil {
+			return
+		}
+
+		r.e.stats.verified.Add(1)
+
+		// A mutant no test runs is one the overlay's run lets survive.
+		if theirs.Status == mine.Status || (mine.Status == mutation.StatusNotCovered && theirs.Status == mutation.StatusSurvived) {
+			continue
+		}
+
+		r.e.stats.mismatches.Add(1)
+		r.e.warnf("Warning: schemata and overlay disagree on %s:%d:%d (%s): schemata %s, overlay %s; using the overlay's result\n",
+			r.mutants[i].FilePath, r.mutants[i].Line, r.mutants[i].Column, r.mutants[i].Description, mine.Status, theirs.Status)
+
+		r.results[i] = theirs
+	}
 }

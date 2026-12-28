@@ -180,6 +180,7 @@ func (e *Engine) Failures() []PackageFailure {
 // and Failures, and what passing tests read with Reads.
 func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, timeout int) error {
 	sched := newScheduler()
+	queued := make(map[string]bool, len(dirs))
 
 	for i, dir := range dirs {
 		dir = filepath.Clean(dir)
@@ -188,11 +189,13 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 		_, known := e.checked[dir]
 		e.checkMu.Unlock()
 
-		if known {
+		if known || queued[dir] {
 			continue
 		}
 
-		sched.submit(prioRun, func() {
+		queued[dir] = true
+
+		sched.submit(0, func() {
 			if ctx.Err() != nil {
 				return
 			}
