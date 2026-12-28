@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sivchari/gomu/internal/buildflags"
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
@@ -270,8 +269,7 @@ func (e *Engine) leaveOut(dir, flag string, args []string) []string {
 	pattern := "^(" + strings.Join(names, "|") + ")$"
 
 	// The last flag counts, so what the user's one leaves out is taken along.
-	own, _ := buildflags.TestBinary(e.testArgs)
-	for _, arg := range own {
+	for _, arg := range e.testRun().Flags {
 		if user, ok := strings.CutPrefix(arg, "-test.skip="); ok {
 			pattern = user + "|" + pattern
 		}

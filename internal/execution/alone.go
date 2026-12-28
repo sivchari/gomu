@@ -192,13 +192,12 @@ func (r *run) failsAlone(g *pkgRun, plan *builtPlan, sel *selection, name string
 	}
 
 	run := r.runBinary(PhaseMutants, binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       append(slices.Clone(r.testBinArgs), runPattern(name)),
-		active:     plan.rewritten.ActiveLimited(plan.ids[k], loopLimit(sel.total[key])),
-		timeout:    r.limit(sel.units[0].took),
-		ownTimeout: r.ownTimeout,
-		memory:     r.e.memoryBound(g.dir),
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    append(slices.Clone(r.testBinArgs), runPattern(name)),
+		active:  plan.rewritten.ActiveLimited(plan.ids[k], loopLimit(sel.total[key])),
+		timeout: r.limit(sel.units[0].took),
+		memory:  r.e.memoryBound(g.dir),
 	})
 
 	run.Mutant = r.mutants[g.members[k]]

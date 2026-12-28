@@ -584,12 +584,11 @@ func (rc *recorder) together(names []string) (*selection, string) {
 // selection, so that every test that fails in it is known.
 func (rc *recorder) recordAllRun(file string) binaryRun {
 	return binaryRun{
-		bin:        rc.plan.bin,
-		dir:        rc.g.dir,
-		args:       append(slices.Clone(rc.r.testBinArgs), "-test.v"),
-		record:     rc.plan.rewritten.RecordValue(file),
-		timeout:    time.Duration(rc.r.timeout) * time.Second,
-		ownTimeout: rc.r.ownTimeout,
+		bin:     rc.plan.bin,
+		dir:     rc.g.dir,
+		args:    append(slices.Clone(rc.r.testBinArgs), "-test.v"),
+		record:  rc.plan.rewritten.RecordValue(file),
+		timeout: time.Duration(rc.r.timeout) * time.Second,
 	}
 }
 
@@ -687,12 +686,11 @@ func durations(output string) map[string]time.Duration {
 // listed.
 func (rc *recorder) list() ([]string, string) {
 	res := rc.r.runBinary(PhaseList, binaryRun{
-		bin:        rc.plan.bin,
-		dir:        rc.g.dir,
-		args:       append(slices.Clone(rc.r.testBinArgs), "-test.list=."),
-		active:     rc.plan.rewritten.ActiveValue(0),
-		timeout:    time.Duration(rc.r.timeout) * time.Second,
-		ownTimeout: rc.r.ownTimeout,
+		bin:     rc.plan.bin,
+		dir:     rc.g.dir,
+		args:    append(slices.Clone(rc.r.testBinArgs), "-test.list=."),
+		active:  rc.plan.rewritten.ActiveValue(0),
+		timeout: time.Duration(rc.r.timeout) * time.Second,
 	})
 
 	if res.Status != mutation.StatusSurvived {
@@ -727,12 +725,11 @@ func (rc *recorder) record(i int) {
 	}
 
 	res := rc.r.runBinary(PhaseRecord, binaryRun{
-		bin:        rc.plan.bin,
-		dir:        rc.g.dir,
-		args:       append(slices.Clone(rc.r.testBinArgs), runPattern(name)),
-		record:     rc.plan.rewritten.RecordValue(file),
-		timeout:    time.Duration(rc.r.timeout) * time.Second,
-		ownTimeout: rc.r.ownTimeout,
+		bin:     rc.plan.bin,
+		dir:     rc.g.dir,
+		args:    append(slices.Clone(rc.r.testBinArgs), runPattern(name)),
+		record:  rc.plan.rewritten.RecordValue(file),
+		timeout: time.Duration(rc.r.timeout) * time.Second,
 	})
 
 	if rc.r.ctx.Err() != nil {
@@ -907,13 +904,12 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	}
 
 	run := r.runBinary(PhaseMutants, binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       args,
-		active:     plan.rewritten.ActiveReporting(id, loopLimit(sel.total[key]), reached),
-		timeout:    r.selectedLimit(plan, sel.expected(passes)),
-		ownTimeout: r.ownTimeout,
-		memory:     plan.memory,
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    args,
+		active:  plan.rewritten.ActiveReporting(id, loopLimit(sel.total[key]), reached),
+		timeout: r.selectedLimit(plan, sel.expected(passes)),
+		memory:  plan.memory,
 	})
 
 	run.Mutant = m
@@ -953,13 +949,12 @@ func (r *run) quickFirst(g *pkgRun, plan *builtPlan, id, key int, result mutatio
 		limit := r.selectedLimit(plan, sel.expected(stage))
 
 		run := r.runBinary(PhaseMutants, binaryRun{
-			bin:        plan.bin,
-			dir:        g.dir,
-			args:       append(slices.Clone(r.testBinArgs), pattern),
-			active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-			timeout:    limit,
-			ownTimeout: r.ownTimeout,
-			memory:     plan.memory,
+			bin:     plan.bin,
+			dir:     g.dir,
+			args:    append(slices.Clone(r.testBinArgs), pattern),
+			active:  plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+			timeout: limit,
+			memory:  plan.memory,
 		})
 		spent += run.ExecutionTime
 
@@ -1010,13 +1005,12 @@ func (r *run) passTogether(g *pkgRun, plan *builtPlan, pattern string, limit tim
 
 	c.once.Do(func() {
 		res := r.runBinary(PhaseAlone, binaryRun{
-			bin:        plan.bin,
-			dir:        g.dir,
-			args:       append(slices.Clone(r.testBinArgs), pattern),
-			active:     plan.rewritten.ActiveValue(0),
-			timeout:    limit,
-			ownTimeout: r.ownTimeout,
-			memory:     plan.memory,
+			bin:     plan.bin,
+			dir:     g.dir,
+			args:    append(slices.Clone(r.testBinArgs), pattern),
+			active:  plan.rewritten.ActiveValue(0),
+			timeout: limit,
+			memory:  plan.memory,
 		})
 
 		c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
@@ -1044,13 +1038,12 @@ func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutati
 	}
 
 	run := r.runBinary(PhaseMutants, binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       append(slices.Clone(r.testBinArgs), runPattern(prior)),
-		active:     plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-		timeout:    r.selectedLimit(plan, sel.units[sel.passes[key][at].unit].took),
-		ownTimeout: r.ownTimeout,
-		memory:     plan.memory,
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    append(slices.Clone(r.testBinArgs), runPattern(prior)),
+		active:  plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
+		timeout: r.selectedLimit(plan, sel.units[sel.passes[key][at].unit].took),
+		memory:  plan.memory,
 	})
 
 	if run.Status != mutation.StatusKilled {
@@ -1108,12 +1101,11 @@ func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []strin
 
 		c.once.Do(func() {
 			res := r.runBinary(PhaseAlone, binaryRun{
-				bin:        plan.bin,
-				dir:        g.dir,
-				args:       append(slices.Clone(r.testBinArgs), runPattern(name)),
-				active:     plan.rewritten.ActiveValue(0),
-				timeout:    time.Duration(r.timeout) * time.Second,
-				ownTimeout: r.ownTimeout,
+				bin:     plan.bin,
+				dir:     g.dir,
+				args:    append(slices.Clone(r.testBinArgs), runPattern(name)),
+				active:  plan.rewritten.ActiveValue(0),
+				timeout: time.Duration(r.timeout) * time.Second,
 			})
 
 			c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
@@ -1137,13 +1129,12 @@ func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []strin
 // whose time is added.
 func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, id int) mutation.Result {
 	run := r.runBinary(PhaseMutants, binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       r.testBinArgs,
-		active:     plan.rewritten.ActiveValue(id),
-		timeout:    plan.limit,
-		ownTimeout: r.ownTimeout,
-		memory:     plan.memory,
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    r.testBinArgs,
+		active:  plan.rewritten.ActiveValue(id),
+		timeout: plan.limit,
+		memory:  plan.memory,
 	})
 
 	run.Mutant = first.Mutant

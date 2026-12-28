@@ -118,7 +118,7 @@ kill -KILL $$`)
 	dirs := make([]string, 0, 2)
 
 	for range 2 {
-		got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), temp: temp})
+		got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), temp: temp}).result()
 
 		dir := strings.TrimSpace(got.Output)
 		if !strings.HasPrefix(dir, tmp+string(filepath.Separator)+"gomu-t") {
@@ -168,7 +168,7 @@ func TestRunTestBinary_LongTemporaryDirectory(t *testing.T) {
 	t.Setenv("TMPDIR", long)
 
 	temp := &testTemp{}
-	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$TMPDIR"`), dir: t.TempDir(), temp: temp})
+	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$TMPDIR"`), dir: t.TempDir(), temp: temp}).result()
 
 	if dir := strings.TrimSpace(got.Output); dir != long {
 		t.Errorf("TMPDIR = %q, want the user's %q", dir, long)

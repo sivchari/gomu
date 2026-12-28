@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/schemata"
 )
 
 // script writes an executable shell script that stands in for a test binary.
@@ -63,39 +66,121 @@ func gone(pid int) bool {
 	return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH)
 }
 
+// TestRunTestBinary_Status checks what a run is taken to have done, and what
+// that says of the mutant.
 func TestRunTestBinary_Status(t *testing.T) {
 	tests := []struct {
 		name   string
 		body   string
+		kind   outcomeKind
 		status mutation.Status
 		output string
 	}{
-		{"success survives", "echo ok", mutation.StatusSurvived, "ok"},
-		{"failing test kills", "echo FAIL; exit 1", mutation.StatusKilled, "FAIL"},
-		{"a crash kills", "echo panic: boom; exit 2", mutation.StatusKilled, "panic: boom"},
-		{"killed from outside", "kill -KILL $$", mutation.StatusError, ""},
-		{"terminated from outside", "kill -TERM $$", mutation.StatusError, ""},
-		{"interrupted from outside", "kill -INT $$", mutation.StatusError, ""},
-		{"hung up from outside", "kill -HUP $$", mutation.StatusError, ""},
-		{"a segmentation fault kills", "kill -SEGV $$", mutation.StatusKilled, ""},
-		{"an abort kills", "kill -ABRT $$", mutation.StatusKilled, ""},
-		{"rejected flags are an error", "echo 'flag provided but not defined: -test.x'; exit 2", mutation.StatusError, "flag provided"},
-		{"the active mutant is passed", "echo active=$GOMU_ACTIVE", mutation.StatusSurvived, "active=nonce:7"},
-		{"no test ran is an error", "echo 'testing: warning: no tests to run'", mutation.StatusError, "no tests to run"},
+		{"success survives", "echo ok", outcomePassed, mutation.StatusSurvived, "ok"},
+		{"failing test kills", "echo FAIL; exit 1", outcomeFailed, mutation.StatusKilled, "FAIL"},
+		{"a crash kills", "echo panic: boom; exit 2", outcomeFailed, mutation.StatusKilled, "panic: boom"},
+		{"killed from outside", "kill -KILL $$", outcomeInconclusive, mutation.StatusError, ""},
+		{"terminated from outside", "kill -TERM $$", outcomeInconclusive, mutation.StatusError, ""},
+		{"interrupted from outside", "kill -INT $$", outcomeInconclusive, mutation.StatusError, ""},
+		{"hung up from outside", "kill -HUP $$", outcomeInconclusive, mutation.StatusError, ""},
+		{"a segmentation fault kills", "kill -SEGV $$", outcomeFailed, mutation.StatusKilled, ""},
+		{"an abort kills", "kill -ABRT $$", outcomeFailed, mutation.StatusKilled, ""},
+		{"rejected flags are an error", "echo 'flag provided but not defined: -test.x'; exit 2", outcomeInconclusive, mutation.StatusError, "flag provided"},
+		{"the active mutant is passed", "echo active=$GOMU_ACTIVE", outcomePassed, mutation.StatusSurvived, "active=nonce:7"},
+		{"no test ran is an error", "echo 'testing: warning: no tests to run'", outcomeNoTests, mutation.StatusError, "no tests to run"},
+		{"memory", "echo '" + memoryMessage + "'; exit 2", outcomeTimedOut, mutation.StatusTimedOut, ""},
+		{"a loop", "echo '" + schemata.LoopMessage + "'; exit " + strconv.Itoa(schemata.LoopExitCode), outcomeTimedOut, mutation.StatusTimedOut, ""},
+		{"a test that prints of a loop and fails", "echo '" + schemata.LoopMessage + "'; exit 1", outcomeFailed, mutation.StatusKilled, "gomu"},
 	}
+	limits := map[string]string{"memory": ErrorMemoryLimit, "a loop": "The mutated code ran in a loop"}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("GOMU_ACTIVE", "99") // must be replaced, not inherited
 
 			got := runTestBinary(context.Background(), binaryRun{bin: script(t, tt.body), dir: t.TempDir(), active: "nonce:7", timeout: 30 * time.Second})
+			res := got.result()
 
-			if got.Status != tt.status {
-				t.Errorf("status = %s, want %s (output %q, error %q)", got.Status, tt.status, got.Output, got.Error)
+			if got.kind != tt.kind || res.Status != tt.status {
+				t.Errorf("kind %d, status %s; want %d, %s (output %q, error %q)", got.kind, res.Status, tt.kind, tt.status, res.Output, res.Error)
 			}
 
-			if !strings.Contains(got.Output, tt.output) {
-				t.Errorf("output = %q, want it to contain %q", got.Output, tt.output)
+			if !strings.Contains(res.Output, tt.output) {
+				t.Errorf("output = %q, want it to contain %q", res.Output, tt.output)
+			}
+
+			// A run that timed out says which limit it met.
+			if want := limits[tt.name]; res.Error != want && got.kind == outcomeTimedOut {
+				t.Errorf("error = %q, want %q", res.Error, want)
+			}
+		})
+	}
+}
+
+// TestTestRun_BinaryOfAnotherSystem checks that such a binary runs through the
+// program "go test" would run it through.
+func TestTestRun_BinaryOfAnotherSystem(t *testing.T) {
+	name := "go_plan9_" + runtime.GOARCH + "_exec"
+	program := filepath.Join(t.TempDir(), name)
+
+	if err := os.WriteFile(program, []byte("#!/bin/sh\n"), 0o700); err != nil { //nolint:gosec // It is looked up as a program.
+		t.Fatal(err)
+	}
+
+	t.Setenv("PATH", filepath.Dir(program)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GOOS", "plan9")
+	t.Setenv("GOARCH", runtime.GOARCH)
+
+	for args, want := range map[string]string{"": program, "-exec=env": "env"} {
+		e := &Engine{testArgs: strings.Fields(args), warn: os.Stderr}
+
+		if got := e.testRun().Exec; !slices.Equal(got, []string{want}) {
+			t.Errorf("%q: the binary runs through %q, want %q", args, got, want)
+		}
+	}
+}
+
+// TestExecute_TestTimeout checks which -test.timeout the runs of a package get.
+func TestExecute_TestTimeout(t *testing.T) {
+	plain := newTestModule(t, map[string]string{"a.go": "package a\n"})
+	// The tests of asking ask for their deadline.
+	asking := newTestModule(t, map[string]string{
+		"a.go":      "package a\n",
+		"a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestDeadline(t *testing.T) { _, _ = t.Deadline() }\n",
+	})
+
+	tests := []struct {
+		name     string
+		dir      string
+		testArgs []string
+		want     string
+	}{
+		{"none, so that a deadlock is seen", plain, nil, ""},
+		{"the limit for tests that ask", asking, nil, "-test.timeout=5m0s"},
+		{"the user's own", plain, []string{"-timeout=2m"}, "-test.timeout=2m"},
+		{"the user's own for tests that ask", asking, []string{"-timeout=2m"}, "-test.timeout=2m"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			e, err := New()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			defer func() { _ = e.Close() }()
+
+			e.SetTestArgs(tt.testArgs)
+
+			res := e.execute(context.Background(), tt.dir, binaryRun{
+				bin:     script(t, `echo "$@"`),
+				dir:     t.TempDir(),
+				args:    e.testRun().Flags,
+				timeout: 5 * time.Minute,
+			})
+
+			if want := min(len(tt.want), 1); strings.Count(res.Output, "-test.timeout") != want || !strings.Contains(res.Output, tt.want) {
+				t.Errorf("arguments = %q, want %q", res.Output, tt.want)
 			}
 		})
 	}
@@ -114,7 +199,7 @@ func TestRunTestBinary_Environment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "pwd=$PWD"; echo "active=[$GOMU_ACTIVE]"; echo "path=$PATH"`), dir: resolved})
+	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "pwd=$PWD"; echo "active=[$GOMU_ACTIVE]"; echo "path=$PATH"`), dir: resolved}).result()
 
 	for _, want := range []string{"pwd=" + resolved, "active=[]"} {
 		if !strings.Contains(got.Output, want) {
@@ -128,7 +213,7 @@ func TestRunTestBinary_Environment(t *testing.T) {
 }
 
 func TestRunTestBinary_CannotStart(t *testing.T) {
-	got := runTestBinary(context.Background(), binaryRun{bin: filepath.Join(t.TempDir(), "missing"), dir: t.TempDir()})
+	got := runTestBinary(context.Background(), binaryRun{bin: filepath.Join(t.TempDir(), "missing"), dir: t.TempDir()}).result()
 	if got.Status != mutation.StatusError || got.Error == "" {
 		t.Errorf("a binary that cannot start must be an error with a reason, got %s %q", got.Status, got.Error)
 	}
@@ -142,27 +227,27 @@ func TestRunTestBinary_RunsInThePackageDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := runTestBinary(context.Background(), binaryRun{bin: script(t, "pwd -P"), dir: dir})
+	got := runTestBinary(context.Background(), binaryRun{bin: script(t, "pwd -P"), dir: dir}).result()
 	if !strings.Contains(got.Output, resolved) {
 		t.Errorf("ran in %q, want %q", strings.TrimSpace(got.Output), resolved)
 	}
 }
 
 func TestRunTestBinary_TestTimeoutFlag(t *testing.T) {
-	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, deadline: true, args: []string{"-test.run=X"}})
+	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, deadline: true, args: []string{"-test.run=X"}}).result()
 	if !strings.Contains(got.Output, "-test.paniconexit0") || !strings.Contains(got.Output, "-test.failfast") || !strings.Contains(got.Output, "-test.run=X") || !strings.Contains(got.Output, "-test.timeout=1m0s") {
 		t.Errorf("arguments = %q", got.Output)
 	}
 
 	// Without tests that ask for their deadline, the timer of the flag would
 	// only keep the runtime from seeing a deadlock.
-	got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, args: []string{"-test.run=X"}})
+	got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, args: []string{"-test.run=X"}}).result()
 	if strings.Contains(got.Output, "-test.timeout") {
 		t.Errorf("arguments = %q, want no timeout", got.Output)
 	}
 
 	for _, deadline := range []bool{false, true} {
-		got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, deadline: deadline, ownTimeout: true, args: []string{"-test.timeout=1m"}})
+		got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, deadline: deadline, ownTimeout: true, args: []string{"-test.timeout=1m"}}).result()
 		if strings.Count(got.Output, "-test.timeout") != 1 {
 			t.Errorf("a timeout of the user's must not be doubled: %q", got.Output)
 		}
@@ -188,7 +273,7 @@ func TestRunTestBinary_Deadlock(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := runTestBinary(context.Background(), binaryRun{bin: script(t, tt.script), dir: t.TempDir(), timeout: time.Minute})
+			got := runTestBinary(context.Background(), binaryRun{bin: script(t, tt.script), dir: t.TempDir(), timeout: time.Minute}).result()
 			if got.Status != tt.status || got.Error != tt.err {
 				t.Errorf("status %s, error %q; want %s, %q", got.Status, got.Error, tt.status, tt.err)
 			}
@@ -218,7 +303,7 @@ wait`)
 	pid := 0
 	for limit := 500 * time.Millisecond; pid == 0 && limit < time.Minute; limit *= 2 {
 		start := time.Now()
-		got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), timeout: limit})
+		got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), timeout: limit}).result()
 
 		if got.Status != mutation.StatusTimedOut {
 			t.Fatalf("status = %s, want TIMED_OUT (error %q)", got.Status, got.Error)
@@ -256,7 +341,7 @@ wait`)
 		cancel()
 	}()
 
-	got := runTestBinary(ctx, binaryRun{bin: bin, dir: t.TempDir(), timeout: time.Minute})
+	got := runTestBinary(ctx, binaryRun{bin: bin, dir: t.TempDir(), timeout: time.Minute}).result()
 	want := "interrupted"
 
 	if got.Status != mutation.StatusError || got.Error != want {
@@ -273,7 +358,7 @@ func TestRunTestBinary_FinishedTestLeavesNoChildren(t *testing.T) {
 	bin := script(t, `sleep 300 >/dev/null 2>&1 &
 echo $! > "`+pidFile+`"`)
 
-	got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), timeout: time.Minute})
+	got := runTestBinary(context.Background(), binaryRun{bin: bin, dir: t.TempDir(), timeout: time.Minute}).result()
 	if got.Status != mutation.StatusSurvived {
 		t.Fatalf("status = %s (%q)", got.Status, got.Error)
 	}

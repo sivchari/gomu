@@ -34,7 +34,7 @@ func main() { println(Sum(5, 3)) }
 `
 
 // namedCommandTest makes a directory of a fixed name, so that the tests run in
-// copies of the module and the overlay engine builds their binary itself.
+// copies of the module, where the binary has to keep its name too.
 const namedCommandTest = `package main
 
 import (
@@ -103,8 +103,7 @@ func TestRunAll_TestBinaryHasTheNameGoTestGivesIt(t *testing.T) {
 				t.Errorf("mutants judged per line: %v, want some on lines %d and %d", judged, reached, unreached)
 			}
 
-			// The overlay engine runs "go test" itself, which names the binary,
-			// unless the tests run in copies of the module.
+			// The overlay engine builds the binary of each mutant itself.
 			var ran strings.Builder
 
 			phases.Write(&ran, 4)

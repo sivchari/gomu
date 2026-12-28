@@ -124,7 +124,7 @@ func TestParseFlagName(t *testing.T) {
 	}
 }
 
-func TestTestBinary(t *testing.T) {
+func TestTestRun_FlagsSuffice(t *testing.T) {
 	tests := []struct {
 		name   string
 		args   []string
@@ -145,13 +145,40 @@ func TestTestBinary(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := TestBinary(tt.args)
-			if ok != tt.wantOK {
-				t.Fatalf("TestBinary(%v) ok = %v, want %v", tt.args, ok, tt.wantOK)
+			run := Split(tt.args)
+			if ok := run.FlagsSuffice(); ok != tt.wantOK {
+				t.Fatalf("Split(%v).FlagsSuffice() = %v, want %v", tt.args, ok, tt.wantOK)
 			}
 
-			if !reflect.DeepEqual(got, tt.want) {
-				t.Errorf("TestBinary(%v) = %v, want %v", tt.args, got, tt.want)
+			if tt.wantOK && !reflect.DeepEqual(run.Flags, tt.want) {
+				t.Errorf("Split(%v).Flags = %v, want %v", tt.args, run.Flags, tt.want)
+			}
+		})
+	}
+}
+
+func TestSplit(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want TestRun
+	}{
+		{name: "-exec with its value apart", args: []string{"-exec", "env A=1", "-short"}, want: TestRun{Flags: []string{"-test.short"}, Exec: []string{"env", "A=1"}}},
+		{name: "-exec with a quoted field", args: []string{`-exec=sh "a b"  'c d'`}, want: TestRun{Exec: []string{"sh", "a b", "c d"}}},
+		{name: "-json", args: []string{"-json"}, want: TestRun{JSON: true}},
+		{name: "-json off", args: []string{"-json=false"}, want: TestRun{}},
+		{name: "-vet", args: []string{"-vet", "all"}, want: TestRun{Vet: "all"}},
+		{
+			name: "flags of the tests stay in their order, after the others",
+			args: []string{"-strict", "-mode", "fast", "-run", "X", "-level=2"},
+			want: TestRun{Flags: []string{"-test.run=X"}, Own: []string{"-strict", "-mode", "fast", "-level=2"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Split(tt.args); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("Split(%q) = %#v, want %#v", tt.args, got, tt.want)
 			}
 		})
 	}

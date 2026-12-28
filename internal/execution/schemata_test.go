@@ -138,20 +138,13 @@ func matchOverlay(t *testing.T, name string) {
 	testC, testRun, _ := goCalls(t, log)
 
 	// One go test -c per package that has mutants, however many mutants it has,
-	// and one per mutant that could not be switched, whose binary runs in a
-	// copy of the module.
+	// one per mutant that could not be switched, and one for the baseline that
+	// precedes those.
 	packages := map[string]bool{}
 	for _, m := range mutants {
 		packages[filepath.Dir(m.FilePath)] = true
 	}
 
-	if want := len(packages) + stats.Overlaid; testC != want || stats.Builds != len(packages) {
-		t.Errorf("go test -c ran %d times (stats: %d builds), want %d: once for each of %d packages and %d mutants built on their own",
-			testC, stats.Builds, want, len(packages), stats.Overlaid)
-	}
-
-	// go test runs only as the baseline that precedes the mutants built on
-	// their own.
 	withOverlaid := map[string]bool{}
 
 	for i, m := range mutants {
@@ -160,8 +153,14 @@ func matchOverlay(t *testing.T, name string) {
 		}
 	}
 
-	if testRun != len(withOverlaid) {
-		t.Errorf("go test ran %d times, want a baseline for each of %d packages", testRun, len(withOverlaid))
+	if want := len(packages) + stats.Overlaid + len(withOverlaid); testC != want || stats.Builds != len(packages) {
+		t.Errorf("go test -c ran %d times (stats: %d builds), want %d: once for each of %d packages, %d mutants built on their own and %d baselines",
+			testC, stats.Builds, want, len(packages), stats.Overlaid, len(withOverlaid))
+	}
+
+	// Every test runs from a binary.
+	if testRun != 0 {
+		t.Errorf("go test ran %d times, want none", testRun)
 	}
 
 	switchedByType := map[string]int{}
