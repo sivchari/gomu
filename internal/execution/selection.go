@@ -1,7 +1,6 @@
 package execution
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -39,14 +38,9 @@ import (
 // every test. A test that does not pass when it is recorded alone, such as one
 // that needs another, is never chosen; it runs with all tests.
 //
-// Where the chosen tests take very different times, the quick ones run in
-// processes of their own first (see selection.stages), so that a mutant they
-// catch does not wait for a slow test that comes before them in the binary.
-//
-// Chosen tests may fail without the others, mutant or not. A failure of quick
-// ones counts only if they pass in that process without the mutant, and a test
-// that has only been recorded together with the others only if it passes alone;
-// otherwise every test runs.
+// Chosen tests may fail without the others, mutant or not. A test that has only
+// been recorded together with the others kills a mutant only if it passes
+// alone; otherwise every test runs.
 //
 // A test is a unit of the test binary that "go test" runs by itself: a Test
 // function, an Example with an output comment, or a Fuzz target, whose seed
@@ -60,19 +54,6 @@ const (
 	// million times takes some milliseconds, far less than the timeout.
 	loopFactor = 100
 	loopFloor  = 1_000_000
-)
-
-// What it takes for some of the tests of a mutant to run ahead of the others.
-const (
-	// quickShare is how small a part of the time they take: each at most
-	// 1/quickShare of the time of the longest test, and together at most that
-	// part of the time of all.
-	quickShare = 8
-	// A run that they end saves the time of the others, which has to be worth
-	// a process: at least minSkipped, and startupsSkipped times what a process
-	// takes that runs no test.
-	minSkipped      = 100 * time.Millisecond
-	startupsSkipped = 10
 )
 
 // unit is one test of a package's test binary.
@@ -123,13 +104,9 @@ type selection struct {
 
 	mu    sync.Mutex
 	alone map[string]*aloneCheck
-	// together is the same for the tests that run ahead of the others, by
-	// their -test.run flag.
-	together map[string]*aloneCheck
 }
 
-// aloneCheck is whether a unit, or the units of one process, pass with no
-// mutant on, found out once.
+// aloneCheck is whether a unit passes with no mutant on, found out once.
 type aloneCheck struct {
 	once sync.Once
 	ok   bool
@@ -160,7 +137,7 @@ func newSelection(units []unit, records []*schemata.Record) *selection {
 
 	sel := &selection{
 		units: sorted, passes: make(map[int][]pass), total: make(map[int]int64),
-		alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
+		alone: make(map[string]*aloneCheck),
 	}
 
 	global := make(map[int]bool)
@@ -223,7 +200,7 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 
 	sel := &selection{
 		units: sorted, passes: make(map[int][]pass), total: rec.Count, all: rec,
-		recordedTogether: true, alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
+		recordedTogether: true, alone: make(map[string]*aloneCheck),
 	}
 
 	// An entry into a function that is passed from a subtest no one names is
@@ -376,69 +353,6 @@ func (s *selection) expected(passes []pass) time.Duration {
 	}
 
 	return alone + ran
-}
-
-// took is how long unit i is known to take without recording, as far as that
-// was measured.
-func (s *selection) took(i int) time.Duration {
-	if took, ok := s.ran[s.units[i].name]; ok {
-		return took
-	}
-
-	return s.units[i].took
-}
-
-// stages returns the parts of passes to run ahead of all of them, quickest
-// first, no unit in more than one. It returns none unless the times differ
-// enough for an early end to save more than the processes cost.
-func (s *selection) stages(passes []pass) [][]pass {
-	byTime := slices.Clone(passes)
-	slices.SortStableFunc(byTime, func(a, b pass) int { return cmp.Compare(s.took(a.unit), s.took(b.unit)) })
-
-	worth := max(minSkipped, startupsSkipped*s.startup)
-
-	// The quick part of all the tests, then the quick part of that part.
-	var ends []int
-
-	for n := len(byTime); n > 0; {
-		var total time.Duration
-		for _, p := range byTime[:n] {
-			total += s.took(p.unit)
-		}
-
-		longest := s.took(byTime[n-1].unit)
-
-		var quick time.Duration
-
-		m := 0
-		for ; m < n; m++ {
-			took := s.took(byTime[m].unit)
-			if took > longest/quickShare || quick+took > total/quickShare {
-				break
-			}
-
-			quick += took
-		}
-
-		if m == 0 || total-quick < worth {
-			break
-		}
-
-		ends = append(ends, m)
-		n = m
-	}
-
-	slices.Reverse(ends)
-
-	stages := make([][]pass, len(ends))
-	start := 0
-
-	for i, end := range ends {
-		stages[i] = byTime[start:end]
-		start = end
-	}
-
-	return stages
 }
 
 // names returns the names of the units in ps.
@@ -886,13 +800,6 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		return r.runEverything(g, plan, result, id, key)
 	}
 
-	early, spent, ok := r.quickFirst(g, plan, id, key, result, passes)
-	if ok {
-		return early
-	}
-
-	result.ExecutionTime = spent
-
 	// Where every test is chosen, the run of the chosen is that of all.
 	if len(passes) == len(sel.units) {
 		return r.runEverything(g, plan, result, id, key)
@@ -915,7 +822,6 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	run.Engine = result.Engine
 	run.CoveredBy = result.CoveredBy
 	run.Functions = result.Functions
-	run.ExecutionTime += spent
 
 	switch run.Status {
 	case mutation.StatusSurvived:
@@ -930,89 +836,6 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	}
 
 	return run
-}
-
-// quickFirst runs the stages of passes against the mutant id, each in a process
-// of its own. It returns the mutant's result and true when the tests of one did
-// not pass and do pass without the mutant. spent is how long the processes with
-// the mutant on ran, in milliseconds.
-func (r *run) quickFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, passes []pass) (decided mutation.Result, spent int64, ok bool) {
-	sel := plan.sel
-
-	for _, stage := range sel.stages(passes) {
-		names := sel.names(stage)
-		pattern := runPatternOf(names)
-		limit := r.selectedLimit(plan, sel.expected(stage))
-
-		run := r.runBinary(PhaseMutants, binaryRun{
-			bin:     plan.bin,
-			dir:     g.dir,
-			args:    append(slices.Clone(r.testBinArgs), pattern),
-			active:  plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-			timeout: limit,
-			memory:  plan.memory,
-		})
-		spent += run.ExecutionTime
-
-		if run.Status == mutation.StatusSurvived {
-			continue
-		}
-
-		// A run that could not judge says nothing, and neither does one of
-		// tests that need those left out of it.
-		if run.Status == mutation.StatusError || !r.passTogether(g, plan, pattern, limit) {
-			break
-		}
-
-		run.Mutant = result.Mutant
-		run.Engine = result.Engine
-		run.CoveredBy = result.CoveredBy
-		run.Functions = result.Functions
-		run.ExecutionTime = spent
-
-		if run.Status == mutation.StatusKilled {
-			run.KilledBy = killer(names, run.Output)
-
-			if !r.standsAlone(g, plan, run.KilledBy, names) {
-				return r.runEverything(g, plan, run, id, key), spent, true
-			}
-		}
-
-		r.e.stats.quickFirst.Add(1)
-
-		return run, spent, true
-	}
-
-	return mutation.Result{}, spent, false
-}
-
-// passTogether reports whether the tests pattern selects pass in one process
-// with no mutant on, within the limit they are given with one.
-func (r *run) passTogether(g *pkgRun, plan *builtPlan, pattern string, limit time.Duration) bool {
-	plan.sel.mu.Lock()
-
-	c := plan.sel.together[pattern]
-	if c == nil {
-		c = &aloneCheck{}
-		plan.sel.together[pattern] = c
-	}
-
-	plan.sel.mu.Unlock()
-
-	c.once.Do(func() {
-		res := r.runBinary(PhaseAlone, binaryRun{
-			bin:     plan.bin,
-			dir:     g.dir,
-			args:    append(slices.Clone(r.testBinArgs), pattern),
-			active:  plan.rewritten.ActiveValue(0),
-			timeout: limit,
-			memory:  plan.memory,
-		})
-
-		c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
-	})
-
-	return c.ok
 }
 
 // standsAlone reports whether a kill by the test killer, or by one of names if

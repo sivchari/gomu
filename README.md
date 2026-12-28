@@ -372,11 +372,8 @@ testdata/
   mutants whose selected tests take longest run first, so that the run does not end waiting for one of them. A test
   that kills a mutant is run once alone with no mutant on; if it fails, it needed another test, and the mutant is run
   against every test instead. A test that failed while all tests were recorded together does not always pass, so each
-  mutant it kills is run against every test too. Where the selected tests take very different times, the quick ones
-  run first in processes of their own, so that a mutant they catch does not wait for a slow one; their failure counts
-  only if they pass there without the mutant. So `killedBy` may name a quicker test than the first one in the usual
-  order. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test flag leaves the choice of tests to you, and then every
-  test runs for each mutant.
+  mutant it kills is run against every test too. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test flag leaves the
+  choice of tests to you, and then every test runs for each mutant.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
