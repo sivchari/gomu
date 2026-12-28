@@ -192,6 +192,9 @@ type TestRun struct {
 	// Own are the arguments "go test" does not know, such as the flags of the
 	// tests, which the binary gets after every other argument.
 	Own []string
+	// Positional are the ones of Own that are neither a flag nor its value, as
+	// a package is.
+	Positional []string
 	// Exec is the program the binary is run through, from -exec.
 	Exec []string
 	// JSON is -json: test2json converts the output of the binary.
@@ -206,13 +209,20 @@ type TestRun struct {
 func Split(testArgs []string) TestRun {
 	var run TestRun
 
+	// open is set after a flag "go test" does not know that came without "=",
+	// whose value the next argument is unless that is a flag.
+	open := false
+
 	for i := 0; i < len(testArgs); i++ {
-		name, inline := parseFlagName(testArgs[i])
+		arg, mayBeValue := testArgs[i], open
+		open = false
+
+		name, inline := parseFlagName(arg)
 		if rest, ok := strings.CutPrefix(name, "test."); ok && (testValueFlags[rest] || testBoolFlags[rest]) {
 			name = rest
 		}
 
-		_, value, _ := strings.Cut(testArgs[i], "=")
+		_, value, _ := strings.Cut(arg, "=")
 		if !inline && (testValueFlags[name] || buildValueFlags[name] || name == "exec" || name == "vet") && i+1 < len(testArgs) {
 			i++
 			value, inline = testArgs[i], true
@@ -231,7 +241,12 @@ func Split(testArgs []string) TestRun {
 			run.JSON = !inline || value == "true"
 		case buildValueFlags[name], buildBoolFlags[name]:
 		default:
-			run.Own = append(run.Own, testArgs[i])
+			run.Own = append(run.Own, arg)
+			open = name != "" && !inline
+
+			if name == "" && (!mayBeValue || strings.HasPrefix(arg, "-")) {
+				run.Positional = append(run.Positional, arg)
+			}
 		}
 	}
 

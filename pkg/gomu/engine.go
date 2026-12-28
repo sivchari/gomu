@@ -174,8 +174,9 @@ var rejectedTestFlags = map[string]string{
 
 // ValidateTestArgs rejects TestArgs entries that conflict with gomu's
 // mutation overlay execution (-overlay, -c, -o, -args, in -flag/--flag/-flag=value
-// form). It is called by Engine.Run before any mutation runs, so both CLI and
-// library callers get the same actionable error.
+// form), and arguments that are not go test flags, such as packages. It is called
+// by Engine.Run before any mutation runs, so both CLI and library callers get the
+// same actionable error.
 func ValidateTestArgs(testArgs []string) error {
 	for _, arg := range testArgs {
 		name := strings.TrimLeft(arg, "-")
@@ -190,6 +191,10 @@ func ValidateTestArgs(testArgs []string) error {
 		if reason, rejected := rejectedTestFlags[name]; rejected {
 			return fmt.Errorf("test arg %q is not allowed: %s", arg, reason)
 		}
+	}
+
+	if stray := buildflags.Split(testArgs).Positional; len(stray) > 0 {
+		return fmt.Errorf("test arg %q is not allowed: only go test flags may follow --; name packages before it", stray[0])
 	}
 
 	return nil

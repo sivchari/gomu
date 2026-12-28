@@ -299,7 +299,9 @@ production files are mutated.
 The following flags conflict with gomu's mutation overlay execution and are rejected before
 any mutation runs: `-overlay` (gomu manages the overlay), `-c` and `-o` (would compile instead
 of running tests), and `-args` (would break gomu's positional package argument). `-exec` is
-allowed.
+allowed. Only flags may follow `--`: name packages before it.
+
+The test flags of `GOFLAGS`, such as `-short`, apply to every test run, as under `go test`.
 
 gomu's own time limit (see `--timeout`) still applies on top of any `-timeout`
 forwarded after `--`. Unless you forward a `-timeout`, a test binary gets none: gomu kills it at

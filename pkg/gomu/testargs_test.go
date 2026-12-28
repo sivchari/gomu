@@ -38,6 +38,54 @@ func TestValidateTestArgs(t *testing.T) {
 			wantErr:  false,
 		},
 		{
+			name:     "accepts values that are not flags",
+			testArgs: []string{"-exec", "prog arg", "-test.run", "Foo", "-count", "1"},
+		},
+		{
+			name:     "accepts a value that starts with a dash",
+			testArgs: []string{"-gcflags", "-N -l", "-v"},
+		},
+		{
+			name:     "accepts a flag of the tests with its value",
+			testArgs: []string{"-mode", "strict", "-strict", "-json"},
+		},
+		{
+			name:          "rejects a package",
+			testArgs:      []string{"./pkg"},
+			wantErr:       true,
+			errorContains: `"./pkg" is not allowed: only go test flags may follow --; name packages before it`,
+		},
+		{
+			name:          "rejects a package after a flag without a value",
+			testArgs:      []string{"-v", "./pkg"},
+			wantErr:       true,
+			errorContains: "./pkg",
+		},
+		{
+			name:          "rejects a package after a flag and its value",
+			testArgs:      []string{"-run", "Foo", "./pkg"},
+			wantErr:       true,
+			errorContains: "./pkg",
+		},
+		{
+			name:          "rejects a package after two flags of the tests",
+			testArgs:      []string{"-strict", "-v", "./pkg"},
+			wantErr:       true,
+			errorContains: "./pkg",
+		},
+		{
+			name:          "rejects a second argument after a flag of the tests",
+			testArgs:      []string{"-mode", "strict", "./pkg"},
+			wantErr:       true,
+			errorContains: "./pkg",
+		},
+		{
+			name:          "rejects a package after an inline value",
+			testArgs:      []string{"-mode=strict", "./pkg"},
+			wantErr:       true,
+			errorContains: "./pkg",
+		},
+		{
 			name:          "rejects -overlay with equals",
 			testArgs:      []string{"-overlay=foo.json"},
 			wantErr:       true,
