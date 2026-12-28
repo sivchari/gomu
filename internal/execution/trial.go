@@ -231,12 +231,11 @@ func (p *copyPool) takeBoth() ([2]*workspace.Tree, bool) {
 // unmutatedRun is the run of all tests of g with no mutant on, with -test.v.
 func (r *run) unmutatedRun(g *pkgRun, plan *builtPlan) binaryRun {
 	return binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       append(slices.Clone(r.testBinArgs), "-test.v"),
-		active:     plan.rewritten.ActiveValue(0),
-		timeout:    time.Duration(r.timeout) * time.Second,
-		ownTimeout: r.ownTimeout,
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    append(slices.Clone(r.testBinArgs), "-test.v"),
+		active:  plan.rewritten.ActiveValue(0),
+		timeout: time.Duration(r.timeout) * time.Second,
 	}
 }
 

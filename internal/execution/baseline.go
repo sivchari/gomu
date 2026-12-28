@@ -174,7 +174,7 @@ func (e *Engine) Failures() []PackageFailure {
 
 // CheckPackages makes sure that the tests of each package directory in dirs
 // pass on the original code. A package whose baseline a run has seen, or that
-// MarkPassed was told of, is not run again. The others run with "go test",
+// MarkPassed was told of, is not run again. The others are built and run here,
 // without the tests that are known to be unreliable (see LeaveOutKnown).
 //
 // timeout is the limit of each run in seconds. Failures are read with Failure
@@ -198,17 +198,21 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 				return
 			}
 
-			defer e.timing.Start("go test")()
+			defer e.timing.Start("original tests")()
 
-			// The log flag, which "go test" does not know, also keeps it
-			// from answering with an earlier result, which would write none.
-			log := filepath.Join(e.overlay.goTmpDir(), testLogName+strconv.Itoa(i))
+			stage := filepath.Join(e.overlay.goTmpDir(), "check_"+strconv.Itoa(i))
+			log := filepath.Join(stage, testLogName)
 
-			defer func() { _ = os.Remove(log) }()
+			defer func() { _ = os.RemoveAll(stage) }()
 
-			args := append([]string{"test", "-vet=off", "-failfast"}, e.leaveOut(dir, "-skip=", e.testArgs)...)
+			limit := time.Duration(timeout) * time.Second
 			start := time.Now()
-			base := e.goTest(ctx, dir, append(args, ".", "-test.testlogfile="+log), time.Duration(timeout)*time.Second)
+
+			bin, base := e.buildTests(ctx, dir, "", stage, limit)
+			if bin != "" {
+				args := append(e.leaveOut(dir, "-test.skip=", e.testRun().Flags), "-test.testlogfile="+log)
+				base = e.execute(ctx, dir, binaryRun{bin: bin, dir: dir, args: args, timeout: limit})
+			}
 
 			switch {
 			case ctx.Err() != nil:

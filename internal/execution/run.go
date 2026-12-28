@@ -91,15 +91,13 @@ func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	}
 
 	start := time.Now()
-	b.protectGitIndex = r.e.protectGitIndex
-	b.temp = &r.e.temp
-	b.deadline = r.e.readsDeadline(b.dir)
-	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
+	source := b.dir
+	res := r.e.inPackage(source, func(dir string) mutation.Result {
 		b.dir = dir
 
 		defer r.e.timing.Start(phase.String())()
 
-		return runTestBinary(r.ctx, b)
+		return r.e.execute(r.ctx, source, b)
 	})
 
 	r.e.stats.phases[phase].runs.Add(1)
@@ -341,21 +339,20 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 		r.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
 	}
 
-	testBinArgs, ok := buildflags.TestBinary(e.testArgs)
+	testRun := buildflags.Split(e.testFlags())
 
 	switch {
 	case e.mode != ModeSchemata:
 		r.scheduleOverlay()
-	case !ok:
+	case !testRun.FlagsSuffice():
 		r.scheduleOverlayBecause("a test flag cannot be given to a compiled test binary")
 	case e.bc == nil || e.checker == nil:
 		r.scheduleOverlayBecause("the packages were not type-checked")
 	default:
-		r.testBinArgs = testBinArgs
-		r.ownTimeout = buildflags.HasTestFlag(e.testArgs, "timeout")
+		r.testBinArgs = testRun.Flags
 		r.selecting = e.selectTests
 
-		if reason := selectionBlocker(e.testArgs); r.selecting && reason != "" {
+		if reason := selectionBlocker(e.testFlags()); r.selecting && reason != "" {
 			r.selecting = false
 
 			e.warnf("Note: every test runs for each mutant: %s\n", reason)
@@ -400,7 +397,6 @@ type run struct {
 	checks checkPool
 
 	testBinArgs []string
-	ownTimeout  bool
 	// selecting is set when the tests a mutant runs against are chosen.
 	selecting bool
 	nextStage atomic.Int64
@@ -429,8 +425,8 @@ func (r *run) scheduleOverlayBecause(reason string) {
 	r.scheduleOverlay()
 }
 
-// scheduleOverlay queues, per package, its baseline run and then one go test
-// per mutant.
+// scheduleOverlay queues, per package, its baseline run and then the build and
+// run of each mutant.
 func (r *run) scheduleOverlay() {
 	for _, g := range r.groups() {
 		r.sched.submitCost(prioBuild, int64(len(g.members)), func() {
@@ -472,8 +468,9 @@ type pkgRun struct {
 	// and to write while copies are checked between mutants: how the processes
 	// of the package are kept apart is not settled then.
 	checking sync.RWMutex
-	// goLimit is how long a mutant built on its own may run, from how long
-	// "go test" took on the original package. It is zero until that run passed.
+	// goLimit is how long a mutant built on its own may take to build, and to
+	// run, from how long both took on the original package. It is zero until
+	// that run passed.
 	goLimit time.Duration
 }
 
@@ -512,16 +509,20 @@ func (r *run) limit(baseline time.Duration) time.Duration {
 	return mutantLimit(baseline, time.Duration(r.timeout)*time.Second)
 }
 
-// goBaseline runs "go test" on the original package. It returns true when the
-// tests pass, and sets the time limit of the package's mutants that are built
-// on their own. Otherwise every mutant of g still open is reported as an
-// error, since a failure that was there before the mutation kills nothing.
+// goBaseline runs the tests of the original package from a test binary of their
+// own. It returns true when they pass, and sets the time limit of the package's
+// mutants that are built on their own. Otherwise every mutant of g still open
+// is reported as an error, since a failure that was there before the mutation
+// kills nothing.
 func (r *run) goBaseline(g *pkgRun) bool {
 	if g.goLimit > 0 {
 		return true
 	}
 
-	base := r.runGoBaseline(g)
+	stage := filepath.Join(r.e.overlay.baseDir, "original_"+strconv.Itoa(g.members[0]))
+	defer func() { _ = os.RemoveAll(stage) }()
+
+	base, original := r.runOriginal(g, stage)
 	r.e.observeOriginal(g.dir, base)
 
 	took, unreliable := r.e.passedElsewhere(g.dir, base)
@@ -534,7 +535,10 @@ func (r *run) goBaseline(g *pkgRun) bool {
 
 		g.goLimit = r.limit(took)
 		r.e.MarkPassed(g.dir)
-		r.probeBuilt(g)
+
+		if original.bin != "" {
+			r.probeOriginal(g, original)
+		}
 
 		return true
 	case r.ctx.Err() != nil:
@@ -546,95 +550,69 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	return false
 }
 
-// probeBuilt is probe for a package whose mutants are built on their own and
-// whose baseline was not run from a test binary built once: it builds one.
-func (r *run) probeBuilt(g *pkgRun) {
-	if r.e.isolationOf(g.dir) != nil {
-		return
-	}
-
-	args, ok := buildflags.TestBinary(r.e.testArgs)
-	if !ok {
-		r.e.runInPlace(g.dir, "a test flag cannot be given to a compiled test binary")
-
-		return
-	}
-
-	stage, err := os.MkdirTemp(r.e.overlay.baseDir, "copycheck_")
-	if err != nil {
-		r.e.runInPlace(g.dir, err.Error())
-
-		return
-	}
-
-	defer func() { _ = os.RemoveAll(stage) }()
-
+// runOriginal builds in stage the tests of the package of g, unmutated but for
+// the memory watcher of the mutants' runs, and runs them in its directory,
+// which finds the bound their memory gets. The ExecutionTime of the result
+// covers the build, as a mutant built on its own is built within its limit too.
+// It also returns that run, whose binary is empty where there is none.
+func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) {
 	overlayPath, err := r.e.baselineOverlay(g.dir, g.paths[0])
 	if err != nil {
-		r.e.runInPlace(g.dir, err.Error())
-
-		return
+		return mutation.Result{Status: mutation.StatusError, Error: err.Error()}, binaryRun{}
 	}
 
-	bin, output, err := r.e.compileTests(r.ctx, g.dir, overlayPath, stage)
+	timeout := time.Duration(r.timeout) * time.Second
+	start := time.Now()
+	bin, res := r.e.buildTests(r.ctx, g.dir, overlayPath, stage, timeout)
+	built := time.Since(start)
 
-	switch {
-	case r.ctx.Err() != nil:
-		return
-	case err != nil:
-		r.e.runInPlace(g.dir, "their test binary cannot be built: "+firstLine(output+err.Error()))
-
-		return
-	case bin == "":
-		// No test, so no process to keep apart.
-		return
+	if bin == "" {
+		return res, binaryRun{}
 	}
 
-	unmutated := binaryRun{
-		bin:        bin,
-		dir:        g.dir,
-		args:       r.e.leaveOut(g.dir, "-test.skip=", append(args, "-test.v")),
-		timeout:    time.Duration(r.timeout) * time.Second,
-		ownTimeout: buildflags.HasTestFlag(r.e.testArgs, "timeout"),
-	}
+	original := binaryRun{bin: bin, dir: g.dir, args: r.e.leaveOut(g.dir, "-test.skip=", r.e.testRun().Flags), timeout: timeout}
 
-	var slowest atomic.Int64
-
-	r.probe(g.dir, unmutated, &slowest, func() mutation.Result {
-		return r.runBinary(PhaseBaseline, unmutated)
-	})
-
-	g.goLimit = max(g.goLimit, r.limit(time.Duration(slowest.Load())*time.Millisecond))
-}
-
-// runGoBaseline is the "go test" of goBaseline, with the memory watcher of the
-// mutants' runs, which finds the bound their memory gets.
-func (r *run) runGoBaseline(g *pkgRun) mutation.Result {
-	// -count=1: a cached result says neither how long the tests take nor how
-	// much memory they hold.
-	args := []string{"test", "-vet=off", "-failfast", "-count=1"}
-
-	overlayPath, err := r.e.baselineOverlay(g.dir, g.paths[0])
-	if err != nil {
-		return mutation.Result{Status: mutation.StatusError, Error: err.Error()}
-	}
-
-	if overlayPath != "" {
-		args = append(args, "-overlay="+overlayPath)
-	}
-
-	args = append(append(args, r.e.leaveOut(g.dir, "-skip=", r.e.testArgs)...), ".")
-
-	return r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
+	res = r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
 		// Tests that run one process at a time do so here too.
 		if s := r.e.isolationOf(g.dir); s != nil {
 			defer s.acquire()()
 		}
 
-		defer r.e.timing.Start("go test baseline")()
+		defer r.e.timing.Start("original baseline")()
 
-		return r.e.goTest(r.ctx, g.dir, args, time.Duration(r.timeout)*time.Second, memoryEnv+"="+strconv.FormatInt(bound, 10))
+		bounded := original
+		bounded.memory = bound
+
+		return r.e.execute(r.ctx, g.dir, bounded)
 	})
+	res.ExecutionTime += built.Milliseconds()
+
+	return res, original
+}
+
+// probeOriginal is probe for a package whose mutants are built on their own,
+// with the run of its original tests.
+func (r *run) probeOriginal(g *pkgRun, original binaryRun) {
+	if r.e.isolationOf(g.dir) != nil {
+		return
+	}
+
+	if !buildflags.Split(r.e.testFlags()).FlagsSuffice() {
+		r.e.runInPlace(g.dir, "a test flag cannot be given to a compiled test binary")
+
+		return
+	}
+
+	// What is left out may have grown since the original ran.
+	original.args = r.e.leaveOut(g.dir, "-test.skip=", append(r.e.testRun().Flags, "-test.v"))
+
+	var slowest atomic.Int64
+
+	r.probe(g.dir, original, &slowest, func() mutation.Result {
+		return r.runBinary(PhaseBaseline, original)
+	})
+
+	g.goLimit = max(g.goLimit, r.limit(time.Duration(slowest.Load())*time.Millisecond))
 }
 
 // failPackage reports every mutant of g that is still open as an error, because
@@ -912,8 +890,8 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		}
 	}
 
-	// Mutants built on their own are judged by a go test of their own; its
-	// baseline decides how long they get.
+	// Mutants built on their own have a baseline of their own, which decides how
+	// long they get.
 	if len(other) > 0 && !r.goBaseline(g) {
 		_ = os.RemoveAll(g.stageDir)
 
@@ -1233,14 +1211,12 @@ func (r *run) probe(dir string, run binaryRun, slowest *atomic.Int64, original f
 	return r.e.probe(r.ctx, dir, r.workers, original, func(dir string) mutation.Result {
 		run := run
 		run.dir = dir
-		run.temp = &r.e.temp
-		run.deadline = r.e.readsDeadline(at)
 
 		defer r.e.gate.acquire(r.e.memoryBound(at))()
 
 		start := time.Now()
 		done := r.e.timing.Start(PhaseCopy.String())
-		res := runTestBinary(r.ctx, run)
+		res := r.e.execute(r.ctx, at, run)
 
 		done()
 
@@ -1286,13 +1262,12 @@ func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	}
 
 	result := r.runBinary(PhaseMutants, binaryRun{
-		bin:        plan.bin,
-		dir:        g.dir,
-		args:       r.testBinArgs,
-		active:     plan.rewritten.ActiveValue(id),
-		timeout:    plan.limit,
-		ownTimeout: r.ownTimeout,
-		memory:     plan.memory,
+		bin:     plan.bin,
+		dir:     g.dir,
+		args:    r.testBinArgs,
+		active:  plan.rewritten.ActiveValue(id),
+		timeout: plan.limit,
+		memory:  plan.memory,
 	})
 
 	result.Mutant = m
@@ -1371,7 +1346,7 @@ func (r *run) verifySample(workers int) {
 }
 
 // overlayLimits returns, for each of the mutants in indexes, how long it may run
-// when built on its own, which "go test" on the original package tells, once per
+// when built on its own, which the tests of the original package tell, once per
 // package.
 func (r *run) overlayLimits(indexes []int) map[int]func() time.Duration {
 	byDir := make(map[string]func() time.Duration)
@@ -1386,8 +1361,11 @@ func (r *run) overlayLimits(indexes []int) map[int]func() time.Duration {
 		g := &pkgRun{dir: filepath.Dir(path), paths: []string{path}}
 
 		if byDir[g.dir] == nil {
+			stage := filepath.Join(r.e.overlay.baseDir, "limit_"+strconv.Itoa(i))
 			byDir[g.dir] = sync.OnceValue(func() time.Duration {
-				base := r.runGoBaseline(g)
+				defer func() { _ = os.RemoveAll(stage) }()
+
+				base, _ := r.runOriginal(g, stage)
 				if base.Status != mutation.StatusSurvived {
 					return time.Duration(r.timeout) * time.Second
 				}

@@ -10,8 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +30,9 @@ type Engine struct {
 	testArgs []string
 	checker  *compilecheck.Checker
 	bc       *analysis.BuildContext
+	// crossExec runs the binaries of another system (see askGo).
+	goEnvOnce sync.Once
+	crossExec []string
 
 	mode   Mode
 	verify int
@@ -292,9 +293,8 @@ const (
 	// descendant still holds open after a command was killed.
 	killDelay = 5 * time.Second
 
-	// testTimeoutMargin is added to the limit of a "go test" run to form the
-	// -timeout of a test binary that needs one, so that the run is killed at
-	// the limit first.
+	// testTimeoutMargin is added to the limit of a run to form the CPU time its
+	// process may take, so that the run is killed at the limit first.
 	testTimeoutMargin = 10 * time.Second
 )
 
@@ -302,113 +302,89 @@ const (
 // run as a whole was cancelled.
 const errInterrupted = "interrupted"
 
-// isTestBinaryFailure reports whether go test output shows that the test
-// binary failed to build or set up, so no test was executed.
+// buildFailed marks the output of a build of tests that failed, as "go test"
+// does.
+const buildFailed = "[build failed]"
+
+// isTestBinaryFailure reports whether the output shows that the test binary did
+// not build, so no test was executed.
 func isTestBinaryFailure(output string) bool {
-	return strings.Contains(output, "[build failed]") || strings.Contains(output, "[setup failed]")
+	return strings.Contains(output, buildFailed)
 }
 
-// goTestArgs builds the "go test" argv for one mutant run.
-//
-// -vet=off keeps go test's vet pass from rejecting a mutant (for example an
-// emptied printf format string) before any test runs, which would be
-// misreported as killed. Unmutated code is vetted by the project's own CI.
-// -failfast stops at the first failing test: that is all it takes to kill a
-// mutant.
-func goTestArgs(overlayPath string, extra []string) []string {
-	args := append([]string{"test", "-overlay=" + overlayPath, "-vet=off", "-failfast"}, extra...)
-
-	return append(args, ".")
-}
-
-// runTest runs "go test" on mutCtx's overlay. The go command, the test binary
-// it starts and that binary's children are killed at the timeout and when
-// parent ends.
+// runTest builds the tests of mutCtx's overlay and runs them in a process of
+// their own. The go command, the test binary and that binary's children are
+// killed at the timeout and when parent ends.
 func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout time.Duration) mutation.Result {
 	dir := filepath.Dir(mutCtx.OriginalPath)
 
-	overlayPath, env, err := e.boundOverlay(dir, mutCtx)
+	overlayPath, err := e.boundOverlay(dir, mutCtx)
 	if err != nil {
 		return mutation.Result{Mutant: mutant, Status: mutation.StatusError, Error: err.Error(), Engine: string(ModeOverlay)}
 	}
 
-	var result mutation.Result
+	built := e.timing.Start("overlay build")
+	start := time.Now()
+	bin, result := e.buildTests(parent, dir, overlayPath, mutCtx.MutantDir, timeout)
+	build := time.Since(start)
 
-	s := e.isolationOf(dir)
-	args, ok := buildflags.TestBinary(e.testArgs)
+	built()
 
-	switch {
-	case s != nil && s.pool != nil && ok:
-		result = e.testInCopy(parent, dir, overlayPath, mutCtx.MutantDir, e.leaveOut(dir, "-test.skip=", args), timeout)
-	case s != nil:
-		release := s.acquire()
-		defer release()
+	if bin != "" {
+		result = e.inPackage(dir, func(at string) mutation.Result {
+			defer e.timing.Start("overlay mutant")()
 
-		fallthrough
-	default:
-		defer e.gate.acquire(e.memoryBound(dir))()
-		defer e.timing.Start("go test mutant")()
-
-		result = e.goTest(parent, dir, goTestArgs(overlayPath, e.leaveOut(dir, "-skip=", e.testArgs)), timeout, env...)
+			return e.execute(parent, dir, binaryRun{
+				bin:     bin,
+				dir:     at,
+				args:    e.leaveOut(dir, "-test.skip=", e.testRun().Flags),
+				timeout: timeout,
+				memory:  e.memoryBound(dir),
+			})
+		})
+		// The time of a mutant built on its own includes its build.
+		result.ExecutionTime += build.Milliseconds()
 	}
 
-	result.Mutant = mutant
+	result.Mutant, result.Engine = mutant, string(ModeOverlay)
 
 	return result
 }
 
-// testInCopy is goTest for a package whose tests run in copies of the module:
-// the test binary is built with the overlay in the source directory, as go test
-// builds it, and then run in a copy.
-func (e *Engine) testInCopy(parent context.Context, dir, overlayPath, stage string, args []string, timeout time.Duration) mutation.Result {
-	result := mutation.Result{Status: mutation.StatusError, Engine: string(ModeOverlay)}
-
+// buildTests builds in stage, within timeout, the test binary of the package in
+// dir with the overlay at overlayPath if there is one. Where there is no binary
+// to run, it returns the empty path and what the tests of the package came to.
+func (e *Engine) buildTests(parent context.Context, dir, overlayPath, stage string, timeout time.Duration) (string, mutation.Result) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
 	start := time.Now()
-	built := e.timing.Start("overlay build")
 	bin, output, err := e.compileTests(ctx, dir, overlayPath, stage)
+	o := outcome{kind: outcomeInconclusive, output: output, took: time.Since(start)}
 
-	built()
+	var exit *exec.ExitError
 
-	result.ExecutionTime = time.Since(start).Milliseconds()
+	signal := killedToolSignal(output)
+	if errors.As(err, &exit) && fromOutside(endingSignal(exit.ProcessState)) {
+		signal = endingSignal(exit.ProcessState)
+	}
 
 	switch {
 	case parent.Err() != nil:
-		result.Error = errInterrupted
+		o.why = errInterrupted
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		result.Status = mutation.StatusTimedOut
-		result.Error = errTimedOut
-	case err != nil && killedToolSignal(output) != "":
-		result.Error = killedFromOutside(killedToolSignal(output))
-		result.Output = output
+		o.kind, o.why, o.output = outcomeTimedOut, errTimedOut, ""
+	case err != nil && signal != "":
+		o.why = killedFromOutside(signal)
 	case err != nil:
-		// The mark go test puts on a package whose test binary did not build.
-		result.Error = err.Error()
-		result.Output = output + "[build failed]\n"
+		o.why, o.output = err.Error(), output+buildFailed+"\n"
 	case bin == "":
-		result.Status = mutation.StatusSurvived
-		result.Output = "no test files"
+		o.kind, o.output = outcomePassed, "no test files"
 	default:
-		result = e.inPackage(dir, func(at string) mutation.Result {
-			defer e.timing.Start("overlay mutant")()
-
-			return runTestBinary(parent, binaryRun{
-				bin:        bin,
-				dir:        at,
-				args:       args,
-				timeout:    timeout,
-				ownTimeout: buildflags.HasTestFlag(e.testArgs, "timeout"),
-				deadline:   e.readsDeadline(dir),
-				memory:     e.memoryBound(dir),
-				temp:       &e.temp,
-			})
-		})
-		result.Engine = string(ModeOverlay)
+		return bin, mutation.Result{}
 	}
 
-	return result
+	return "", o.result()
 }
 
 // compileTests builds in stage, with the overlay at overlayPath if there is
@@ -427,10 +403,14 @@ func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage strin
 		args = append(args, "-overlay="+overlayPath)
 	}
 
-	args = append(append(args, buildflags.Build(e.testArgs)...), ".")
+	args = append(args, buildflags.Build(e.testArgs)...)
+	// The last -vet counts, so one of the user's replaces that above.
+	if vet := e.testRun().Vet; vet != "" {
+		args = append(args, "-vet="+vet)
+	}
 
-	if out, err := e.goCommand(ctx, dir, args).CombinedOutput(); err != nil {
-		return "", string(out), fmt.Errorf("failed to build the tests: %w", err)
+	if out, err := e.goCommand(ctx, dir, append(args, ".")).CombinedOutput(); err != nil {
+		return "", string(out), err //nolint:wrapcheck // The callers say what was being built.
 	}
 
 	bin, err = builtBinary(built, runtime.GOOS)
@@ -438,26 +418,25 @@ func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage strin
 	return bin, "", err
 }
 
-// boundOverlay returns the overlay and the environment that run the mutant of
-// mutCtx, a mutant of the package in dir, with its memory bounded. The compile
+// boundOverlay returns the overlay that builds the mutant of mutCtx, a mutant
+// of the package in dir, with the watcher that bounds its memory. The compile
 // check keeps the overlay of mutCtx, which holds the mutant alone.
-func (e *Engine) boundOverlay(dir string, mutCtx *MutationContext) (string, []string, error) {
-	bound := e.memoryBound(dir)
-	if bound <= 0 {
-		return mutCtx.OverlayPath, nil, nil
+func (e *Engine) boundOverlay(dir string, mutCtx *MutationContext) (string, error) {
+	if e.memoryBound(dir) <= 0 {
+		return mutCtx.OverlayPath, nil
 	}
 
 	path, staged, err := memoryOverlay(dir, mutCtx.OriginalPath, mutCtx.MutantDir)
 	if err != nil || path == "" {
-		return mutCtx.OverlayPath, nil, err
+		return mutCtx.OverlayPath, err
 	}
 
 	overlayPath := filepath.Join(mutCtx.MutantDir, "overlay_bounded.json")
 	if err := writeOverlay(overlayPath, map[string]string{mutCtx.OriginalPath: mutCtx.MutatedPath, path: staged}); err != nil {
-		return "", nil, err
+		return "", err
 	}
 
-	return overlayPath, []string{memoryEnv + "=" + strconv.FormatInt(bound, 10)}, nil
+	return overlayPath, nil
 }
 
 // goCommand returns the go command that runs args in dir. It is killed with
@@ -481,93 +460,4 @@ func (e *Engine) goCommand(ctx context.Context, dir string, args []string) *exec
 	isolate(cmd)
 
 	return cmd
-}
-
-// goTest runs the go command with args in dir and classifies the outcome the
-// way a mutant's run is judged: success is SURVIVED, a failing test KILLED, a
-// run that exceeds timeout TIMED_OUT, and a package whose tests did not build
-// or did not run ERROR. env is added to the environment.
-func (e *Engine) goTest(parent context.Context, dir string, args []string, timeout time.Duration, env ...string) mutation.Result {
-	result := mutation.Result{
-		Status: mutation.StatusError,
-		Engine: string(ModeOverlay),
-	}
-
-	ctx, cancel := context.WithTimeout(parent, timeout)
-	defer cancel()
-
-	// The run is killed at the timeout, so the test binary gets none of its
-	// own: it would keep the runtime from seeing a deadlock. Tests that ask for
-	// their deadline need one.
-	if len(args) > 0 && args[0] == "test" && !buildflags.HasTestFlag(e.testArgs, "timeout") {
-		flag := "0"
-		if e.readsDeadline(dir) {
-			flag = (timeout + testTimeoutMargin).String()
-		}
-
-		args = slices.Insert(slices.Clone(args), 1, "-timeout="+flag)
-	}
-
-	tempEnv, removeTemp := e.temp.env()
-	defer removeTemp()
-
-	cmd := e.goCommand(ctx, dir, args)
-	cmd.Env = append(append(append(cmd.Env, env...), tempEnv...), cpuBound(timeout))
-
-	start := time.Now()
-	output, err := cmd.CombinedOutput()
-	result.ExecutionTime = time.Since(start).Milliseconds()
-
-	_ = killGroup(cmd)
-
-	// Analyze test results
-	if parent.Err() != nil {
-		result.Error = errInterrupted
-
-		return result
-	}
-
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		result.Status = mutation.StatusTimedOut
-		result.Error = errTimedOut
-
-		return result
-	}
-
-	result.Output = string(output)
-
-	exitedNonZero := cmd.ProcessState != nil && cmd.ProcessState.ExitCode() != 0
-
-	// The go command reports the signal that ended its test binary, and can be
-	// ended by one itself.
-	signal := endingSignal(cmd.ProcessState)
-	if signal == "" && exitedNonZero {
-		signal = reportedSignal(result.Output)
-	}
-
-	switch {
-	case exitedNonZero && overMemory(result.Output):
-		result.Status = mutation.StatusTimedOut
-		result.Error = ErrorMemoryLimit
-		result.Output = ""
-	case exitedNonZero && deadlocked(result.Output) && strings.Contains(result.Output, "\nexit status "+strconv.Itoa(runtimeExitCode)+"\n"):
-		result.Status = mutation.StatusTimedOut
-		result.Error = errDeadlock
-	case err == nil && strings.Contains(result.Output, "[no tests to run]"):
-		result.Error = errNoTestRan
-	case err == nil:
-		result.Status = mutation.StatusSurvived
-	case fromOutside(signal):
-		result.Error = killedFromOutside(signal)
-	case !exitedNonZero:
-		result.Error = err.Error()
-	case isTestBinaryFailure(result.Output):
-		// A test package that never built or set up ran no test, so it
-		// cannot have killed the mutant.
-		result.Error = err.Error()
-	default:
-		result.Status = mutation.StatusKilled
-	}
-
-	return result
 }

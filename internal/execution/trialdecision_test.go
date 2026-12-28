@@ -102,11 +102,11 @@ func TestUnmutatedRun_RunsEveryTestWithinTheTimeoutOfTheRun(t *testing.T) {
 	args := make([]string, 1, 2)
 	args[0] = "-test.short"
 
-	r := &run{timeout: 60, testBinArgs: args, ownTimeout: true}
+	r := &run{timeout: 60, testBinArgs: args}
 	got := r.unmutatedRun(&pkgRun{dir: "dir"}, &builtPlan{bin: "bin", rewritten: &schemata.Plan{Nonce: "n"}})
 
-	if got.timeout != time.Minute || !got.ownTimeout {
-		t.Errorf("timeout = %v, own %v; want the 60 seconds of the run", got.timeout, got.ownTimeout)
+	if got.timeout != time.Minute {
+		t.Errorf("timeout = %v; want the 60 seconds of the run", got.timeout)
 	}
 
 	if !slices.Equal(got.args, []string{"-test.short", "-test.v"}) || got.bin != "bin" || got.dir != "dir" || got.active != "n:0" {

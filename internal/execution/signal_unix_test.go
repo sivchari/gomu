@@ -95,30 +95,6 @@ func TestRunAll_ProcessKilledFromOutsideIsNoVerdict(t *testing.T) {
 	}
 }
 
-func TestReportedSignal(t *testing.T) {
-	const tail = "FAIL\texample.com/m\t0.5s\nFAIL\n"
-
-	tests := []struct {
-		name, output, want string
-	}{
-		{"killed with output before", "=== RUN x\nsignal: killed\n" + tail, "killed"},
-		{"terminated", "signal: terminated\n" + tail, "terminated"},
-		{"without the last line", "signal: hangup\nFAIL\texample.com/m\t0.5s\n", "hangup"},
-		{"a crash", "signal: segmentation fault (core dumped)\n" + tail, ""},
-		{"printed by a test that failed", "signal: killed\n--- FAIL: TestSub (0.00s)\nFAIL\n" + tail, ""},
-		{"printed inside a line", "run: signal: killed\n" + tail, ""},
-		{"an ordinary failure", "--- FAIL: TestSub (0.00s)\nFAIL\n" + tail, ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := reportedSignal(tt.output); got != tt.want {
-				t.Errorf("reportedSignal(%q) = %q, want %q", tt.output, got, tt.want)
-			}
-		})
-	}
-}
-
 // TestRunMutation_CompileCheckKilledFromOutsideIsNoVerdict kills the compiler
 // of the compile check, as the OOM killer would: the mutant is not one that
 // does not compile, so it must not be stored as such.

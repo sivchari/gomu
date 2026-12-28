@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +29,9 @@ type binaryRun struct {
 	bin, dir string
 	// args are the test binary's flags, without -test.timeout.
 	args []string
+	// command is what the flags of the run ask beyond args: -exec, -json and
+	// the arguments of the tests' own (see buildflags.TestRun).
+	command buildflags.TestRun
 	// active is the value of GOMU_ACTIVE; empty leaves it unset.
 	active string
 	// record is the value of GOMU_RECORD; empty leaves it unset.
@@ -49,18 +54,110 @@ type binaryRun struct {
 	temp *testTemp
 }
 
-// runTestBinary executes the test binary and reports how the mutant fared the
-// way "go test" would have: success is SURVIVED, a failing test (or a crash)
-// KILLED, a run that exceeds the limit or deadlocks TIMED_OUT, and a binary
-// that could not run its tests or that was ended from outside ERROR. The binary
+// outcomeKind is what happened in a run of a test binary.
+type outcomeKind int
+
+const (
+	outcomePassed outcomeKind = iota
+	outcomeFailed
+	// outcomeTimedOut is a run stopped at a limit of time or memory, or one
+	// that would never have ended.
+	outcomeTimedOut
+	outcomeNoTests
+	// outcomeInconclusive is a run that says nothing of the code that ran.
+	outcomeInconclusive
+)
+
+// outcome is what a run of the tests of a package did.
+type outcome struct {
+	kind outcomeKind
+	// why says which limit a run that timed out met, or why an inconclusive run
+	// is one. It is empty for the others.
+	why    string
+	output string
+	took   time.Duration
+	exit   int
+}
+
+// result is what o says of the mutant that ran: passing tests let it survive,
+// failing ones kill it.
+func (o outcome) result() mutation.Result {
+	res := mutation.Result{Status: mutation.StatusError, Error: o.why, Output: o.output, ExecutionTime: o.took.Milliseconds(), ExitCode: o.exit}
+
+	switch o.kind {
+	case outcomePassed:
+		res.Status = mutation.StatusSurvived
+	case outcomeFailed:
+		res.Status = mutation.StatusKilled
+	case outcomeTimedOut:
+		res.Status = mutation.StatusTimedOut
+	case outcomeNoTests:
+		res.Error = errNoTestRan
+	case outcomeInconclusive:
+	}
+
+	return res
+}
+
+// execute runs b, a run of the tests of the package in dir, as "go test" would
+// under the flags of the run, and judges it.
+func (e *Engine) execute(ctx context.Context, dir string, b binaryRun) mutation.Result {
+	b.command = e.testRun()
+	b.protectGitIndex, b.temp, b.deadline = e.protectGitIndex, &e.temp, e.readsDeadline(dir)
+	b.ownTimeout = buildflags.HasTestFlag(e.testFlags(), "timeout")
+
+	return runTestBinary(ctx, b).result()
+}
+
+// testFlags returns the flags "go test" would run tests under.
+func (e *Engine) testFlags() []string {
+	return e.testArgs
+}
+
+// testRun is testFlags as they apply to a compiled test binary. Without -exec,
+// the binary of another system runs through the go_GOOS_GOARCH_exec on PATH.
+func (e *Engine) testRun() buildflags.TestRun {
+	e.askGo()
+
+	run := buildflags.Split(e.testFlags())
+	if run.Exec == nil {
+		run.Exec = e.crossExec
+	}
+
+	return run
+}
+
+// askGo asks "go env" once what "go test" would take from it.
+func (e *Engine) askGo() {
+	e.goEnvOnce.Do(func() {
+		out, err := exec.Command("go", "env", "GOOS", "GOARCH").Output()
+
+		lines := strings.Split(string(out), "\n")
+		if err != nil || len(lines) < 2 {
+			e.warnf("Warning: tests of another system get no go_GOOS_GOARCH_exec, go env failed: %v\n", err)
+
+			return
+		}
+
+		if goos, goarch := lines[0], lines[1]; goos != runtime.GOOS || goarch != runtime.GOARCH {
+			if path, err := exec.LookPath("go_" + goos + "_" + goarch + "_exec"); err == nil {
+				e.crossExec = []string{path}
+			}
+		}
+	})
+}
+
+// runTestBinary executes the test binary and reports what happened. The binary
 // and everything it started are killed at the limit and when ctx ends.
-func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
+func runTestBinary(ctx context.Context, run binaryRun) outcome {
 	// What go test adds on its own: os.Exit(0) in a test is a failure, and the
 	// first failing test ends the run, since a killed mutant needs only one.
 	args := append([]string{"-test.paniconexit0", "-test.failfast"}, run.args...)
 
 	limit := run.timeout
 
+	// As with "go test", the deadline tests see is the limit itself, which for a
+	// mutant is shorter than the package's, since its run is ended there.
 	flagged := limit > 0 && run.deadline && !run.ownTimeout
 	if flagged {
 		args = append(args, "-test.timeout="+limit.String())
@@ -81,10 +178,20 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 		defer cancel()
 	}
 
+	// As "go test -json" has it, which converts what the binary prints.
+	if run.command.JSON {
+		args = append(args, "-test.v=test2json")
+	}
+
+	argv := slices.Concat(run.command.Exec, []string{run.bin}, args, run.command.Own)
+	if run.command.JSON {
+		argv = append([]string{"go", "tool", "test2json"}, argv...)
+	}
+
 	tempEnv, removeTemp := run.temp.env()
 	defer removeTemp()
 
-	cmd := exec.CommandContext(runCtx, run.bin, args...)
+	cmd := exec.CommandContext(runCtx, argv[0], argv[1:]...)
 	cmd.Dir = run.dir
 	cmd.Env = append(testEnv(run.dir, run.active, run.record), tempEnv...)
 
@@ -109,58 +216,46 @@ func runTestBinary(ctx context.Context, run binaryRun) mutation.Result {
 	// Whatever the test left running dies with it.
 	_ = killGroup(cmd)
 
-	result := mutation.Result{
-		Status:        mutation.StatusError,
-		Output:        string(out),
-		ExecutionTime: elapsed.Milliseconds(),
-	}
+	output := string(out)
+	o := outcome{kind: outcomeInconclusive, output: output, took: elapsed}
 
 	if cmd.ProcessState != nil {
-		result.ExitCode = cmd.ProcessState.ExitCode()
+		o.exit = cmd.ProcessState.ExitCode()
 	}
-
-	output := result.Output
 
 	switch {
 	case ctx.Err() != nil:
-		result.Error = errInterrupted
+		o.why = errInterrupted
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
 		flagged && strings.Contains(output, "panic: test timed out after"):
-		result.Status = mutation.StatusTimedOut
-		result.Error = errTimedOut
-		result.Output = ""
-	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == runtimeExitCode && deadlocked(output):
+		o.kind, o.why, o.output = outcomeTimedOut, errTimedOut, ""
+	case o.exit == runtimeExitCode && deadlocked(output):
 		// Nothing could ever wake the tests, which the timeout would have
 		// found out much later. The output says where each goroutine waits.
-		result.Status = mutation.StatusTimedOut
-		result.Error = errDeadlock
+		o.kind, o.why = outcomeTimedOut, errDeadlock
 	case err != nil && overMemory(output):
-		result.Status = mutation.StatusTimedOut
-		result.Error = ErrorMemoryLimit
-		result.Output = ""
-	case cmd.ProcessState != nil && cmd.ProcessState.ExitCode() == schemata.LoopExitCode && strings.Contains(output, schemata.LoopMessage):
+		o.kind, o.why, o.output = outcomeTimedOut, ErrorMemoryLimit, ""
+	case o.exit == schemata.LoopExitCode && strings.Contains(output, schemata.LoopMessage):
 		// The runtime of the mutant's site counted its passes and stopped
 		// the run, which is what the timeout would have done much later.
-		result.Status = mutation.StatusTimedOut
-		result.Error = "The mutated code ran in a loop"
-		result.Output = ""
+		o.kind, o.why, o.output = outcomeTimedOut, "The mutated code ran in a loop", ""
 	case err == nil && strings.Contains(output, noTestsWarning):
-		result.Error = errNoTestRan
+		o.kind = outcomeNoTests
 	case err == nil:
-		result.Status = mutation.StatusSurvived
+		o.kind = outcomePassed
 	case cmd.ProcessState == nil:
-		result.Error = err.Error()
+		o.why = err.Error()
 	case fromOutside(endingSignal(cmd.ProcessState)):
-		result.Error = killedFromOutside(endingSignal(cmd.ProcessState))
-	case rejectedFlags(output, cmd.ProcessState.ExitCode()):
+		o.why = killedFromOutside(endingSignal(cmd.ProcessState))
+	case rejectedFlags(output, o.exit):
 		// A test binary that refused its flags ran no test, so it cannot
 		// have killed the mutant.
-		result.Error = err.Error()
+		o.why = err.Error()
 	default:
-		result.Status = mutation.StatusKilled
+		o.kind = outcomeFailed
 	}
 
-	return result
+	return o
 }
 
 // errTimedOut is the Error of a result whose tests ran out of time.

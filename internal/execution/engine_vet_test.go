@@ -2,43 +2,10 @@ package execution
 
 import (
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
 )
-
-func TestGoTestArgs(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name  string
-		extra []string
-		want  []string
-	}{
-		{
-			name:  "no extra args",
-			extra: nil,
-			want:  []string{"test", "-overlay=/tmp/overlay.json", "-vet=off", "-failfast", "."},
-		},
-		{
-			name:  "extra args precede the package",
-			extra: []string{"-short", "-run", "^TestUnit"},
-			want:  []string{"test", "-overlay=/tmp/overlay.json", "-vet=off", "-failfast", "-short", "-run", "^TestUnit", "."},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := goTestArgs("/tmp/overlay.json", tt.extra)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("goTestArgs = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
 
 const vetSensitiveFixture = `package main
 

@@ -184,73 +184,85 @@ var testBoolFlags = map[string]bool{
 	"v":        true,
 }
 
-// TestBinary translates testArgs into the flags of a compiled test binary:
-// "-run X" becomes "-test.run=X". Flags that only "go build" understands
-// (see Build) are dropped, since they were applied when the binary was built.
-//
-// It reports false when an argument cannot be handed to a test binary
-// directly, such as -exec, -json or a positional argument; the caller then has
-// to run the tests through the go command instead.
-func TestBinary(testArgs []string) ([]string, bool) {
-	var args []string
+// TestRun is what flags of "go test" ask of a run of a compiled test binary.
+type TestRun struct {
+	// Flags are the -test.* flags of the binary.
+	Flags []string
+	// Own are the arguments "go test" does not know, such as the flags of the
+	// tests, which the binary gets after every other argument.
+	Own []string
+	// Exec is the program the binary is run through, from -exec.
+	Exec []string
+	// JSON is -json: test2json converts the output of the binary.
+	JSON bool
+	// Vet is the value of -vet, which "go test -c" applies.
+	Vet string
+}
+
+// Split translates testArgs into the run of a compiled test binary. Flags that
+// only "go build" understands (see Build) are dropped, since they were applied
+// when the binary was built.
+func Split(testArgs []string) TestRun {
+	var run TestRun
 
 	for i := 0; i < len(testArgs); i++ {
-		arg := testArgs[i]
-
-		name, hasValue := parseFlagName(arg)
-		if name == "" {
-			return nil, false
-		}
-
-		// An argument already in the test binary's own form.
+		name, inline := parseFlagName(testArgs[i])
 		if rest, ok := strings.CutPrefix(name, "test."); ok && (testValueFlags[rest] || testBoolFlags[rest]) {
-			args = append(args, "-"+strings.TrimLeft(arg, "-"))
-
-			if !hasValue && testValueFlags[rest] && i+1 < len(testArgs) {
-				i++
-
-				args[len(args)-1] += "=" + testArgs[i]
-			}
-
-			continue
+			name = rest
 		}
 
-		// The inline value, when the argument has one.
-		_, inline, _ := strings.Cut(arg, "=")
+		_, value, _ := strings.Cut(testArgs[i], "=")
+		if !inline && (testValueFlags[name] || buildValueFlags[name] || name == "exec" || name == "vet") && i+1 < len(testArgs) {
+			i++
+			value, inline = testArgs[i], true
+		}
 
 		switch {
-		case testValueFlags[name]:
-			value := inline
-
-			switch {
-			case hasValue:
-			case i+1 < len(testArgs):
-				i++
-
-				value = testArgs[i]
-			default:
-				return nil, false
-			}
-
-			args = append(args, "-test."+name+"="+value)
+		case testValueFlags[name] && inline, testBoolFlags[name] && inline:
+			run.Flags = append(run.Flags, "-test."+name+"="+value)
 		case testBoolFlags[name]:
-			if hasValue {
-				args = append(args, "-test."+name+"="+inline)
-			} else {
-				args = append(args, "-test."+name)
-			}
-		case buildValueFlags[name]:
-			// Applied at build time; skip its separate value too.
-			if !hasValue && i+1 < len(testArgs) {
-				i++
-			}
-		case buildBoolFlags[name]:
+			run.Flags = append(run.Flags, "-test."+name)
+		case name == "exec" && inline:
+			run.Exec = splitQuoted(value)
+		case name == "vet" && inline:
+			run.Vet = value
+		case name == "json":
+			run.JSON = !inline || value == "true"
+		case buildValueFlags[name], buildBoolFlags[name]:
 		default:
-			return nil, false
+			run.Own = append(run.Own, testArgs[i])
 		}
 	}
 
-	return args, true
+	return run
+}
+
+// FlagsSuffice reports whether Flags are all it takes to run the binary, which
+// they are not with -exec, -json, -vet or a flag of the tests.
+func (r TestRun) FlagsSuffice() bool {
+	return len(r.Own) == 0 && r.Exec == nil && !r.JSON && r.Vet == ""
+}
+
+// splitQuoted splits s at white space, as the go command splits -exec: a field
+// that starts with a quote ends at the next one.
+func splitQuoted(s string) []string {
+	var fields []string
+
+	for s = strings.TrimSpace(s); s != ""; s = strings.TrimSpace(s) {
+		end := " \t\r\n"
+		if s[0] == '\'' || s[0] == '"' {
+			end, s = s[:1], s[1:]
+		}
+
+		i := strings.IndexAny(s, end)
+		if i < 0 {
+			return append(fields, s)
+		}
+
+		fields, s = append(fields, s[:i]), s[i+1:]
+	}
+
+	return fields
 }
 
 // HasTestFlag reports whether testArgs set the go test flag name, in either
