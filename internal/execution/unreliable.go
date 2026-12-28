@@ -231,10 +231,15 @@ func (e *Engine) Unreliable() []UnreliableTest {
 	return tests
 }
 
-// passedElsewhere reports whether every test that failed in res, a run of the
-// package in dir, is unreliable, and returns how long the slowest run of all
-// tests that passed took. A failure that names no test is not.
-func (e *Engine) passedElsewhere(dir string, res mutation.Result) (time.Duration, bool) {
+// originalDuration returns the time to build and run the original tests if
+// they passed or only unreliable tests failed. In the latter case a passing
+// run may have tested more, but only the original includes the build.
+func (e *Engine) originalDuration(dir string, res mutation.Result) (time.Duration, bool) {
+	took := time.Duration(res.ExecutionTime) * time.Millisecond
+	if res.Status == mutation.StatusSurvived {
+		return took, true
+	}
+
 	failed := failedTest.FindAllStringSubmatch(res.Output, -1)
 	if res.Status != mutation.StatusKilled || len(failed) == 0 {
 		return 0, false
@@ -251,7 +256,7 @@ func (e *Engine) passedElsewhere(dir string, res mutation.Result) (time.Duration
 	e.checkMu.Lock()
 	defer e.checkMu.Unlock()
 
-	return e.seen[dir].took, true
+	return max(took, e.seen[dir].took), true
 }
 
 // leaveOut returns args, the flags of a test binary that runs the tests of the
