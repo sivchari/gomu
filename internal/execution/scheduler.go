@@ -2,40 +2,23 @@ package execution
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"sync"
 
 	"github.com/sivchari/gomu/internal/timing"
 )
 
-// Job priorities: work that finishes a mutant goes before work that only
-// prepares one, so test binaries are not kept on disk while new packages are
-// built.
-const (
-	prioRun = iota
-	prioBuild
-	numPrios
-)
-
-// costFirst is the cost of a job that others wait for.
-const costFirst = math.MaxInt64
-
-// job is work queued on a scheduler.
 type job struct {
-	// cost is how long the job is expected to take, in milliseconds.
-	cost int64
-	run  func()
+	mutants int
+	run     func()
 }
 
-// scheduler runs jobs on a fixed number of workers. Jobs may submit further
-// jobs. Lower priority numbers run first. Of the jobs of one priority, those
-// expected to take longest run first, so that the run does not end waiting for
-// one of them alone; jobs of equal cost run in the order they were submitted.
+// Each job runs one package, so a worker never waits for another worker
+// running the same tests. Start larger packages first to keep workers busy.
 type scheduler struct {
 	mu      sync.Mutex
 	cond    *sync.Cond
-	queues  [numPrios][]job
+	queue   []job
 	pending int // jobs queued or running
 	// timing records when a worker has a job.
 	timing *timing.Recorder
@@ -48,24 +31,18 @@ func newScheduler() *scheduler {
 	return s
 }
 
-// submit queues run, a job of no known cost. It may be called from inside a
-// running job, or before run starts.
-func (s *scheduler) submit(prio int, run func()) {
-	s.submitCost(prio, 0, run)
-}
-
-// submitCost is submit for a job expected to take cost milliseconds.
-func (s *scheduler) submitCost(prio int, cost int64, run func()) {
+// submit queues a package behind those with at least as many mutants.
+func (s *scheduler) submit(mutants int, run func()) {
 	s.mu.Lock()
-	// The queue is in the order the jobs run.
-	at, _ := slices.BinarySearchFunc(s.queues[prio], cost, func(queued job, cost int64) int {
-		if queued.cost >= cost {
+
+	at, _ := slices.BinarySearchFunc(s.queue, mutants, func(queued job, n int) int {
+		if queued.mutants >= n {
 			return -1
 		}
 
 		return 1
 	})
-	s.queues[prio] = slices.Insert(s.queues[prio], at, job{cost: cost, run: run})
+	s.queue = slices.Insert(s.queue, at, job{mutants: mutants, run: run})
 	s.pending++
 	s.mu.Unlock()
 	s.cond.Broadcast()
@@ -126,13 +103,11 @@ func (s *scheduler) next() (func(), bool) {
 	defer s.mu.Unlock()
 
 	for {
-		for p := range s.queues {
-			if q := s.queues[p]; len(q) > 0 {
-				run := q[0].run
-				s.queues[p] = q[1:]
+		if len(s.queue) > 0 {
+			run := s.queue[0].run
+			s.queue = s.queue[1:]
 
-				return run, true
-			}
+			return run, true
 		}
 
 		if s.pending == 0 {

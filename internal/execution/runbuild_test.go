@@ -178,7 +178,7 @@ func TestBuild_PackageThatCannotBeRewritten_BuiltOnItsOwn(t *testing.T) {
 // queues.
 func buildNow(e *Engine, mutants []mutation.Mutant, verdicts []compilecheck.Verdict, done ...int) []mutation.Result {
 	r := &run{
-		e: e, ctx: context.Background(), timeout: 60, workers: 2, mutants: mutants,
+		e: e, ctx: context.Background(), timeout: 60, mutants: mutants,
 		results: make([]mutation.Result, len(mutants)), sched: newScheduler(), selecting: true,
 	}
 

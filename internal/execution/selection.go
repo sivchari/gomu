@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/sivchari/gomu/internal/buildflags"
@@ -102,14 +100,8 @@ type selection struct {
 	// are not among units: what they pass is not known.
 	unrecorded []string
 
-	mu    sync.Mutex
-	alone map[string]*aloneCheck
-}
-
-// aloneCheck is whether a unit passes with no mutant on, found out once.
-type aloneCheck struct {
-	once sync.Once
-	ok   bool
+	// alone records whether each test passed by itself without a mutant.
+	alone map[string]bool
 }
 
 // newSelection combines the records of the units. records[i] is the record of
@@ -137,7 +129,7 @@ func newSelection(units []unit, records []*schemata.Record) *selection {
 
 	sel := &selection{
 		units: sorted, passes: make(map[int][]pass), total: make(map[int]int64),
-		alone: make(map[string]*aloneCheck),
+		alone: make(map[string]bool),
 	}
 
 	global := make(map[int]bool)
@@ -200,7 +192,7 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 
 	sel := &selection{
 		units: sorted, passes: make(map[int][]pass), total: rec.Count, all: rec,
-		recordedTogether: true, alone: make(map[string]*aloneCheck),
+		recordedTogether: true, alone: make(map[string]bool),
 	}
 
 	// An entry into a function that is passed from a subtest no one names is
@@ -404,68 +396,47 @@ type recorder struct {
 	g    *pkgRun
 	plan *builtPlan
 
-	units   []unit
-	records []*schemata.Record
 	// startup is how long the run that listed the tests took.
 	startup time.Duration
 	// all is what the selection gets as all.
 	all *schemata.Record
-
-	mu     sync.Mutex
-	failed string
-	left   atomic.Int64
-	done   func(*selection)
 	// failedTogether is what the selection gets as failedTogether.
 	failedTogether []string
 }
 
-// recordThen records which sites each test of g passes, and then calls done,
-// from a job of the scheduler, with the selection, or nil if the tests cannot
-// be chosen from. Nothing runs before done.
-func (r *run) recordThen(g *pkgRun, plan *builtPlan, done func(*selection)) {
-	rc := &recorder{r: r, g: g, plan: plan, done: done}
+// record returns which sites each test of g passes, or nil if the tests
+// cannot be chosen from.
+func (r *run) record(g *pkgRun, plan *builtPlan) *selection {
+	if r.ctx.Err() != nil {
+		return nil
+	}
 
-	r.sched.submitCost(prioRun, costFirst, func() {
-		if r.ctx.Err() != nil {
-			done(nil)
+	rc := &recorder{r: r, g: g, plan: plan}
 
-			return
-		}
+	names, reason := rc.list()
+	if reason != "" {
+		rc.giveUp(reason)
 
-		names, reason := rc.list()
-		if reason != "" {
-			rc.giveUp(reason)
-			done(nil)
+		return nil
+	}
 
-			return
-		}
+	if len(names) == 0 {
+		return nil
+	}
 
-		if len(names) == 0 {
-			done(nil)
+	sel, reason := rc.together(names)
+	if sel == nil && reason != "" {
+		r.e.stats.recordedEach.Add(1)
+		r.e.noteEach(g.dir, reason)
 
-			return
-		}
+		sel = rc.separately(names)
+	}
 
-		if sel, reason := rc.together(names); sel != nil {
-			r.e.stats.selected.Add(1)
-			done(sel)
+	if sel != nil {
+		r.e.stats.selected.Add(1)
+	}
 
-			return
-		} else if reason != "" {
-			r.e.stats.recordedEach.Add(1)
-			r.e.noteEach(g.dir, reason)
-		}
-
-		rc.units = make([]unit, len(names))
-		rc.records = make([]*schemata.Record, len(names))
-		rc.left.Store(int64(len(names)))
-
-		for i, name := range names {
-			rc.units[i].name = name
-
-			r.sched.submitCost(prioRun, costFirst, func() { rc.record(i) })
-		}
-	})
+	return sel
 }
 
 // together runs every test of the package in one process, in recording mode,
@@ -618,26 +589,13 @@ func (rc *recorder) list() ([]string, string) {
 	return parseUnits(res.Output), ""
 }
 
-// record runs unit i alone and reads what it passed. The last unit to finish
-// completes the selection.
-func (rc *recorder) record(i int) {
-	defer func() {
-		if rc.left.Add(-1) == 0 {
-			rc.finish()
-		}
-	}()
-
-	if rc.r.ctx.Err() != nil || rc.failure() != "" {
-		return
-	}
-
-	name := rc.units[i].name
+// record runs one test alone. A nil record without an error means the
+// test needs others and will run with the whole package.
+func (rc *recorder) record(name string, i int) (unit, *schemata.Record, string) {
 	file := filepath.Join(rc.g.stageDir, "record_"+strconv.Itoa(i))
 
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
-		rc.fail("cannot create the record: " + err.Error())
-
-		return
+		return unit{}, nil, "cannot create the record: " + err.Error()
 	}
 
 	res := rc.r.runBinary(PhaseRecord, binaryRun{
@@ -649,82 +607,57 @@ func (rc *recorder) record(i int) {
 	})
 
 	if rc.r.ctx.Err() != nil {
-		return
+		return unit{}, nil, ""
 	}
 
 	switch res.Status {
 	case mutation.StatusSurvived:
 	case mutation.StatusKilled, mutation.StatusTimedOut:
-		// Left without a record, which finish goes by.
 		rc.r.e.warnf("Warning: %s does not pass when it is recorded alone (%s); it runs with all tests of %s for the mutants the others leave alive\n",
 			name, res.Status, rc.g.dir)
 
-		return
+		return unit{}, nil, ""
 	default:
-		rc.fail(fmt.Sprintf("%s cannot be run alone (%s)", name, res.Status))
-
-		return
+		return unit{}, nil, fmt.Sprintf("%s cannot be run alone (%s)", name, res.Status)
 	}
 
 	rec, err := schemata.ReadRecord(file)
 	if err != nil {
-		rc.fail(err.Error())
-
-		return
+		return unit{}, nil, err.Error()
 	}
-
-	rc.units[i].took = time.Duration(res.ExecutionTime) * time.Millisecond
-	rc.records[i] = rec
 
 	_ = os.Remove(file)
+
+	return unit{name: name, took: time.Duration(res.ExecutionTime) * time.Millisecond}, rec, ""
 }
 
-func (rc *recorder) fail(reason string) {
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-
-	if rc.failed == "" {
-		rc.failed = reason
-	}
-}
-
-func (rc *recorder) failure() string {
-	rc.mu.Lock()
-	defer rc.mu.Unlock()
-
-	return rc.failed
-}
-
-// finish hands the selection on, once every unit has run.
-func (rc *recorder) finish() {
-	if rc.r.ctx.Err() != nil {
-		rc.done(nil)
-
-		return
-	}
-
-	if reason := rc.failure(); reason != "" {
-		rc.giveUp(reason)
-		rc.done(nil)
-
-		return
-	}
-
-	rc.r.e.stats.selected.Add(1)
-
+// separately records the tests one at a time when their stacks cannot
+// identify which test passed a site.
+func (rc *recorder) separately(names []string) *selection {
 	var unrecorded []string
 
-	units := make([]unit, 0, len(rc.units))
-	records := make([]*schemata.Record, 0, len(rc.units))
+	units := make([]unit, 0, len(names))
+	records := make([]*schemata.Record, 0, len(names))
 
-	for i, rec := range rc.records {
+	for i, name := range names {
+		if rc.r.ctx.Err() != nil {
+			return nil
+		}
+
+		u, rec, reason := rc.record(name, i)
+		if reason != "" {
+			rc.giveUp(reason)
+
+			return nil
+		}
+
 		if rec == nil {
-			unrecorded = append(unrecorded, rc.units[i].name)
+			unrecorded = append(unrecorded, name)
 
 			continue
 		}
 
-		units, records = append(units, rc.units[i]), append(records, rec)
+		units, records = append(units, u), append(records, rec)
 	}
 
 	sel := newSelection(units, records)
@@ -740,7 +673,7 @@ func (rc *recorder) finish() {
 
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
 
-	rc.done(sel)
+	return sel
 }
 
 // giveUp says why every test of the package runs for every mutant.
@@ -862,17 +795,8 @@ func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []strin
 	}
 
 	for _, name := range suspects {
-		plan.sel.mu.Lock()
-
-		c := plan.sel.alone[name]
-		if c == nil {
-			c = &aloneCheck{}
-			plan.sel.alone[name] = c
-		}
-
-		plan.sel.mu.Unlock()
-
-		c.once.Do(func() {
+		passed, known := plan.sel.alone[name]
+		if !known {
 			res := r.runBinary(PhaseAlone, binaryRun{
 				bin:     plan.bin,
 				dir:     g.dir,
@@ -881,14 +805,15 @@ func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []strin
 				timeout: time.Duration(r.timeout) * time.Second,
 			})
 
-			c.ok = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
+			passed = res.Status == mutation.StatusSurvived || r.ctx.Err() != nil
+			plan.sel.alone[name] = passed
 
-			if !c.ok {
+			if !passed {
 				r.e.warnf("Warning: %s does not pass when it runs alone; mutants it kills are run against every test of %s\n", name, g.dir)
 			}
-		})
+		}
 
-		if !c.ok {
+		if !passed {
 			return false
 		}
 	}

@@ -136,7 +136,7 @@ changes count, and a base that cannot be used is an error.
 |------|---------|-------------|
 | `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
 | `--threshold` | `80.0` | Minimum mutation score, 0-100. Enforced when the flag is given; the default of 80 is enforced only with `--ci-mode` |
-| `--workers` | one per CPU | Number of parallel workers; the default is no more than the memory of the machine holds at 1 GiB each |
+| `--workers` | one per CPU | Maximum number of packages processed in parallel. The default also allows for 1 GiB of memory per worker |
 | `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant first against the tests that run its code, and against every test only where those pass (see below). `false` runs every test for every mutant |
@@ -385,20 +385,17 @@ testdata/
   A failure with the mutants switched in, none of them on, counts only if the test also passes so: one that passes on
   the original code only is not unreliable, and still judges the mutants built on their own.
   gomu names it at the end and in `unreliableTests` of the JSON report; a survivor it runs lists it in `leftOut`, a
-  mutant only it runs is an `ERROR`, and the exit code does not change. A test that only ever fails with mutants
-  running beside it is not noticed. The stored results keep the names, and while the package is unchanged, a run that
-  reuses all its verdicts leaves them out of its plain `go test` too.
-- **Each test process runs in a copy of the module.** Tests of different mutants run at the same time, and a test that
-  makes a file of a fixed name would fail for another and count as a kill. So every worker has its own copy of the
-  module (of the `go.work` directory, if one applies), made with `clonefile` or `FICLONE` where the file system has it
-  and file by file otherwise, without `.git` and `.gomu`, and what a test writes there is undone before the next run.
-  The test binary is still built from your sources, so `runtime.Caller` leads to the source directory, not the copy.
-  With the baseline gomu checks that the tests pass, and skip the same tests, in a copy and with several copies running
-  at once, and says so in one line where they do not: tests that need what a copy leaves out run in the source
-  directory (at most four at a time), and tests that share a port, a `/tmp` path or `$HOME`, or that change files of the
-  source directory by their full paths, run one process at a time. A copy separates none of those, and what a test does
-  only when the code is mutated is not foreseen: what it then writes through such a path goes to your tree, as with
-  `go test`.
+  mutant only it runs is an `ERROR`, and the exit code does not change. The stored results keep the names, and while
+  the package is unchanged, a run that reuses all its verdicts leaves them out of its plain `go test` too.
+- **One test process per package runs at a time.** Different packages can run concurrently, up to `--workers`.
+  Running a package's tests in sequence prevents its mutants from competing with one another for a fixed port or
+  another shared resource. Tests in different packages can still compete for shared resources.
+- **Tests normally run in a copy of the module.** gomu copies the module (or the `go.work` directory, if one applies)
+  with `clonefile` or `FICLONE` where available and file by file otherwise. The copy excludes `.git` and `.gomu`.
+  Changes in the copied package directory are undone between runs. gomu checks that the baseline passes and skips
+  the same tests in the copy as in the source directory. If the copy changes that behavior, gomu reports the reason
+  and runs the tests in the source directory. The test binary is built from your sources, so paths returned by
+  `runtime.Caller` can still reach the source tree.
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
   SIGINT, SIGTERM or SIGHUP (unless gomu was started ignoring it, as by `nohup`) the group is killed with `SIGKILL`,
   children included (on Windows, with `taskkill /T`). A second signal ends gomu at once. A process that leaves the group

@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -269,19 +268,6 @@ func copyFile(src, dst string, info fs.FileInfo) error {
 
 // Dir returns the root of the copy.
 func (t *Tree) Dir() string { return t.dir }
-
-// Wrote reports whether the file at path, relative to the root, is no longer as
-// the copy was made: written, made or removed there since.
-func (t *Tree) Wrote(path string) bool {
-	info, err := os.Lstat(filepath.Join(t.dir, path))
-	if !t.known[path] {
-		return err == nil
-	}
-
-	i := slices.IndexFunc(t.entries, func(e entry) bool { return e.path == path })
-
-	return err != nil || stampOf(info) != t.entries[i].stamp
-}
 
 // record takes the stamp of the entry i of the copy as it is now.
 func (t *Tree) record(i int) error {

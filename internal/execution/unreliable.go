@@ -126,18 +126,6 @@ func (e *Engine) observeOriginal(dir string, res mutation.Result) {
 	}
 }
 
-// explain forgets the failures seen of the package in dir, which how it runs
-// from now on does away with.
-func (e *Engine) explain(dir string) {
-	e.checkMu.Lock()
-	defer e.checkMu.Unlock()
-
-	if s := e.seen[dir]; s != nil {
-		clear(s.failed)
-		clear(s.builtFailed)
-	}
-}
-
 // explainBuild settles what the runs of the build of all mutants of the package
 // in dir showed, after one of them failed: a test that failed there and never
 // passed there says nothing by that. Later runs, which may be of another build,

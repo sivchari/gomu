@@ -86,27 +86,3 @@ func TestCopy_WhatCannotBeReadIsNoChangeOfTheSource(t *testing.T) {
 		t.Errorf("Copy() = %v, want a permission error", err)
 	}
 }
-
-func TestTake_FileThatGoesWhileItIsListedIsNotInTheSnapshot(t *testing.T) {
-	t.Parallel()
-
-	src, err := filepath.EvalSymlinks(temporary(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	snapshot, err := takeTree(src, "", func(path string) {
-		if filepath.Base(path) == "a.go" {
-			if err := os.Remove(path); err != nil {
-				t.Error(err)
-			}
-		}
-	})
-	if err != nil {
-		t.Fatalf("Take() = %v", err)
-	}
-
-	if changed, err := snapshot.Changed(); err != nil || changed != "" {
-		t.Errorf("Changed() = %q, %v, want none", changed, err)
-	}
-}

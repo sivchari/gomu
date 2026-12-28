@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -176,7 +177,7 @@ func TestScheduler_HoldKeepsRunWaiting(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 
-	s.submit(prioBuild, func() { ran.Store(true) })
+	s.submit(1, func() { ran.Store(true) })
 	s.release()
 
 	select {
@@ -190,29 +191,53 @@ func TestScheduler_HoldKeepsRunWaiting(t *testing.T) {
 	}
 }
 
-// TestScheduler_RunsTheCostliestJobOfAPriorityFirst queues jobs before one
-// worker starts, which runs them by priority, then cost, then order.
-func TestScheduler_RunsTheCostliestJobOfAPriorityFirst(t *testing.T) {
+func TestScheduler_RunsLargerPackagesFirst(t *testing.T) {
 	t.Parallel()
 
 	s := newScheduler()
 
 	var got []string
 
-	add := func(prio int, cost int64, name string) {
-		s.submitCost(prio, cost, func() { got = append(got, name) })
+	add := func(mutants int, name string) {
+		s.submit(mutants, func() { got = append(got, name) })
 	}
 
-	add(prioBuild, 100, "build")
-	add(prioRun, 1, "short")
-	add(prioRun, 9, "long")
-	add(prioRun, 1, "short again")
-	add(prioRun, costFirst, "first")
-	add(prioRun, 5, "middle")
+	add(1, "short")
+	add(9, "long")
+	add(1, "short again")
+	add(5, "middle")
 	s.run(1)
 
-	want := []string{"first", "long", "middle", "short", "short again", "build"}
+	want := []string{"long", "middle", "short", "short again"}
 	if !slices.Equal(got, want) {
 		t.Errorf("ran %v, want %v", got, want)
 	}
+}
+
+func TestScheduler_RunsDifferentPackagesAtOnce(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		s := newScheduler()
+		started := make(chan struct{}, 2)
+
+		release := make(chan struct{})
+		defer close(release)
+
+		for range 2 {
+			s.submit(1, func() {
+				started <- struct{}{}
+
+				<-release
+			})
+		}
+
+		go s.run(2)
+
+		synctest.Wait()
+
+		if len(started) != 2 {
+			t.Error("the two packages did not run together")
+		}
+	})
 }
