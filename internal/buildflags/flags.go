@@ -185,6 +185,10 @@ var testBoolFlags = map[string]bool{
 	"v":        true,
 }
 
+// execFlag names the "go test" flag whose value is the program the test binary
+// is run through.
+const execFlag = "exec"
+
 // TestRun is what flags of "go test" ask of a run of a compiled test binary.
 type TestRun struct {
 	// Flags are the -test.* flags of the binary.
@@ -223,7 +227,8 @@ func Split(testArgs []string) TestRun {
 		}
 
 		_, value, _ := strings.Cut(arg, "=")
-		if !inline && (testValueFlags[name] || buildValueFlags[name] || name == "exec" || name == "vet") && i+1 < len(testArgs) {
+
+		if !inline && (testValueFlags[name] || buildValueFlags[name] || name == execFlag || name == "vet") && i+1 < len(testArgs) {
 			i++
 			value, inline = testArgs[i], true
 		}
@@ -233,7 +238,7 @@ func Split(testArgs []string) TestRun {
 			run.Flags = append(run.Flags, "-test."+name+"="+value)
 		case testBoolFlags[name]:
 			run.Flags = append(run.Flags, "-test."+name)
-		case name == "exec" && inline:
+		case name == execFlag && inline:
 			run.Exec = splitQuoted(value)
 		case name == "vet" && inline:
 			run.Vet = value
@@ -267,7 +272,7 @@ func RunFlags(goflags string) []string {
 		name, _ := parseFlagName(flag)
 		name = strings.TrimPrefix(name, "test.")
 
-		return !testValueFlags[name] && !testBoolFlags[name] && name != "exec" && name != "json"
+		return !testValueFlags[name] && !testBoolFlags[name] && name != execFlag && name != "json"
 	})
 }
 

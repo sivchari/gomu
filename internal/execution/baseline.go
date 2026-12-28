@@ -210,7 +210,7 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 
 			bin, base := e.buildTests(ctx, dir, "", stage, limit)
 			if bin != "" {
-				args := append(e.leaveOut(dir, "-test.skip=", e.testRun().Flags), "-test.testlogfile="+log)
+				args := append(e.leaveOut(dir, e.testRun().Flags), "-test.testlogfile="+log)
 				base = e.execute(ctx, dir, binaryRun{bin: bin, dir: dir, args: args, timeout: limit})
 			}
 

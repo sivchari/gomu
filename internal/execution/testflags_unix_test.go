@@ -148,6 +148,7 @@ func TestRunAll_TestFlagsOfGOFLAGSReachEveryRun(t *testing.T) {
 				}
 
 				dir := filepath.Dir(mutants[i].FilePath)
+
 				e.ForgetPackages()
 
 				if err := e.CheckPackages(context.Background(), []string{dir}, 1, 60); err != nil {

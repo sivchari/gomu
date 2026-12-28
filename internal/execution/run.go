@@ -87,7 +87,7 @@ func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
 	// Only where a mutant is judged: the runs without one find out how the
 	// tests behave, and the recording ones which mutants each of them runs.
 	if phase == PhaseMutants || phase == PhaseAlone {
-		b.args = r.e.leaveOut(b.dir, "-test.skip=", b.args)
+		b.args = r.e.leaveOut(b.dir, b.args)
 	}
 
 	start := time.Now()
@@ -520,6 +520,7 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	}
 
 	stage := filepath.Join(r.e.overlay.baseDir, "original_"+strconv.Itoa(g.members[0]))
+
 	defer func() { _ = os.RemoveAll(stage) }()
 
 	base, original := r.runOriginal(g, stage)
@@ -570,7 +571,7 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 		return res, binaryRun{}
 	}
 
-	original := binaryRun{bin: bin, dir: g.dir, args: r.e.leaveOut(g.dir, "-test.skip=", r.e.testRun().Flags), timeout: timeout}
+	original := binaryRun{bin: bin, dir: g.dir, args: r.e.leaveOut(g.dir, r.e.testRun().Flags), timeout: timeout}
 
 	res = r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
 		// Tests that run one process at a time do so here too.
@@ -604,7 +605,7 @@ func (r *run) probeOriginal(g *pkgRun, original binaryRun) {
 	}
 
 	// What is left out may have grown since the original ran.
-	original.args = r.e.leaveOut(g.dir, "-test.skip=", append(r.e.testRun().Flags, "-test.v"))
+	original.args = r.e.leaveOut(g.dir, append(r.e.testRun().Flags, "-test.v"))
 
 	var slowest atomic.Int64
 
