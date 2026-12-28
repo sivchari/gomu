@@ -2,6 +2,7 @@ package schemata
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -45,6 +46,11 @@ type renderer struct {
 // function may no longer end in a terminating statement, which the compiler
 // rejects; it cannot be reached by a mutant that compiles on its own.
 const terminator = "; panic(\"gomu: unreachable\") "
+
+// noStatement is left in a header where an init statement was. It does nothing,
+// and unlike nothing at all it is ended as a statement is, by a semicolon or by
+// the end of its line.
+const noStatement = "_ = 0"
 
 // render rewrites fi from the live sites it holds, leaving to the overlay
 // engine the sites that would write a line directive in front of a loop that
@@ -117,13 +123,15 @@ func (b *builder) renderOnce(fi *fileInfo) bool {
 	r.header(clauseEnd)
 	r.lit("; import %s %q", rtAlias, b.plan.RuntimeImport)
 
+	kids := nest(withMoves(live))
+
 	if r.dropped {
 		r.lit("; ")
 		r.raw(clauseEnd, r.drop[0])
 		r.raw(r.drop[0]+1, r.drop[1])
-		r.text(r.drop[1]+1, len(fi.src), nest(live))
+		r.text(r.drop[1]+1, len(fi.src), kids)
 	} else {
-		r.text(clauseEnd, len(fi.src), nest(live))
+		r.text(clauseEnd, len(fi.src), kids)
 	}
 
 	fi.out = r.buf.Bytes()
@@ -142,6 +150,38 @@ func demote(sites []*site, reason string) {
 	for _, s := range sites {
 		s.demoted = reason
 	}
+}
+
+// outerFirst orders sites by start, the outer one of two first.
+func outerFirst(x, y *site) int {
+	return cmp.Or(x.start-y.start, y.end-x.end)
+}
+
+// withMoves adds to sites, which are ordered by outerFirst, one for each
+// statement that a site is written in front of. It comes before the sites of
+// that statement itself, so that it holds them.
+func withMoves(sites []*site) []*site {
+	first := slices.IndexFunc(sites, func(s *site) bool { return s.front != nil })
+	if first < 0 {
+		return sites
+	}
+
+	all := make([]*site, 0, len(sites)+1)
+
+	for _, s := range sites[first:] {
+		if s.front == nil {
+			continue
+		}
+
+		w := &site{file: s.file, moved: s}
+		w.start, w.end, _ = offsets(s.file.tok, s.front)
+		all = append(all, w)
+	}
+
+	all = append(all, sites...)
+	slices.SortStableFunc(all, outerFirst)
+
+	return all
 }
 
 // nest links each site to the sites directly inside it and returns the sites
@@ -258,6 +298,20 @@ func (r *renderer) node(n ast.Node, kids []*site) {
 // after the site, and so of every panic and test failure, are those of the
 // original file.
 func (r *renderer) site(s *site) {
+	switch {
+	case s.moved != nil:
+		r.move(s)
+
+		return
+	case s.front != nil:
+		// Its statements are in front of the statement whose header it is in.
+		// The newlines come first, where none ends a statement.
+		r.newlines(s.start, s.end)
+		r.lit(noStatement)
+
+		return
+	}
+
 	begin := r.buf.Len()
 
 	s.write(r)
@@ -267,6 +321,34 @@ func (r *renderer) site(s *site) {
 	if bytes.Count(r.buf.Bytes()[begin:], []byte{'\n'}) != bytes.Count(r.fi.src[s.start:s.end], []byte{'\n'}) {
 		r.lineDirective(s, s.end)
 	}
+}
+
+// move writes the statement that w stands for in a block of its own, with the
+// site of its init statement in front of it.
+//
+// The init statement runs once, before anything else of the statement, and
+// declares nothing where it has a site, so in front of the statement it runs
+// when it did and sees what it saw. Labels stay on the statement, for break and
+// continue. A function literal would keep it in the header, but runtime.Caller
+// and the stack of a panic would see that function.
+func (r *renderer) move(w *site) {
+	s := w.moved
+
+	r.lit("{ ")
+
+	begin := r.buf.Len()
+
+	r.newlines(w.start, s.start)
+	s.write(r)
+	s.spans = append(s.spans, span{begin, r.buf.Len()})
+	r.lit("; ")
+
+	if bytes.IndexByte(r.buf.Bytes()[begin:], '\n') >= 0 {
+		r.lineDirective(s, w.start)
+	}
+
+	r.text(w.start, w.end, w.kids)
+	r.lit(" }")
 }
 
 // lineDirective writes the line directive of s that says the original continues

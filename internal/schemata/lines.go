@@ -46,7 +46,23 @@ func (r *renderer) copyText(a, b int, kids []*site) {
 		return
 	}
 
-	r.lit("%s", oneLine(r.fi.src[a:b]))
+	// An init statement that is in front of its statement does not run again in
+	// the copy.
+	var src []byte
+
+	for _, k := range kids {
+		if k.front != nil && k.start >= a && k.end <= b {
+			src = append(append(src, r.fi.src[a:k.start]...), noStatement...)
+			a = k.end
+		}
+	}
+
+	tail := r.fi.src[a:b]
+	if len(src) > 0 {
+		tail = append(src, tail...)
+	}
+
+	r.lit("%s", oneLine(tail))
 }
 
 // oneLine returns the Go code src without its comments and on one line, with

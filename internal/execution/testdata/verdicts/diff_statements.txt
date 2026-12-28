@@ -206,3 +206,115 @@ SURVIVED   stmts/stmts.go:251:3 arithmetic_assign: Replace += with /=
 SURVIVED   stmts/stmts.go:251:3 assignment_removal: Remove assignment statement
 SURVIVED   stmts/stmts.go:251:3 remove_self_assignments: Replace += with =
 SURVIVED   stmts/stmts.go:251:8 boundary_value: Replace integer literal 100 with 99
+KILLED     stmtsinit/stmtsinit.go:8:17 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:8:19 arithmetic_incdec: Replace ++ with --
+KILLED     stmtsinit/stmtsinit.go:8:19 statement_removal: Remove statement
+KILLED     stmtsinit/stmtsinit.go:10:2 branch_condition: Replace branch condition "n == 0" with true
+KILLED     stmtsinit/stmtsinit.go:10:2 branch_condition: Replace branch condition "n == 0" with false
+KILLED     stmtsinit/stmtsinit.go:10:5 assignment_removal: Remove assignment statement
+KILLED     stmtsinit/stmtsinit.go:10:9 arithmetic_binary: Replace + with -
+KILLED     stmtsinit/stmtsinit.go:10:9 arithmetic_binary: Replace + with *
+SURVIVED   stmtsinit/stmtsinit.go:10:16 conditional_binary: Replace == with <=
+KILLED     stmtsinit/stmtsinit.go:10:16 conditional_binary: Replace == with >=
+KILLED     stmtsinit/stmtsinit.go:10:21 boundary_value: Replace integer literal 0 with 1
+KILLED     stmtsinit/stmtsinit.go:10:23 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:12:9 branch_condition: Replace branch condition "n == 1" with true
+KILLED     stmtsinit/stmtsinit.go:12:9 branch_condition: Replace branch condition "n == 1" with false
+KILLED     stmtsinit/stmtsinit.go:12:12 arithmetic_assign: Replace += with -=
+KILLED     stmtsinit/stmtsinit.go:12:12 arithmetic_assign: Replace += with *=
+KILLED     stmtsinit/stmtsinit.go:12:12 arithmetic_assign: Replace += with /=
+KILLED     stmtsinit/stmtsinit.go:12:12 assignment_removal: Remove assignment statement
+SURVIVED   stmtsinit/stmtsinit.go:12:12 remove_self_assignments: Replace += with =
+SURVIVED   stmtsinit/stmtsinit.go:12:20 conditional_binary: Replace == with <=
+KILLED     stmtsinit/stmtsinit.go:12:20 conditional_binary: Replace == with >=
+KILLED     stmtsinit/stmtsinit.go:12:25 boundary_value: Replace integer literal 1 with 2
+KILLED     stmtsinit/stmtsinit.go:12:27 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:13:9 arithmetic_binary: Replace + with -
+SURVIVED   stmtsinit/stmtsinit.go:13:9 arithmetic_binary: Replace + with *
+KILLED     stmtsinit/stmtsinit.go:13:9 arithmetic_binary: Replace + with /
+KILLED     stmtsinit/stmtsinit.go:14:9 branch_condition: Replace branch condition "n == 2" with true
+KILLED     stmtsinit/stmtsinit.go:14:9 branch_condition: Replace branch condition "n == 2" with false
+NOT_VIABLE stmtsinit/stmtsinit.go:14:12 expression_removal: Remove expression statement
+SURVIVED   stmtsinit/stmtsinit.go:14:20 conditional_binary: Replace == with <=
+KILLED     stmtsinit/stmtsinit.go:14:20 conditional_binary: Replace == with >=
+KILLED     stmtsinit/stmtsinit.go:14:25 boundary_value: Replace integer literal 2 with 1
+KILLED     stmtsinit/stmtsinit.go:14:27 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:16:9 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:17:9 boundary_value: Replace integer literal 30 with 31
+SURVIVED   stmtsinit/stmtsinit.go:27:11 boundary_value: Replace integer literal 0 with 1
+KILLED     stmtsinit/stmtsinit.go:30:2 loop_condition: Replace loop condition "i < n" with false
+KILLED     stmtsinit/stmtsinit.go:30:2 loop_condition: Replace loop condition "i < n" with true
+SURVIVED   stmtsinit/stmtsinit.go:30:6 assignment_removal: Remove assignment statement
+KILLED     stmtsinit/stmtsinit.go:30:13 conditional_binary: Replace < with <=
+SURVIVED   stmtsinit/stmtsinit.go:30:13 conditional_binary: Replace < with !=
+TIMED_OUT  stmtsinit/stmtsinit.go:30:20 arithmetic_incdec: Replace ++ with --
+KILLED     stmtsinit/stmtsinit.go:30:20 statement_removal: Remove statement
+NOT_VIABLE stmtsinit/stmtsinit.go:30:24 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:31:3 loop_condition: Replace loop condition "outer < i" with false
+KILLED     stmtsinit/stmtsinit.go:31:3 loop_condition: Replace loop condition "outer < i" with true
+KILLED     stmtsinit/stmtsinit.go:31:7 assignment_removal: Remove assignment statement
+SURVIVED   stmtsinit/stmtsinit.go:31:15 boundary_value: Replace integer literal 0 with 1
+KILLED     stmtsinit/stmtsinit.go:31:18 conditional_binary: Replace < with <=
+SURVIVED   stmtsinit/stmtsinit.go:31:18 conditional_binary: Replace < with !=
+KILLED     stmtsinit/stmtsinit.go:31:29 arithmetic_incdec: Replace ++ with --
+KILLED     stmtsinit/stmtsinit.go:31:29 statement_removal: Remove statement
+NOT_VIABLE stmtsinit/stmtsinit.go:31:37 empty_block: Remove all statements in block
+SURVIVED   stmtsinit/stmtsinit.go:32:4 arithmetic_incdec: Replace ++ with --
+SURVIVED   stmtsinit/stmtsinit.go:32:4 statement_removal: Remove statement
+KILLED     stmtsinit/stmtsinit.go:34:4 branch_condition: Replace branch condition "steps > 50" with true
+SURVIVED   stmtsinit/stmtsinit.go:34:7 conditional_binary: Replace > with >=
+KILLED     stmtsinit/stmtsinit.go:34:7 conditional_binary: Replace > with !=
+SURVIVED   stmtsinit/stmtsinit.go:34:18 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:38:4 branch_condition: Replace branch condition "outer == 2" with true
+KILLED     stmtsinit/stmtsinit.go:38:7 conditional_binary: Replace == with <=
+SURVIVED   stmtsinit/stmtsinit.go:38:7 conditional_binary: Replace == with >=
+KILLED     stmtsinit/stmtsinit.go:38:16 boundary_value: Replace integer literal 2 with 1
+KILLED     stmtsinit/stmtsinit.go:38:18 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:42:4 arithmetic_assign: Replace += with -=
+KILLED     stmtsinit/stmtsinit.go:42:4 arithmetic_assign: Replace += with *=
+KILLED     stmtsinit/stmtsinit.go:42:4 arithmetic_assign: Replace += with /=
+KILLED     stmtsinit/stmtsinit.go:42:4 assignment_removal: Remove assignment statement
+KILLED     stmtsinit/stmtsinit.go:42:4 remove_self_assignments: Replace += with =
+KILLED     stmtsinit/stmtsinit.go:53:9 assignment_removal: Remove assignment statement
+KILLED     stmtsinit/stmtsinit.go:53:13 arithmetic_binary: Replace * with +
+KILLED     stmtsinit/stmtsinit.go:53:13 arithmetic_binary: Replace * with -
+KILLED     stmtsinit/stmtsinit.go:53:13 arithmetic_binary: Replace * with /
+KILLED     stmtsinit/stmtsinit.go:53:13 arithmetic_binary: Replace * with %
+KILLED     stmtsinit/stmtsinit.go:53:22 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:54:2 switch_case_body_removal: Remove statements in "case 2" case
+KILLED     stmtsinit/stmtsinit.go:54:7 boundary_value: Replace integer literal 2 with 3
+KILLED     stmtsinit/stmtsinit.go:55:9 boundary_value: Replace integer literal 1 with 0
+KILLED     stmtsinit/stmtsinit.go:56:2 switch_case_body_removal: Remove statements in "case 4" case
+KILLED     stmtsinit/stmtsinit.go:57:9 boundary_value: Replace integer literal 2 with 3
+KILLED     stmtsinit/stmtsinit.go:62:9 assignment_removal: Remove assignment statement
+KILLED     stmtsinit/stmtsinit.go:62:25 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:63:2 switch_case_body_removal: Remove statements in "case int" case
+KILLED     stmtsinit/stmtsinit.go:64:3 arithmetic_assign: Replace += with -=
+KILLED     stmtsinit/stmtsinit.go:64:3 arithmetic_assign: Replace += with *=
+KILLED     stmtsinit/stmtsinit.go:64:3 arithmetic_assign: Replace += with /=
+KILLED     stmtsinit/stmtsinit.go:64:3 remove_self_assignments: Replace += with =
+KILLED     stmtsinit/stmtsinit.go:64:10 boundary_value: Replace integer literal 10 with 9
+KILLED     stmtsinit/stmtsinit.go:67:9 arithmetic_incdec: Replace ++ with --
+SURVIVED   stmtsinit/stmtsinit.go:67:9 statement_removal: Remove statement
+KILLED     stmtsinit/stmtsinit.go:67:14 empty_block: Remove all statements in block
+KILLED     stmtsinit/stmtsinit.go:68:2 switch_case_body_removal: Remove statements in "case x > 3" case
+KILLED     stmtsinit/stmtsinit.go:68:7 conditional_binary: Replace > with >=
+KILLED     stmtsinit/stmtsinit.go:68:7 conditional_binary: Replace > with !=
+KILLED     stmtsinit/stmtsinit.go:68:7 conditional_binary: Replace > with false
+KILLED     stmtsinit/stmtsinit.go:69:3 arithmetic_assign: Replace += with -=
+KILLED     stmtsinit/stmtsinit.go:69:3 arithmetic_assign: Replace += with *=
+KILLED     stmtsinit/stmtsinit.go:69:3 arithmetic_assign: Replace += with /=
+KILLED     stmtsinit/stmtsinit.go:69:3 remove_self_assignments: Replace += with =
+KILLED     stmtsinit/stmtsinit.go:69:10 boundary_value: Replace integer literal 100 with 99
+SURVIVED   stmtsinit/stmtsinit.go:77:2 branch_condition: Replace branch condition "x > 0" with true
+KILLED     stmtsinit/stmtsinit.go:77:5 assignment_removal: Remove assignment statement
+SURVIVED   stmtsinit/stmtsinit.go:77:16 conditional_binary: Replace > with >=
+SURVIVED   stmtsinit/stmtsinit.go:77:16 conditional_binary: Replace > with !=
+KILLED     stmtsinit/stmtsinit.go:77:22 empty_block: Remove all statements in block
+SURVIVED   stmtsinit/stmtsinit.go:81:9 invert_negatives: Replace unary - with unary +
+SURVIVED   stmtsinit/stmtsinit.go:81:10 boundary_value: Replace integer literal 1 with 0
+SURVIVED   stmtsinit/stmtsinit.go:88:5 statement_removal: Remove statement
+SURVIVED   stmtsinit/stmtsinit.go:88:10 boundary_value: Replace integer literal 1 with 2
+SURVIVED   stmtsinit/stmtsinit.go:88:13 conditional_binary: Replace > with >=
+SURVIVED   stmtsinit/stmtsinit.go:88:24 empty_block: Remove all statements in block
+SURVIVED   stmtsinit/stmtsinit.go:92:9 boundary_value: Replace integer literal 0 with 1
