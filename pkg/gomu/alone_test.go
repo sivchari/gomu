@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/execution"
-	"github.com/sivchari/gomu/internal/mutation"
 )
 
 const (
@@ -98,19 +97,15 @@ func (r reuseRun) baselines() int {
 	return phases[execution.PhaseBaseline].Processes + phases[execution.PhaseCopy].Processes
 }
 
-// TestRun_KilledAgainByTheStoredKiller_SlowTestNotRun checks that mutants that
-// have to run again, all of which their earlier killers still kill, are decided
-// without the other tests, and that what is stored for them still follows the
-// killer.
-func TestRun_KilledAgainByTheStoredKiller_SlowTestNotRun(t *testing.T) {
+// TestRun_AnEarlierKillSkipsNoTest checks that a mutant that was killed before
+// and has to run again is judged as in a first run: the tests of its package run
+// as a whole, whatever killed it then.
+func TestRun_AnEarlierKillSkipsNoTest(t *testing.T) {
 	project, marker := aloneProject(t, "")
 
 	first := runProject(t, project, &RunOptions{})
 	requireOK(t, first)
-
-	if !slowRan(t, marker) {
-		t.Fatal("the first run did not run the slow test")
-	}
+	slowRan(t, marker)
 
 	// A new variable may change what any function does.
 	writeProjectFile(t, project, "calc.go", aloneSource+"\nvar unused int\n")
@@ -118,32 +113,15 @@ func TestRun_KilledAgainByTheStoredKiller_SlowTestNotRun(t *testing.T) {
 	second := runProject(t, project, &RunOptions{})
 	requireOK(t, second)
 
-	if slowRan(t, marker) || second.baselines() != 0 {
-		t.Errorf("the tests of the package ran (%d baselines)\n%s", second.baselines(), second.output)
+	if !slowRan(t, marker) || second.baselines() == 0 {
+		t.Errorf("the tests of the package did not run (%d baselines)\n%s", second.baselines(), second.output)
 	}
 
 	want := statuses(first.summary.Results)
 	for _, res := range second.summary.Results {
-		if res.Reused || res.Status != mutation.StatusKilled || res.Status != want[res.Mutant.ID] || res.KilledBy == "" {
-			t.Errorf("%s: %s by %q, reused %v; the first run said %s",
-				res.Mutant.Description, res.Status, res.KilledBy, res.Reused, want[res.Mutant.ID])
-		}
-	}
-
-	// The verdict stored for a mutant of Add depends on what TestAdd says now.
-	writeProjectFile(t, project, "calc_test.go", aloneTests(marker, "Add(2, 3)"))
-
-	third := runProject(t, project, &RunOptions{})
-	requireOK(t, third)
-
-	for _, res := range third.summary.Results {
-		status := mutation.StatusKilled
-		if res.Mutant.Function == "Add" {
-			status = mutation.StatusSurvived
-		}
-
-		if res.Status != status {
-			t.Errorf("%s %s: %s, want %s", res.Mutant.Function, res.Mutant.Description, res.Status, status)
+		if res.Reused || res.Status != want[res.Mutant.ID] {
+			t.Errorf("%s: %s, reused %v; the first run said %s",
+				res.Mutant.Description, res.Status, res.Reused, want[res.Mutant.ID])
 		}
 	}
 }

@@ -103,9 +103,9 @@ type RunOptions struct {
 	Verify int
 
 	// NoTestSelection makes every mutant run against every test of its
-	// package. By default a mutant runs only against the tests that run its
-	// code, which are found by running each test alone once per package, and
-	// a mutant no test runs is reported as NOT_COVERED without being run.
+	// package. By default the tests that run its code, which are found by one
+	// recorded run of the tests, run first, and every test only where those
+	// pass; a mutant no test runs is reported as NOT_COVERED without being run.
 	NoTestSelection bool
 
 	// Fresh makes a run ignore the results of earlier runs: every mutant runs.
@@ -1090,8 +1090,6 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 		toRun[j] = plan.mutants[i]
 	}
 
-	e.executor.SetPriorKillers(plan.killers)
-	e.executor.SetBaselineOptional(plan.baselineOptional())
 	e.executor.SetTracked(plan.tracked())
 
 	e.stored = plan.reused
@@ -1234,7 +1232,7 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 	}
 
 	if stats.Selected > 0 || stats.SelectionFailures > 0 {
-		fmt.Printf("Test selection: %d package(s) run only the tests that cover a mutant, %d mutant(s) are not covered by any test",
+		fmt.Printf("Test selection: %d package(s) run the tests that cover a mutant first, %d mutant(s) are not covered by any test",
 			stats.Selected, stats.NotCovered)
 
 		if stats.RecordedEach > 0 {

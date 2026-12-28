@@ -28,35 +28,29 @@ import (
 // function writes the subtest it runs in, the tests are run one by one
 // instead, and what each passes is what that process passes.
 //
-// A mutant is then run, in one process, against the tests that passed its site
-// ("-test.run ^(A|B)$"), which run in the order of the test binary and stop at
-// the first failure; that test killed it. A mutant whose site no test passes is
-// not run at all. A site passed outside any test (init, TestMain, a goroutine,
-// a process a test started) or very often is passed by every test.
+// The tests chosen for a mutant, those that passed its site, can only say that
+// it is caught: they run first, in one process ("-test.run ^(A|B)$"), and the
+// first that fails killed it. That a mutant survives only a run of every test
+// of the package says, in the order of the test binary, since a test may tell
+// a mutant only by what one that does not reach it left behind, or get to it
+// only then. A mutant is not run at all where no test passed its site in the
+// one run of all tests together. A site passed outside any test (init,
+// TestMain, a goroutine, a process a test started) or very often is passed by
+// every test. A test that does not pass when it is recorded alone, such as one
+// that needs another, is never chosen; it runs with all tests.
 //
-// Where those tests take very different times, the quick ones run in processes
-// of their own first (see selection.stages), so that a mutant they catch does
-// not wait for a slow test that comes before them in the binary. They can only
-// decide that a mutant is caught: when they pass, the run of all the tests that
-// reach the mutant follows as described above, so a mutant survives exactly
-// what it would have to survive without them. A failure among them counts only
-// if the same tests pass in that process without the mutant.
+// Where the chosen tests take very different times, the quick ones run in
+// processes of their own first (see selection.stages), so that a mutant they
+// catch does not wait for a slow test that comes before them in the binary.
 //
-// A test that does not pass when it is recorded alone, such as one that needs
-// another, is taken to reach every site. It runs after the chosen ones, with
-// all tests, which is the only run it is known to pass in: a mutant those
-// leave alive runs against the whole suite.
+// Chosen tests may fail without the others, mutant or not. A failure of quick
+// ones counts only if they pass in that process without the mutant, and a test
+// that has only been recorded together with the others only if it passes alone;
+// otherwise every test runs.
 //
 // A test is a unit of the test binary that "go test" runs by itself: a Test
 // function, an Example with an output comment, or a Fuzz target, whose seed
 // corpus is what runs. Benchmarks do not run.
-//
-// Recording the tests together does not show that each passes alone, which the
-// selected tests will have to: when a test is found to have killed a mutant,
-// it is run alone with no mutant on, once, and if it fails then the mutant is
-// run against every test. What remains is a state that a test that does not
-// reach the mutant leaves for one that does: a mutant that only such a test
-// would have told from the original survives.
 const (
 	// loopFactor and loopFloor decide when a run that has a mutant on stops by
 	// itself: once the mutant's site has been passed more often than
@@ -105,6 +99,9 @@ type selection struct {
 	passes map[int][]pass
 	// total is how often a key was passed by all units together.
 	total map[int]int64
+	// all is the record of one run of every test in one process, or nil where
+	// no such run passed: only it says that no test passes a site.
+	all *schemata.Record
 	// recordedTogether is set when the units ran in one process, so that it is
 	// not known that each of them passes alone.
 	recordedTogether bool
@@ -225,7 +222,7 @@ func newSingleSelection(units []unit, rec *schemata.Record) *selection {
 	}
 
 	sel := &selection{
-		units: sorted, passes: make(map[int][]pass), total: rec.Count,
+		units: sorted, passes: make(map[int][]pass), total: rec.Count, all: rec,
 		recordedTogether: true, alone: make(map[string]*aloneCheck), together: make(map[string]*aloneCheck),
 	}
 
@@ -497,6 +494,8 @@ type recorder struct {
 	records []*schemata.Record
 	// startup is how long the run that listed the tests took.
 	startup time.Duration
+	// all is what the selection gets as all.
+	all *schemata.Record
 
 	mu     sync.Mutex
 	failed string
@@ -603,6 +602,9 @@ func (rc *recorder) read(names []string, file string, res mutation.Result) (*sel
 	if err != nil {
 		return nil, err.Error()
 	}
+
+	// What it passes holds even where it cannot say which test passed it.
+	rc.all = rec
 
 	for key := range rec.Ambiguous {
 		if first := rc.plan.rewritten.FuncFirst; first == 0 || key < first {
@@ -814,6 +816,14 @@ func (rc *recorder) finish() {
 	sel := newSelection(units, records)
 	sel.ran, sel.startup, sel.unrecorded = rc.plan.ran, rc.startup, unrecorded
 	sel.failedTogether = rc.failedTogether
+
+	if sel.all = rc.all; sel.all != nil {
+		// The loop limit of a run of all tests goes by what they pass together.
+		for key, n := range sel.all.Count {
+			sel.total[key] = max(sel.total[key], n)
+		}
+	}
+
 	sel.trackFunctions(rc.plan.rewritten.FuncFirst, rc.plan.rewritten.Funcs)
 
 	rc.done(sel)
@@ -849,40 +859,31 @@ func loopLimit(count int64) int64 {
 	return max(loopFloor, loopFactor*count)
 }
 
-// runSelected runs the tests that pass key against the mutant id, in one
-// process, which ends at the first that fails, after the quick ones among them
-// if those are worth running ahead. With no test to run the mutant is not
-// covered.
+// runSelected judges the mutant id, whose site is recorded as key: the tests
+// that pass it may kill it, and every test has to pass for it to survive.
 func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.Result {
 	sel := plan.sel
 	m := r.mutants[i]
 	passes := sel.passes[key]
 
-	result := mutation.Result{
-		Mutant:    m,
-		Engine:    string(ModeSchemata),
-		CoveredBy: append(sel.names(passes), sel.unrecorded...),
-		Functions: sel.functionsFor(m.Function, passes, false),
-	}
+	result := mutation.Result{Mutant: m, Engine: string(ModeSchemata)}
 
-	if len(passes) == 0 && len(sel.unrecorded) == 0 {
+	// A test may get to a site only after another ran, so that none passed it
+	// alone does not say that no test does.
+	if len(passes) == 0 && sel.all != nil && !sel.all.Passed(key) {
 		result.Status = mutation.StatusNotCovered
+		result.Functions = sel.functionsFor(m.Function, nil, false)
 
 		r.e.stats.notCovered.Add(1)
 
 		return result
 	}
 
-	// Where the chosen tests would be none, or all there are records of, only
-	// the whole suite is left to say.
-	if len(sel.unrecorded) > 0 && (len(passes) == 0 || len(passes) == len(sel.units)) {
-		return r.runEverything(g, plan, result, id)
-	}
+	result.CoveredBy = append(sel.names(passes), sel.unrecorded...)
+	result.Functions = sel.functionsFor(m.Function, passes, false)
 
-	names := sel.names(passes)
-
-	if decided, ok := r.killerFirst(g, plan, id, key, result, names); ok {
-		return decided
+	if len(passes) == 0 {
+		return r.runEverything(g, plan, result, id, key)
 	}
 
 	early, spent, ok := r.quickFirst(g, plan, id, key, result, passes)
@@ -890,24 +891,22 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		return early
 	}
 
-	// The tests that reach the mutant run in one process, in the order the
-	// test binary has them, so a test sees what the ones before it left.
-	args := slices.Clone(r.testBinArgs)
+	result.ExecutionTime = spent
 
-	// A test may get to the mutant only after one that is left out here, so a
-	// run of some of the tests says whether it did.
-	var reached string
-
-	if len(passes) < len(sel.units) {
-		args = append(args, runPatternOf(names))
-		reached = filepath.Join(g.stageDir, "reached_"+strconv.Itoa(id))
+	// Where every test is chosen, the run of the chosen is that of all.
+	if len(passes) == len(sel.units) {
+		return r.runEverything(g, plan, result, id, key)
 	}
 
+	names := sel.names(passes)
+
+	// In one process, in the order the test binary has them, so a test sees
+	// what the ones before it left.
 	run := r.runBinary(PhaseMutants, binaryRun{
 		bin:     plan.bin,
 		dir:     g.dir,
-		args:    args,
-		active:  plan.rewritten.ActiveReporting(id, loopLimit(sel.total[key]), reached),
+		args:    append(slices.Clone(r.testBinArgs), runPatternOf(names)),
+		active:  plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
 		timeout: r.selectedLimit(plan, sel.expected(passes)),
 		memory:  plan.memory,
 	})
@@ -918,19 +917,16 @@ func (r *run) runSelected(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	run.Functions = result.Functions
 	run.ExecutionTime += spent
 
-	// Removing the file succeeds only where the run made it.
-	missed := reached != "" && os.Remove(reached) != nil
-
-	if run.Status == mutation.StatusSurvived && (missed || len(sel.unrecorded) > 0) {
-		return r.runEverything(g, plan, run, id)
-	}
-
-	if run.Status == mutation.StatusKilled {
+	switch run.Status {
+	case mutation.StatusSurvived:
+		return r.runEverything(g, plan, run, id, key)
+	case mutation.StatusKilled:
 		run.KilledBy = killer(names, run.Output)
 
 		if !r.standsAlone(g, plan, run.KilledBy, names) {
-			return r.runEverything(g, plan, run, id)
+			return r.runEverything(g, plan, run, id, key)
 		}
+	case mutation.StatusTimedOut, mutation.StatusNotCovered, mutation.StatusNotViable, mutation.StatusError:
 	}
 
 	return run
@@ -978,7 +974,7 @@ func (r *run) quickFirst(g *pkgRun, plan *builtPlan, id, key int, result mutatio
 			run.KilledBy = killer(names, run.Output)
 
 			if !r.standsAlone(g, plan, run.KilledBy, names) {
-				return r.runEverything(g, plan, run, id), spent, true
+				return r.runEverything(g, plan, run, id, key), spent, true
 			}
 		}
 
@@ -1017,52 +1013,6 @@ func (r *run) passTogether(g *pkgRun, plan *builtPlan, pattern string, limit tim
 	})
 
 	return c.ok
-}
-
-// killerFirst runs the test that killed the mutant in an earlier run, alone. It
-// returns the mutant's result and true when that test fails again, since one
-// failing test is all it takes to kill. In every other case the selected tests
-// run as usual, all of them: when the killer survives or times out this time
-// they are what decides, in the order the binary has them.
-func (r *run) killerFirst(g *pkgRun, plan *builtPlan, id, key int, result mutation.Result, names []string) (mutation.Result, bool) {
-	prior := r.e.priorKillers[result.Mutant.ID]
-	if prior == "" || len(names) < 2 {
-		return mutation.Result{}, false
-	}
-
-	sel := plan.sel
-
-	at := slices.Index(names, prior)
-	if at < 0 {
-		return mutation.Result{}, false
-	}
-
-	run := r.runBinary(PhaseMutants, binaryRun{
-		bin:     plan.bin,
-		dir:     g.dir,
-		args:    append(slices.Clone(r.testBinArgs), runPattern(prior)),
-		active:  plan.rewritten.ActiveLimited(id, loopLimit(sel.total[key])),
-		timeout: r.selectedLimit(plan, sel.units[sel.passes[key][at].unit].took),
-		memory:  plan.memory,
-	})
-
-	if run.Status != mutation.StatusKilled {
-		return mutation.Result{}, false
-	}
-
-	run.Mutant = result.Mutant
-	run.Engine = result.Engine
-	run.CoveredBy = result.CoveredBy
-	run.Functions = result.Functions
-	run.KilledBy = prior
-
-	if !r.standsAlone(g, plan, prior, names) {
-		return r.runEverything(g, plan, run, id), true
-	}
-
-	r.e.stats.killerFirst.Add(1)
-
-	return run, true
 }
 
 // standsAlone reports whether a kill by the test killer, or by one of names if
@@ -1123,16 +1073,23 @@ func (r *run) passAlone(g *pkgRun, plan *builtPlan, killer string, names []strin
 	return true
 }
 
-// runEverything runs the mutant against every test of the package, where the
-// chosen ones cannot decide it: the test that killed it needs another to pass,
-// or one that was not recorded has yet to run. first is the run before it,
-// whose time is added.
-func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, id int) mutation.Result {
+// runEverything runs the mutant id, whose site is recorded as key, against
+// every test of the package, which alone can say that it survives. first is the
+// run before it, whose time is added.
+func (r *run) runEverything(g *pkgRun, plan *builtPlan, first mutation.Result, id, key int) mutation.Result {
+	active := plan.rewritten.ActiveValue(id)
+
+	// What a test that was recorded neither alone nor with the others passes is
+	// not known, so the run has no loop limit then.
+	if plan.sel.all != nil || len(plan.sel.unrecorded) == 0 {
+		active = plan.rewritten.ActiveLimited(id, loopLimit(plan.sel.total[key]))
+	}
+
 	run := r.runBinary(PhaseMutants, binaryRun{
 		bin:     plan.bin,
 		dir:     g.dir,
 		args:    r.testBinArgs,
-		active:  plan.rewritten.ActiveValue(id),
+		active:  active,
 		timeout: plan.limit,
 		memory:  plan.memory,
 	})

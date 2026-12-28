@@ -108,8 +108,8 @@ func TestSlow(t *testing.T) {
 
 // TestSelection_ConfirmsKillsOfATestThatFailedInTheRecordingOfAll shows that a
 // test which failed while every test was recorded together is not trusted when
-// only some of them run: each mutant it kills is run against every test, which
-// is one more process for a kill and none for a survivor.
+// only some of them run: each mutant it kills is run against every test, as
+// each survivor is.
 func TestSelection_ConfirmsKillsOfATestThatFailedInTheRecordingOfAll(t *testing.T) {
 	t.Parallel()
 
@@ -121,7 +121,7 @@ func TestSelection_ConfirmsKillsOfATestThatFailedInTheRecordingOfAll(t *testing.
 		// The kill by TestLazy run alone says nothing about the mutant.
 		{"a false kill", lazyTest, "func Unchecked", mutation.StatusSurvived, 2},
 		{"a kill", slowTest, "func Checked", mutation.StatusKilled, 2},
-		{"a survivor", slowTest, "func Unchecked", mutation.StatusSurvived, 1},
+		{"a survivor", slowTest, "func Unchecked", mutation.StatusSurvived, 2},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -177,11 +177,12 @@ func TestSelection_RunsEverythingForAMutantTheChosenTestsDoNotReach(t *testing.T
 		t.Errorf("%d mutant processes, want the chosen test and then every test", stats.Phases[PhaseMutants].Processes)
 	}
 
-	// A survivor that the chosen test does reach takes that one run.
+	// A survivor that the chosen test does reach takes the run of every test
+	// too.
 	i = mutantAt(t, mutants, stepSrc, "func Plain", "+", "-")
 	results, e, _ = selectionRun(t, bc, mutants[i:i+1], true)
 
-	if stats := e.Stats(); results[0].Status != mutation.StatusSurvived || stats.Phases[PhaseMutants].Processes != 1 {
-		t.Errorf("%s after %d mutant processes, want SURVIVED after 1", results[0].Status, stats.Phases[PhaseMutants].Processes)
+	if stats := e.Stats(); results[0].Status != mutation.StatusSurvived || stats.Phases[PhaseMutants].Processes != 2 {
+		t.Errorf("%s after %d mutant processes, want SURVIVED after 2", results[0].Status, stats.Phases[PhaseMutants].Processes)
 	}
 }

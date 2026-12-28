@@ -139,7 +139,7 @@ changes count, and a base that cannot be used is an error.
 | `--workers` | one per CPU | Number of parallel workers; the default is no more than the memory of the machine holds at 1 GiB each |
 | `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
-| `--select-tests` | `true` | Run each mutant only against the tests that run its code (see below). `false` runs every test for every mutant |
+| `--select-tests` | `true` | Run each mutant first against the tests that run its code, and against every test only where those pass (see below). `false` runs every test for every mutant |
 | `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
 | `--verify` | `0` | Run this many randomly chosen mutants decided by the `schemata` engine through the `overlay` engine as well; where the two disagree a warning is printed and the overlay result is used |
 | `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
@@ -349,7 +349,7 @@ testdata/
   operands whose type cannot be written or inferred, and code that calls `recover`. A rewritten site that does not
   type-check is dropped back to that path, and so is a package whose rewritten form does not build. The mutants built
   on their own are written by replacing only the code they change, so their line numbers do not move either.
-- **A mutant runs only against the tests that reach it (`--select-tests`, the default).** With the `schemata` engine
+- **The tests that reach a mutant judge it first (`--select-tests`, the default).** With the `schemata` engine
   the test binary of a package is first run once with all its tests and `GOMU_RECORD=<nonce>:<file>` set (a `Test`
   function, an `Example` with an output comment, a `Fuzz` target's seed corpus; benchmarks do not run). The runtime
   writes down, as it goes, which switched sites were passed, how often, and which test they were passed on behalf of,
@@ -357,26 +357,26 @@ testdata/
   test is waiting for, a process a test started), or very often (4096 times), counts as reached by every test. If a
   site is passed from a subtest that a helper function writes, the stack does not say which test it belongs to, and the
   package's tests are recorded one by one instead (`-v` says so). A test that does not pass when it is recorded so, as
-  one that needs another does not, is not chosen: it runs with all tests, against the mutants that the chosen ones leave
-  alive. A mutant is run, in one process, against only the tests
-  that passed its site, in their usual order and stopping at the first failure; that test killed it (`killedBy` in
-  the JSON report; `coveredBy` lists the tests that reach it). A mutant no test reaches is not run and is reported
-  `NOT_COVERED`. It counts in the score as a survivor does, because code the tests do not run is code they do not
-  check, so the score is what it was without selection; the reports only show the two apart. A run that passes the
-  site of its mutant a hundred times as often as the whole suite did (and at least a million times) ends by itself and
-  is `TIMED_OUT`, so a mutant that loops does not wait for the timeout, and the time limit of a mutant follows from
-  how long the selected tests take without one (ten times that, at least 2s). The mutants whose selected tests take
-  longest run first, so that the run does not end waiting for one of them. A test that kills a mutant is run once alone with no mutant on; if it fails, it
-  needed another test, and the mutant is run against every test instead. So is a mutant the selected tests leave alive
-  without one of them getting to it, as where a test only gets there after another. A test that failed while all tests were
-  recorded together does not always pass, so each mutant it kills is run against every test too. Where the selected tests take very different
-  times, the quick ones run first in processes of their own, so that a mutant they catch does not wait for a slow one;
-  their failure counts only if they pass there without the mutant, and when they pass, all the selected tests still run
-  together as above. So `killedBy` may name a quicker test than the first one in the usual order. A mutant that only
-  the leftover state of a
-  test that does not reach it exposes (a global one test sets and another reads) survives with selection and is killed
-  without it; `--verify` reports such mutants as disagreements. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test
-  flag leaves the choice of tests to you, and then every test runs for each mutant.
+  one that needs another does not, is not chosen: it runs with all tests. A mutant is first run, in one process,
+  against only the tests that passed its site, in their usual order and stopping at the first failure; that test
+  killed it (`killedBy` in the JSON report; `coveredBy` lists the tests that reach it). Those tests can only say
+  that a mutant is caught. **A mutant is `SURVIVED` only when every test of the package, run together in their usual
+  order, passed with it**, since a test may tell it only by what one that does not reach it left behind (a global one
+  test sets and another reads, a lock one keeps), or get to it only then. A mutant whose site no test passed when all
+  of them ran together is not run and is reported `NOT_COVERED` (where that run does not pass, gomu cannot say so,
+  and runs every test against such a mutant). It counts in the score as a survivor does, because
+  code the tests do not run is code they do not check, so the score is what it was without selection; the reports only
+  show the two apart. A run that passes the site of its mutant a hundred times as often as the whole suite did (and
+  at least a million times) ends by itself and is `TIMED_OUT`, so a mutant that loops does not wait for the timeout,
+  and the time limit of a mutant follows from how long its tests take without one (ten times that, at least 2s). The
+  mutants whose selected tests take longest run first, so that the run does not end waiting for one of them. A test
+  that kills a mutant is run once alone with no mutant on; if it fails, it needed another test, and the mutant is run
+  against every test instead. A test that failed while all tests were recorded together does not always pass, so each
+  mutant it kills is run against every test too. Where the selected tests take very different times, the quick ones
+  run first in processes of their own, so that a mutant they catch does not wait for a slow one; their failure counts
+  only if they pass there without the mutant. So `killedBy` may name a quicker test than the first one in the usual
+  order. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test flag leaves the choice of tests to you, and then every
+  test runs for each mutant.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
@@ -385,9 +385,7 @@ testdata/
   original code but not with the mutants switched in, the package's mutants are built one by one instead. A package
   whose results are all reused is checked with a plain `go test`, so reused results never hide tests that stopped
   passing, unless its tests already passed with just what is there now (see [Reusing results](#reusing-results)). The
-  baseline's duration sets the time limit of the mutants. There is one other case without a baseline: a package whose
-  mutants are all killed again by the tests that killed them before. Only those tests run then, so another test of the
-  package that fails without any mutation is not reported by that run.
+  baseline's duration sets the time limit of the mutants.
 - **A test that fails only sometimes judges nothing.** A test that failed in one of these runs without a mutant and
   passed in another is left out of the package's mutant runs, instead of failing the package or counting as a kill.
   A failure with the mutants switched in, none of them on, counts only if the test also passes so: one that passes on
@@ -781,17 +779,18 @@ does not renumber it.
 Its stored verdict is reused when what the verdict depends on is unchanged. That is
 followed function by function. While the tests of a package run, gomu records which
 functions of the package (test files included) each test enters, and stores with a verdict
-the hash of every function the tests that judged the mutant entered, and of the function
-that holds it. A later run takes the verdict over when
+the hash of every function the tests that judged the mutant entered (every test, where it
+survived), and of the function that holds it. A later run takes the verdict over when
 
 - the **global inputs** of the package are unchanged, and
 - every one of those functions is unchanged, and
 - for `SURVIVED` and `NOT_COVERED`, the package's test functions are unchanged too, since a
-  test that is added or edited might kill the mutant. A `KILLED` verdict stays while its
-  killer and everything it runs are as they were.
+  test that is added or edited might kill the mutant. A `KILLED` verdict stays while the
+  tests that reached the mutant and everything they ran are as they were.
 
 So adding a function no test runs, editing a comment, or reformatting reruns nothing, and
-editing one function reruns the mutants whose tests enter it. Functions are hashed from
+editing one function reruns the mutants whose tests enter it and, where any test does,
+every survivor. Functions are hashed from
 their syntax, so comments and layout do not count, except the `// Output:` comment of an
 example, which `go test` checks. The hash of a function also covers the imports of its file.
 
@@ -807,9 +806,9 @@ the like), `CGO_ENABLED`, the C compiler and its flags (`CC`, `CGO_CFLAGS` and t
 that change a verdict (`--timeout`, `--engine`, `--select-tests`, `--all-mutants`). A change to
 any of these reruns the package, and a change to a package reruns the packages that import it.
 
-A mutant that every test runs (code that runs while the package is set up, or in a
-goroutine, or very often) and a mutant that is built on its own depend on every function any
-test enters. When the functions cannot be recorded (`--engine overlay`,
+A `SURVIVED` mutant, a mutant that every test runs (code that runs while the package is set
+up, or in a goroutine, or very often) and a mutant that is built on its own depend on every
+function any test enters. When the functions cannot be recorded (`--engine overlay`,
 `--select-tests=false`, a test flag that selects tests), the verdicts depend on the whole
 package, and any change to it reruns them.
 
@@ -834,11 +833,11 @@ Did not rerun the tests of 3 package(s), unchanged since they passed
 Files are compared by content, not by time, so a new checkout in CI finds them unchanged, and
 files outside the module count too. Not counted are the temporary directory gomu gives each test
 process, the Go build and module caches, `/dev`, `/proc`, `/sys` and `.gomu/`. The tests also
-run as before when the results do not say they passed, when they failed since, when only the
-killing tests ran (below), when a file they read was written while they ran (so tests that
-rewrite a file of the source tree run each time), when what they read is too much to hash (more
-than 10,000 names, a file over 64 MiB, 256 MiB in all), and with `-count` or `-shuffle` after
-`--`.
+run as before when the results do not say they passed, when they failed since, when a file they
+read was written while they ran (so tests that
+rewrite a file of the source tree run each time), when what they read is too much to hash
+(more than 10,000 names, a file over 64 MiB, 256 MiB in all), and with `-count` or `-shuffle`
+after `--`.
 
 As with Go's test cache, nothing is known of what a test is given some other way: the network,
 a database, the clock, and what the processes it starts read. A test that runs `go build`, git
@@ -846,20 +845,8 @@ or its own binary is skipped although a file only that process reads has changed
 it starts is watched, and so is the source of the package and what it imports. Run with
 `--fresh` after changing anything else.
 
-When a mutant has to run again, the test that killed it last time runs first, alone; if it
-fails again the mutant is killed without running the others. The name of that test is kept
-when the verdict is not, also across gomu versions.
-
-A package can then be done without its other tests, so a slow one among them is not waited
-for. Before anything else of the package runs, each of those tests runs by itself in a copy
-of the module: it has to pass without the mutant, run the mutant's code, fail with the
-mutant, pass without it once more, and leave the source directory as it was. If that holds
-for every mutant that has to run, the package's tests are not run as a whole, and
-`coveredBy` of these mutants names only the test that killed them. Otherwise the package is
-run as usual for the mutants that are left. This is not tried when the package keeps a
-`SURVIVED`, `NOT_COVERED` or `TIMED_OUT` verdict, has a mutant that no run saw killed, has
-more than 32 mutants to run or ones whose kills took more than 5s together, or with
-`--verify`, `--select-tests=false` or a test flag that selects tests.
+A mutant that has to run again is judged as in a first run: nothing that an earlier run saw has a
+part in its verdict.
 
 Every verdict is written as soon as it is reached, so a run that is interrupted (Ctrl+C, a
 CI timeout, a crash) keeps what it had decided, and the next run continues from there and

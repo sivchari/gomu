@@ -126,14 +126,11 @@ type Stats struct {
 	// number the two modes disagreed on.
 	Verified   int
 	Mismatches int
-	// Selected is the number of packages whose mutants run only against the
+	// Selected is the number of packages whose mutants run first against the
 	// tests that run their code, and SelectionFailures the number of packages
 	// where that could not be done and every test runs for each mutant.
 	Selected          int
 	SelectionFailures int
-	// KillerFirst is the number of mutants decided by running the test that
-	// killed them in an earlier run, alone.
-	KillerFirst int
 	// QuickFirst is the number of mutants decided by the quick tests that run
 	// their code, ahead of the others.
 	QuickFirst int
@@ -161,7 +158,7 @@ type Fallback struct {
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
-	selected, selectionFailures, notCovered, recordedEach, killerFirst, restored, quickFirst    atomic.Int64
+	selected, selectionFailures, notCovered, recordedEach, restored, quickFirst                 atomic.Int64
 
 	phases [numPhases]phaseCounter
 
@@ -199,7 +196,6 @@ func (e *Engine) Stats() Stats {
 		SelectionFailures: int(e.stats.selectionFailures.Load()),
 		NotCovered:        int(e.stats.notCovered.Load()),
 		RecordedEach:      int(e.stats.recordedEach.Load()),
-		KillerFirst:       int(e.stats.killerFirst.Load()),
 		QuickFirst:        int(e.stats.quickFirst.Load()),
 		Restored:          int(e.stats.restored.Load()),
 		Fallbacks:         e.fallbacks(),
@@ -237,20 +233,11 @@ func (e *Engine) SetVerify(n int) {
 	e.verify = n
 }
 
-// SetTestSelection chooses whether a mutant is run only against the tests that
-// run its code, which are found by running each test alone once per package.
-// The default is true. It has no effect in ModeOverlay.
+// SetTestSelection chooses whether the tests that run the code of a mutant run
+// against it first, and every test only where those pass. The default is true.
+// It has no effect in ModeOverlay.
 func (e *Engine) SetTestSelection(on bool) {
 	e.selectTests = on
-}
-
-// SetPriorKillers gives, by mutant ID, the test that killed each mutant in an
-// earlier run. A mutant that has to run again runs that test first, alone, and
-// when it fails the mutant is killed without running the other tests that
-// reach it. It only speeds up a run and never changes a verdict, and has no
-// effect where tests are not selected.
-func (e *Engine) SetPriorKillers(killers map[string]string) {
-	e.priorKillers = killers
 }
 
 // SetTracked asks for the functions of the packages in dirs, which are the keys,
@@ -758,16 +745,6 @@ func (r *run) build(g *pkgRun) {
 	plan, planErr := r.plan(g, viable)
 
 	copies.Wait()
-
-	if len(other) == 0 && len(viable) > 0 {
-		if viable = r.killAlone(g, plan, viable); len(viable) == 0 {
-			// Nothing else runs; the tests count as passing from here on.
-			r.e.MarkPassed(g.dir)
-			_ = os.RemoveAll(g.stageDir)
-
-			return
-		}
-	}
 
 	// next runs the mutants once the baseline is known. A package whose
 	// rewritten form fails its tests while the original passes them has its

@@ -136,15 +136,15 @@ type Result struct {
 	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
 	ExitCode int `json:"exitCode,omitzero"`
 	// KilledBy is the test that failed with the mutant on, when the engine
-	// ran only the tests that reach it (see CoveredBy).
+	// knows which tests reach it (see CoveredBy).
 	KilledBy string `json:"killedBy,omitempty"`
 	// CoveredBy lists the tests that run the mutated code, shortest first.
-	// Only these were run with the mutant on. It is empty when the engine ran
-	// all tests whatever they cover, and, with StatusNotCovered, when no test
-	// reaches the code.
+	// These can kill it on their own; a survivor passed every test. It is
+	// empty when the engine does not know what the tests cover, when no test
+	// reaches the code alone, and with StatusNotCovered.
 	CoveredBy []string `json:"coveredBy,omitempty"`
-	// LeftOut lists the tests that run the code of a survivor and were not
-	// used to judge it, because they also fail without any mutation.
+	// LeftOut lists the tests that were not used to judge a survivor, because
+	// they also fail without any mutation.
 	LeftOut []string `json:"leftOut,omitempty"`
 	// Functions are the keys (see analysis.FuncKey) of the functions of the
 	// package that the verdict depends on: the one that holds the mutant, and

@@ -385,9 +385,8 @@ func requireRerun(t *testing.T, r reuseRun, again, kept []string) {
 // the ones to judge in the first run, and only those among the mutants that were
 // judged by selected tests, ran again in the second: a mutant judged by a test
 // that enters a changed function has to run again, and one that none of them
-// judged has nothing to do with it. When the change is to a test, a mutant that
-// no test failed on is run again anyway, as the changed test might fail on it.
-func requireFollowsTests(t *testing.T, first, second reuseRun, changed []string, testChanged bool) {
+// judged has nothing to do with it. A survivor was judged by every test.
+func requireFollowsTests(t *testing.T, first, second reuseRun, changed []string) {
 	t.Helper()
 
 	covered := make(map[string][]string, len(first.summary.Results))
@@ -407,10 +406,8 @@ func requireFollowsTests(t *testing.T, first, second reuseRun, changed []string,
 
 		checked++
 
-		touched := slices.ContainsFunc(tests, func(name string) bool { return slices.Contains(changed, name) })
-		if testChanged && (was[res.Mutant.ID] == mutation.StatusSurvived || was[res.Mutant.ID] == mutation.StatusNotCovered) {
-			touched = true
-		}
+		touched := was[res.Mutant.ID] == mutation.StatusSurvived ||
+			slices.ContainsFunc(tests, func(name string) bool { return slices.Contains(changed, name) })
 
 		switch {
 		case touched && res.Reused:
@@ -521,7 +518,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 		second := runProject(t, project, &RunOptions{})
 		requireRerun(t, second, []string{"Abs", "Dist", "buildSquares", "init", ""}, nil)
-		requireFollowsTests(t, first, second, []string{"TestAbs", "TestDist"}, false)
+		requireFollowsTests(t, first, second, []string{"TestAbs", "TestDist"})
 
 		fresh := runProject(t, project, &RunOptions{Fresh: true})
 		requireOK(t, fresh)
@@ -535,7 +532,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 		second := runProject(t, project, &RunOptions{})
 		requireRerun(t, second, []string{"Clamp", "buildSquares", "init"}, nil)
-		requireFollowsTests(t, first, second, []string{"TestClamp"}, true)
+		requireFollowsTests(t, first, second, []string{"TestClamp"})
 
 		fresh := runProject(t, project, &RunOptions{Fresh: true})
 		requireOK(t, fresh)
@@ -608,6 +605,6 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 		second := planProject(t, project)
 		requireRerun(t, second, []string{"Sign", "buildSquares", "init", ""}, nil)
-		requireFollowsTests(t, first, second, []string{"TestSign"}, false)
+		requireFollowsTests(t, first, second, []string{"TestSign"})
 	})
 }

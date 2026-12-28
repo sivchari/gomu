@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/buildflags"
@@ -30,12 +29,6 @@ type packageRun struct {
 	members []int
 	// pending is how many of them still have to be run.
 	pending int
-	// needsTests is set when a verdict taken over says that no test failed or
-	// finished, which holds only while the tests of the package pass.
-	needsTests bool
-	// killerTime is how long the runs that killed those that run again took
-	// last time.
-	killerTime time.Duration
 }
 
 // reusePlan says, for the mutants of a run, which verdicts are taken over from
@@ -48,10 +41,7 @@ type reusePlan struct {
 	// toRun are the indexes of the mutants that have to run.
 	toRun []int
 	// kept holds, for each reused mutant, the entry its verdict was taken from.
-	kept map[int]results.Entry
-	// killers maps the ID of a mutant that has to run to the test that killed
-	// it in the last run.
-	killers  map[string]string
+	kept     map[int]results.Entry
 	packages []*packageRun
 	pkgOf    []*packageRun
 	reused   int
@@ -85,8 +75,8 @@ func optionsKey(opts *RunOptions) string {
 // planReuse decides for every mutant whether the last run's verdict is taken
 // over. That is so when the store has a verdict for the mutant's ID that is one
 // that says something (never an ERROR) and that was reached from what is still
-// as it was: see reusable. Every other mutant runs, the one that was killed
-// before with a hint at which test to try first.
+// as it was: see reusable. Every other mutant runs, and nothing of an earlier
+// run has a part in what it gets.
 //
 // scope is the directory the go command lists packages under and root the
 // module root that file names in the store are relative to.
@@ -94,7 +84,6 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 	plan := &reusePlan{
 		mutants: mutants,
 		results: make([]mutation.Result, len(mutants)),
-		killers: make(map[string]string),
 		kept:    make(map[int]results.Entry),
 		pkgOf:   make([]*packageRun, len(mutants)),
 		partial: len(opts.Only) > 0 || opts.ChangedLines || opts.sharded(),
@@ -148,16 +137,7 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 			plan.kept[i] = entry
 			plan.reused++
 
-			if entry.Status != mutation.StatusKilled && entry.Status != mutation.StatusNotViable {
-				p.needsTests = true
-			}
-
 			continue
-		}
-
-		if found && entry.Status == mutation.StatusKilled && entry.KilledBy != "" {
-			plan.killers[m.ID] = entry.KilledBy
-			p.killerTime += time.Duration(entry.DurationMs) * time.Millisecond
 		}
 
 		plan.results[i] = mutation.Result{Mutant: m, Status: mutation.StatusError, Error: "not executed"}
@@ -166,26 +146,6 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 	}
 
 	return plan
-}
-
-// maxKillerTime is the most the runs that killed the mutants of a package may
-// have taken for their killers to be tried alone before its tests: they are
-// tried one at a time, which does not pay off for slow ones.
-const maxKillerTime = 5 * time.Second
-
-// baselineOptional returns the directories of the packages whose tests need not
-// run as a whole if the stored killers still kill every mutant that runs again
-// (see execution.Engine.SetBaselineOptional).
-func (plan *reusePlan) baselineOptional() []string {
-	var dirs []string
-
-	for _, p := range plan.packages {
-		if p.pending > 0 && !p.needsTests && p.killerTime <= maxKillerTime {
-			dirs = append(dirs, absDir(p.dir))
-		}
-	}
-
-	return dirs
 }
 
 // absDir returns dir as an absolute path, or as it is if that cannot be told.
