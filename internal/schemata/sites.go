@@ -135,6 +135,13 @@ type site struct {
 	// post is set for the post statement of a for loop, which is written as the
 	// call of a function literal that holds the statements of the site.
 	post bool
+	// front is set for the init statement of an if, a for or a switch: it is
+	// that statement, with its labels, and the statements of the site are
+	// written in front of it.
+	front ast.Stmt
+	// moved is set for what stands for such a statement in the tree of the file
+	// being rendered, and is the site that is written in front of it.
+	moved *site
 
 	kids  []*site // directly nested live sites, ordered by start
 	spans []span  // where the site was written in the rewritten file
@@ -293,6 +300,33 @@ func (b *builder) newSite(fi *fileInfo, nc nodeContext, inputs []Input) (*site, 
 	}
 
 	return s, ""
+}
+
+// place records where the statements that take the place of the simple
+// statement at nc are written, or reports why there is nowhere to write them.
+func (s *site) place(nc nodeContext) string {
+	switch {
+	case nc.inStmtList:
+		return ""
+	case nc.inPost:
+		s.post = true
+
+		return ""
+	}
+
+	stmt, labels := nc.headed()
+
+	switch {
+	case stmt == nil:
+		return reasonNotInBlock
+	case nc.jumpedTo(labels):
+		// The goto would run the statement without its init.
+		return "a goto jumps to the statement"
+	}
+
+	s.front = stmt
+
+	return ""
 }
 
 // callsRecover reports whether n contains a call of the builtin recover.
@@ -578,11 +612,9 @@ func (b *builder) unary(s *site, n *ast.UnaryExpr) string {
 
 // assign prepares a site for a compound assignment.
 func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
-	if !nc.inStmtList && !nc.inPost {
-		return reasonNotInBlock
+	if reason := s.place(nc); reason != "" {
+		return reason
 	}
-
-	s.post = nc.inPost
 
 	if reason := s.takeRemoval(typeAssignRemoval); reason != "" {
 		return reason
@@ -631,11 +663,9 @@ func (b *builder) assign(s *site, n *ast.AssignStmt, nc nodeContext) string {
 
 // incDec prepares a site for x++ and x--.
 func (b *builder) incDec(s *site, n *ast.IncDecStmt, nc nodeContext) string {
-	if !nc.inStmtList && !nc.inPost {
-		return reasonNotInBlock
+	if reason := s.place(nc); reason != "" {
+		return reason
 	}
-
-	s.post = nc.inPost
 
 	if reason := s.takeRemoval(typeStmtRemoval); reason != "" {
 		return reason

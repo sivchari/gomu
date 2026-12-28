@@ -16,7 +16,6 @@
 package schemata
 
 import (
-	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -150,6 +149,70 @@ func (nc nodeContext) ancestor(n int) ast.Node {
 	}
 
 	return nil
+}
+
+// headed returns the if, for, switch or type switch statement whose init
+// statement is the node of nc, with the labels around it, and the names of
+// those labels. It returns nil for any other node.
+func (nc nodeContext) headed() (ast.Stmt, []string) {
+	var stmt, init ast.Stmt
+
+	switch p := nc.parent().(type) {
+	case *ast.IfStmt:
+		stmt, init = p, p.Init
+	case *ast.ForStmt:
+		stmt, init = p, p.Init
+	case *ast.SwitchStmt:
+		stmt, init = p, p.Init
+	case *ast.TypeSwitchStmt:
+		stmt, init = p, p.Init
+	}
+
+	if init != nc.node {
+		return nil, nil
+	}
+
+	var labels []string
+
+	for n := 1; ; n++ {
+		labeled, ok := nc.ancestor(n).(*ast.LabeledStmt)
+		if !ok {
+			return stmt, labels
+		}
+
+		stmt = labeled
+		labels = append(labels, labeled.Label.Name)
+	}
+}
+
+// jumpedTo reports whether a goto statement of the outermost function that
+// contains the node names one of labels.
+func (nc nodeContext) jumpedTo(labels []string) bool {
+	if len(labels) == 0 {
+		return false
+	}
+
+	found := false
+
+	for _, parent := range nc.parents {
+		switch parent.(type) {
+		case *ast.FuncDecl, *ast.FuncLit:
+		default:
+			continue
+		}
+
+		ast.Inspect(parent, func(n ast.Node) bool {
+			if branch, ok := n.(*ast.BranchStmt); ok && branch.Tok == token.GOTO && slices.Contains(labels, branch.Label.Name) {
+				found = true
+			}
+
+			return !found
+		})
+
+		break
+	}
+
+	return found
 }
 
 // valuedFunc returns the body of the innermost function that contains the node
@@ -495,9 +558,7 @@ func (b *builder) assignIDs() int {
 	next := 1
 
 	for _, fi := range b.files {
-		slices.SortFunc(fi.sites, func(x, y *site) int {
-			return cmp.Or(x.start-y.start, y.end-x.end)
-		})
+		slices.SortFunc(fi.sites, outerFirst)
 
 		for _, s := range fi.sites {
 			for _, v := range s.members() {

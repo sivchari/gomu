@@ -263,7 +263,7 @@ type Part struct {
 // checks that together they leave nothing out.
 var Parts = map[string]Part{
 	"statements": {
-		Packages: []string{"app", "stmts"},
+		Packages: []string{"app", "stmts", "stmtsinit"},
 		Types: []string{
 			"arithmetic_assign", "arithmetic_binary", "arithmetic_incdec", "assignment_removal",
 			"boundary_value", "branch_condition", "conditional_binary", "empty_block",

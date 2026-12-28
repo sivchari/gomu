@@ -105,7 +105,7 @@ func Down(n int) (k int) {
 	return k + steps
 }
 
-// Init has a statement in the init of a loop, which stays as it is.
+// Init has a statement in the init of a loop.
 func Init(n int) (k int) {
 	steps := 0
 
@@ -221,11 +221,9 @@ func checkPostSites(t *testing.T, res ownBuildResult) {
 		}
 	}
 
-	// The init statement of a loop stays as it is: it may declare the variables
-	// of the loop, and a function literal would hide them.
 	line := lineOf(t, postSrc, "for k = n - 1; k < n; k++ {")
 
-	if reason, found := reasonAt(res.plan, res.inputs, line, "k", "<removed>"); !found || !strings.Contains(reason, "not a statement of a block") {
-		t.Errorf("the init statement of a loop: reason %q (found %v)", reason, found)
+	if reason, found := reasonAt(res.plan, res.inputs, line, "k", "<removed>"); !found || reason != "" {
+		t.Errorf("the init statement of a loop is built on its own: reason %q (found %v)", reason, found)
 	}
 }

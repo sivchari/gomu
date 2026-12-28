@@ -68,6 +68,13 @@ var (
 		name: "post_statements_go112", goMod: "module example.com/m\n\ngo 1.12\n", src: postSrc, tst: postTest,
 		types: statementTypes,
 	}
+	headerStatements = ownBuildFixture{
+		name: "header_statements", src: headerSrc, tst: headerTest, types: headerTypes,
+	}
+	headerStatementsOfAnOldModule = ownBuildFixture{
+		name: headerStatements.name, goMod: "module example.com/m\n\ngo 1.12\n", src: headerSrc, tst: headerTest,
+		types: headerTypes,
+	}
 	statementsAndLiterals = ownBuildFixture{
 		name: "statements_and_literals", src: stmtSrc, tst: stmtTest, types: stmtTypes,
 	}
@@ -207,9 +214,9 @@ func (f ownBuildFixture) recorded(t *testing.T, inputs []Input) map[int]ownBuild
 	return out
 }
 
-// checkOwnBuilds builds each compared mutant of f by itself, which must do what
-// is recorded. With -update it records what it does.
-func checkOwnBuilds(t *testing.T, f ownBuildFixture) {
+// checkOwnBuilds compares each individually built mutant with the record or
+// updates the record if regenerate is set.
+func checkOwnBuilds(t *testing.T, f ownBuildFixture, regenerate bool) {
 	t.Helper()
 
 	load := loadPackage
@@ -241,7 +248,7 @@ func checkOwnBuilds(t *testing.T, f ownBuildFixture) {
 
 	keys := ownBuildKeys(compared)
 
-	if *update {
+	if regenerate {
 		lines := make([]string, len(keys))
 		for i, key := range keys {
 			lines[i] = got[i].line(key)
@@ -269,40 +276,47 @@ func checkOwnBuilds(t *testing.T, f ownBuildFixture) {
 
 func TestOwnBuild_CaseValues(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, caseValues)
+	checkOwnBuilds(t, caseValues, *update)
 }
 
 func TestOwnBuild_ConstantExpressions(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, constExpressions)
+	checkOwnBuilds(t, constExpressions, *update)
 }
 
 func TestOwnBuild_MultiLineSites(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, multiLineSites)
+	checkOwnBuilds(t, multiLineSites, *update)
 }
 
 func TestOwnBuild_MinimalConstants(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, minimalConstants)
+	checkOwnBuilds(t, minimalConstants, *update)
+}
+
+func TestOwnBuild_HeaderStatements(t *testing.T) {
+	t.Parallel()
+
+	t.Run("current", func(t *testing.T) { checkOwnBuilds(t, headerStatements, *update) })
+	t.Run("go1.12", func(t *testing.T) { checkOwnBuilds(t, headerStatementsOfAnOldModule, false) })
 }
 
 func TestOwnBuild_PostStatements(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, postStatements)
+	checkOwnBuilds(t, postStatements, *update)
 }
 
 func TestOwnBuild_PostStatementsOfAnOldModule(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, postStatementsOfAnOldModule)
+	checkOwnBuilds(t, postStatementsOfAnOldModule, *update)
 }
 
 func TestOwnBuild_StatementsAndLiterals(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, statementsAndLiterals)
+	checkOwnBuilds(t, statementsAndLiterals, *update)
 }
 
 func TestOwnBuild_SwitchBodies(t *testing.T) {
 	t.Parallel()
-	checkOwnBuilds(t, switchBodies)
+	checkOwnBuilds(t, switchBodies, *update)
 }

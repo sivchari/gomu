@@ -341,11 +341,12 @@ testdata/
   and in order; `&&` and `||` stay short-circuit. Every mutator is switched at run time where it can be: operators and
   conditions, removed statements and blocks (a removed statement runs only while its mutant is off, a removed function or
   loop body is left by a `return` or `continue`, a removed case body by a `break`), and replaced literals and results
-  (`string_literal`, `boundary_value`, `return`). What stays built one mutant at a time as before: constant expressions
-  and literals that have to be constant (constant and array declarations, case values, struct tags, array indexes), the
-  init and post statement of `for`, the init of `if` and `switch`, the body of a `switch` or `select` as a whole,
-  operands whose type cannot be written or inferred, and code that calls `recover`. A rewritten site that does not
-  type-check is dropped back to that path, and so is a package whose rewritten form does not build. The mutants built
+  (`string_literal`, `boundary_value`, `return`). This also covers mutations of simple statements in `if`, `for`, and
+  `switch` headers. A mutant stays in a separate build when it requires a constant expression (such as an array length,
+  case value, struct tag, or array index), an init statement after a `goto` label, or code that calls `recover`. Other
+  examples include operands whose type cannot be written or inferred and mutations of whole `switch` or `select` bodies
+  where labels or declarations prevent rewriting. A rewritten site that does not type-check is dropped back to that path,
+  and so is a package whose rewritten form does not build. The mutants built
   on their own are written by replacing only the code they change, so their line numbers do not move either.
 - **The tests that reach a mutant judge it first (`--select-tests`, the default).** With the `schemata` engine
   the test binary of a package is first run once with all its tests and `GOMU_RECORD=<nonce>:<file>` set (a `Test`
