@@ -145,9 +145,6 @@ type Stats struct {
 	RecordedEach int
 	// NotCovered is the number of mutants no test runs.
 	NotCovered int
-	// Unchanged is the number of mutants that survive without a run: their
-	// expression had the original's value every time the tests ran it.
-	Unchanged int
 	// Restored is the number of test processes that left the copy of the
 	// module they ran in changed.
 	Restored int
@@ -167,7 +164,6 @@ type Fallback struct {
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
 	selected, selectionFailures, notCovered, recordedEach, killerFirst, restored, quickFirst    atomic.Int64
-	unchanged                                                                                   atomic.Int64
 
 	phases [numPhases]phaseCounter
 
@@ -204,7 +200,6 @@ func (e *Engine) Stats() Stats {
 		Selected:          int(e.stats.selected.Load()),
 		SelectionFailures: int(e.stats.selectionFailures.Load()),
 		NotCovered:        int(e.stats.notCovered.Load()),
-		Unchanged:         int(e.stats.unchanged.Load()),
 		RecordedEach:      int(e.stats.recordedEach.Load()),
 		KillerFirst:       int(e.stats.killerFirst.Load()),
 		QuickFirst:        int(e.stats.quickFirst.Load()),
@@ -366,8 +361,6 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 			e.warnf("Note: every test runs for each mutant: %s\n", reason)
 		}
 
-		r.comparing = r.selecting && e.comparesValues(ctx)
-
 		r.scheduleSchemata()
 	}
 
@@ -410,9 +403,6 @@ type run struct {
 	ownTimeout  bool
 	// selecting is set when the tests a mutant runs against are chosen.
 	selecting bool
-	// comparing is set when the recording run compares values too (see
-	// Engine.comparesValues).
-	comparing bool
 	nextStage atomic.Int64
 	reportMu  sync.Mutex
 }
@@ -427,21 +417,6 @@ func (r *run) finish(i int, result mutation.Result) {
 		r.onResult(i, result)
 		r.reportMu.Unlock()
 	}
-}
-
-// comparesValues reports whether the values one run of the tests sees say what
-// another sees: not with -shuffle, which runs them in another order, and not
-// with -race, which would report what only a comparison reads. GOFLAGS gives
-// the go command flags as well.
-func (e *Engine) comparesValues(ctx context.Context) bool {
-	out, err := e.goCommand(ctx, "", []string{"env", "GOFLAGS"}).Output()
-	flags := slices.Clone(e.testArgs)
-
-	for _, flag := range strings.Fields(string(out)) {
-		flags = append(flags, strings.Trim(flag, `'"`))
-	}
-
-	return err == nil && !buildflags.HasTestFlag(flags, "race") && !buildflags.HasTestFlag(flags, "shuffle")
 }
 
 // scheduleOverlayBecause is scheduleOverlay for a run that was meant to switch
@@ -818,20 +793,7 @@ func (r *run) build(g *pkgRun) {
 	// next runs the mutants once the baseline is known. A package whose
 	// rewritten form fails its tests while the original passes them has its
 	// mutants built one by one.
-	var next func(mutation.Result)
-
-	start := func() {
-		switch {
-		case plan == nil || plan.noTests:
-			r.dispatch(g, plan, planErr, viable, other, reasons)
-		case r.selecting:
-			r.baselineAndRecord(g, plan, next)
-		default:
-			next(r.baseline(g, plan))
-		}
-	}
-
-	next = func(base mutation.Result) {
+	next := func(base mutation.Result) {
 		if base.Status != mutation.StatusSurvived {
 			r.e.explainBuild(g.dir)
 		}
@@ -843,20 +805,19 @@ func (r *run) build(g *pkgRun) {
 			// Every mutant of the package has been reported, and nothing is
 			// left to run.
 			_ = os.RemoveAll(g.stageDir)
-		case len(plan.rewritten.Compared) > 0:
-			// The function literals of the comparisons rename those of the
-			// program, which a test may check: it is built once more without.
-			_ = os.RemoveAll(g.stageDir)
-			g.baselineFailed.Store(false)
-			plan, planErr = r.plan(g, viable, schemata.WithoutValues())
-
-			start()
 		default:
 			r.dispatch(g, nil, "the tests do not pass with the mutants switched in", viable, other, reasons)
 		}
 	}
 
-	start()
+	switch {
+	case plan == nil || plan.noTests:
+		r.dispatch(g, plan, planErr, viable, other, reasons)
+	case r.selecting:
+		r.baselineAndRecord(g, plan, next)
+	default:
+		next(r.baseline(g, plan))
+	}
 }
 
 // warnOutdated says, once a run, that this build of gomu is too old to
@@ -1042,15 +1003,8 @@ func (r *run) switched(g *pkgRun, plan *builtPlan) []switched {
 			continue
 		}
 
-		i, key := g.members[k], plan.rewritten.Key[k]
-		m := switched{i: i, id: id, key: key}
-
-		// One that survives without a run costs nothing.
-		if !r.unchanged(plan, i, id) {
-			m.cost = expectedCost(plan, key)
-		}
-
-		out = append(out, m)
+		key := plan.rewritten.Key[k]
+		out = append(out, switched{i: g.members[k], id: id, key: key, cost: expectedCost(plan, key)})
 	}
 
 	return out
@@ -1098,10 +1052,6 @@ type builtPlan struct {
 	// sel says which tests run the code of each mutant; nil runs all of them
 	// for every mutant.
 	sel *selection
-	// unchanged holds the GOMU_ACTIVE values of the mutants that no run of all
-	// tests could tell from the original (see builtPlan.noteUnchanged); nil
-	// until such a run has passed.
-	unchanged map[int]bool
 	// limit is how long a run with a mutant may take, from the time the
 	// package's tests take without one.
 	limit time.Duration
@@ -1134,7 +1084,7 @@ const minMutantLimit = 2 * time.Second
 // plan rewrites and builds the package of g for the members viable. It returns
 // nil when the package cannot be handled this way, in which case its mutants
 // are run one by one, together with the reason.
-func (r *run) plan(g *pkgRun, viable []int, opts ...schemata.Option) (*builtPlan, string) {
+func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 	if len(viable) == 0 {
 		return nil, ""
 	}
@@ -1144,10 +1094,7 @@ func (r *run) plan(g *pkgRun, viable []int, opts ...schemata.Option) (*builtPlan
 		return nil, "the package cannot be rewritten: " + err.Error()
 	}
 
-	if !r.comparing {
-		opts = append(opts, schemata.WithoutValues())
-	}
-
+	var opts []schemata.Option
 	if tests, tracked := r.e.tracked[g.dir]; tracked && r.selecting {
 		opts = append(opts, schemata.WithFunctions(tests))
 	}

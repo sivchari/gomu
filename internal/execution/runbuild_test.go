@@ -18,8 +18,8 @@ import (
 // what run.build decides cannot be reached without a test binary of it.
 
 // runBuilt runs the one mutant with two workers, which keeps the first runs of
-// the package apart. It stops a run that builds the package a third time, or
-// keeps running its baseline, since such a run would never end.
+// the package apart. It stops a run that builds the package again, or keeps
+// running its baseline, since such a run would never end.
 func runBuilt(t *testing.T, e *Engine, mutants []mutation.Mutant) mutation.Result {
 	t.Helper()
 
@@ -38,7 +38,7 @@ func runBuilt(t *testing.T, e *Engine, mutants []mutation.Mutant) mutation.Resul
 				return
 			case <-tick.C:
 				// A run that ends starts a handful of baselines at most.
-				if s := e.Stats(); s.Builds > 2 || s.Phases[PhaseBaseline].Processes > 20 {
+				if s := e.Stats(); s.Builds > 1 || s.Phases[PhaseBaseline].Processes > 20 {
 					cancel()
 				}
 			}
@@ -61,52 +61,6 @@ func noStageLeft(t *testing.T, e *Engine) {
 	left, err := filepath.Glob(filepath.Join(e.overlay.baseDir, "pkg_*"))
 	if err != nil || len(left) != 0 {
 		t.Errorf("left behind: %v, %v", left, err)
-	}
-}
-
-// TestBuild_NamesThatComparisonsChange_BuiltAgainWithout has a test that checks
-// the name of a function literal, which the comparisons of values change. The
-// values are compared only where the recording of a selection can say something.
-func TestBuild_NamesThatComparisonsChange_BuiltAgainWithout(t *testing.T) {
-	t.Parallel()
-
-	bc, mutants := module(t, map[string]string{"a.go": namesSrc, "a_test.go": namesTest}, "a.go")
-	// Its values are compared where the literal that follows is renamed.
-	i := mutantAt(t, mutants, namesSrc, "if limit", ">", "!=")
-
-	tests := map[string]struct {
-		everyTest bool // no selection
-		args      []string
-		builds    int
-	}{
-		"compared":             {builds: 2},
-		"shuffled":             {args: []string{"-shuffle=1"}, builds: 1},
-		"every test":           {everyTest: true, builds: 1},
-		"every test, shuffled": {everyTest: true, args: []string{"-shuffle=1"}, builds: 1},
-	}
-
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			e := engineFor(t, bc, ModeSchemata, tt.args...)
-			e.SetTestSelection(!tt.everyTest)
-
-			got := runBuilt(t, e, mutants[i:i+1])
-
-			stats := e.Stats()
-			if got.Status != mutation.StatusKilled || stats.Builds != tt.builds || stats.Switched != 1 || stats.Overlaid != 0 {
-				t.Errorf("%s (%s); built %d times, %d switched, %d on their own; want killed, switched after %d builds",
-					got.Status, got.Error, stats.Builds, stats.Switched, stats.Overlaid, tt.builds)
-			}
-
-			// The package that is built again has its tests selected anew.
-			if want := !tt.everyTest; (stats.Selected == 1) != want {
-				t.Errorf("%d packages selected, want selection %v", stats.Selected, want)
-			}
-
-			noStageLeft(t, e)
-		})
 	}
 }
 
@@ -138,8 +92,8 @@ func TestUnswitched(t *testing.T) {
 	got := runBuilt(t, e, mutants[i:i+1])
 
 	stats := e.Stats()
-	if got.Status != mutation.StatusKilled || stats.Overlaid != 1 || stats.Builds != 2 {
-		t.Fatalf("%s (%s); built %d times, %d on their own; want killed on its own after a second build",
+	if got.Status != mutation.StatusKilled || stats.Overlaid != 1 || stats.Builds != 1 {
+		t.Fatalf("%s (%s); built %d times, %d on their own; want killed on its own after one build of all",
 			got.Status, got.Error, stats.Builds, stats.Overlaid)
 	}
 

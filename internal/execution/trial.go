@@ -143,11 +143,9 @@ func (r *run) runTrial(g *pkgRun, plan *builtPlan) (mutation.Result, bool) {
 	read += time.Since(start)
 	plan.trial = &trial{budget: pool.checkTime(time.Duration(base.ExecutionTime)*time.Millisecond, read, r.workers)}
 
-	// A recording that stopped itself, or did not go as the baseline did, says
-	// nothing here (see recorder.together).
+	// A recording that did not go as the baseline did says nothing here (see
+	// recorder.together).
 	if allAlike(base, []mutation.Result{recorded}) {
-		plan.noteUnchanged(file, recorded)
-
 		if names, reason := rc.list(); reason == "" && len(names) > 0 {
 			plan.sel, _ = rc.read(names, file, recorded)
 		}
@@ -300,7 +298,7 @@ func (r *run) cheap(g *pkgRun, plan *builtPlan) bool {
 		}
 
 		key := plan.rewritten.Key[k]
-		if len(plan.sel.passes[key]) > 0 && !r.unchanged(plan, g.members[k], plan.ids[k]) {
+		if len(plan.sel.passes[key]) > 0 {
 			own := plan.sel.startup + time.Duration(expectedCost(plan, key))*time.Millisecond
 			// One that alone outlasts the check keeps the others waiting.
 			if own > plan.trial.budget {
