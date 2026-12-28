@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sivchari/gomu/internal/mutation"
 )
@@ -103,6 +104,23 @@ func unreliableRun(t *testing.T, mode Mode, fails string, args ...string) ([]mut
 	}
 
 	return results, mutants, e
+}
+
+func TestOriginalDuration_IncludesBuildWhenAnUnreliableTestFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	e := &Engine{seen: make(map[string]*seen)}
+	e.observe(dir, mutation.Result{Status: mutation.StatusSurvived, Output: "--- PASS: TestFlaky (0.00s)\n", ExecutionTime: 500}, true)
+
+	for _, tt := range []struct{ original, want int64 }{{800, 800}, {300, 500}} {
+		base := mutation.Result{Status: mutation.StatusKilled, Output: "--- FAIL: TestFlaky (0.00s)\n", ExecutionTime: tt.original}
+		e.observeOriginal(dir, base)
+
+		if took, ok := e.originalDuration(dir, base); !ok || took != time.Duration(tt.want)*time.Millisecond {
+			t.Errorf("original took %dms including build: got %v, %v, want %dms, true", tt.original, took, ok, tt.want)
+		}
+	}
 }
 
 // TestUnreliable_ATestThatAlsoPassesWithoutAMutantIsLeftOut checks that a test

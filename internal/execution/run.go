@@ -502,14 +502,10 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	base, original := r.runOriginal(g, stage)
 	r.e.observeOriginal(g.dir, base)
 
-	took, unreliable := r.e.passedElsewhere(g.dir, base)
+	took, ok := r.e.originalDuration(g.dir, base)
 
 	switch {
-	case base.Status == mutation.StatusSurvived, unreliable:
-		if !unreliable {
-			took = time.Duration(base.ExecutionTime) * time.Millisecond
-		}
-
+	case ok:
 		g.goLimit = r.limit(took)
 		r.e.MarkPassed(g.dir)
 
