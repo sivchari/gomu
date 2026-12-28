@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sivchari/gomu/internal/analysis"
 )
 
 // A mutant switched on in the one build must make the tests print what they
@@ -43,6 +45,9 @@ type ownBuildFixture struct {
 	skip string
 	// types are the kinds compared; nil compares every kind.
 	types map[string]bool
+	// withoutLineDirectives contains expected output for own builds where an
+	// older compiler cannot accept a line directive before a loop.
+	withoutLineDirectives string
 }
 
 var (
@@ -73,7 +78,7 @@ var (
 	}
 	headerStatementsOfAnOldModule = ownBuildFixture{
 		name: headerStatements.name, goMod: "module example.com/m\n\ngo 1.12\n", src: headerSrc, tst: headerTest,
-		types: headerTypes,
+		types: headerTypes, withoutLineDirectives: "header_statements_without_line_directives.txt",
 	}
 	statementsAndLiterals = ownBuildFixture{
 		name: "statements_and_literals", src: stmtSrc, tst: stmtTest, types: stmtTypes,
@@ -160,15 +165,13 @@ func ownBuildKeys(inputs []Input) []string {
 	return keys
 }
 
-// recorded returns, by Input.Index, what each compared mutant of inputs did when
-// built by itself. It fails the test when a mutant has no record, or a record
-// has no mutant.
-func (f ownBuildFixture) recorded(t *testing.T, inputs []Input) map[int]ownBuild {
+// readOwnBuilds reads expected outcomes keyed by the mutant's position and change.
+func readOwnBuilds(t *testing.T, path string) map[string]ownBuild {
 	t.Helper()
 
-	data, err := os.ReadFile(f.path())
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("read the records (create them with -run '^TestOwnBuild_' -update): %v", err)
+		t.Fatalf("read %s (see -run '^TestOwnBuild_' -update): %v", path, err)
 	}
 
 	byKey := map[string]ownBuild{}
@@ -183,10 +186,28 @@ func (f ownBuildFixture) recorded(t *testing.T, inputs []Input) map[int]ownBuild
 
 		printed, err := strconv.Unquote(quoted)
 		if _, twice := byKey[key]; err != nil || twice || status != recordPass && status != recordFail && status != recordNoBuild {
-			t.Fatalf("%s: bad or repeated line %q", f.path(), line)
+			t.Fatalf("%s: bad or repeated line %q", path, line)
 		}
 
 		byKey[key] = ownBuild{result: result{lines: printed, ok: status == recordPass}, built: status != recordNoBuild}
+	}
+
+	return byKey
+}
+
+// recorded returns the expected outcome of every compared mutant by Input.Index.
+func (f ownBuildFixture) recorded(t *testing.T, inputs []Input, overrides string) map[int]ownBuild {
+	t.Helper()
+
+	byKey := readOwnBuilds(t, f.path())
+	if overrides != "" {
+		for key, b := range readOwnBuilds(t, overrides) {
+			if _, ok := byKey[key]; !ok {
+				t.Fatalf("%s: override has no record for %s", overrides, key)
+			}
+
+			byKey[key] = b
+		}
 	}
 
 	compared := f.compared(t, inputs)
@@ -224,7 +245,7 @@ func checkOwnBuilds(t *testing.T, f ownBuildFixture, regenerate bool) {
 		load = loadMinimalPackage
 	}
 
-	_, dir, inputs := load(t, f.files())
+	pkg, dir, inputs := load(t, f.files())
 	compared := f.compared(t, inputs)
 	got := make([]ownBuild, len(compared))
 
@@ -265,7 +286,12 @@ func checkOwnBuilds(t *testing.T, f ownBuildFixture, regenerate bool) {
 		return
 	}
 
-	want := f.recorded(t, inputs)
+	var overrides string
+	if f.withoutLineDirectives != "" && !analysis.LineDirectivesKeepLoopVars(pkg.Compiler) {
+		overrides = filepath.Join("testdata", "ownbuild", f.withoutLineDirectives)
+	}
+
+	want := f.recorded(t, inputs, overrides)
 
 	for i, key := range keys {
 		if now, then := got[i].line(key), want[compared[i].Index].line(key); now != then {

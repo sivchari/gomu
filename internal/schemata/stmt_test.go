@@ -374,7 +374,7 @@ func compareWithOwnBuilds(t *testing.T, f ownBuildFixture) ownBuildResult {
 func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, plan *Plan) ownBuildResult {
 	t.Helper()
 
-	recorded := f.recorded(t, inputs)
+	recorded := f.recorded(t, inputs, "")
 
 	install(t, plan)
 
