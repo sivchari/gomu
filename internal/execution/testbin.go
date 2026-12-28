@@ -27,7 +27,7 @@ type binaryRun struct {
 	// bin is the test binary and dir the package directory it runs in, as
 	// "go test" would run it.
 	bin, dir string
-	// args are the test binary's flags, without -test.timeout.
+	// args are the test binary's flags, including any user-supplied timeout.
 	args []string
 	// command is what the flags of the run ask beyond args: -exec, -json and
 	// the arguments of the tests' own (see buildflags.TestRun).
@@ -38,12 +38,6 @@ type binaryRun struct {
 	record string
 	// timeout limits the run; zero means no limit.
 	timeout time.Duration
-	// ownTimeout is set when the user's flags already carry -timeout.
-	ownTimeout bool
-	// deadline passes timeout on as -test.timeout, for tests that ask
-	// t.Deadline for it. The timer of the flag keeps the runtime from seeing a
-	// deadlock, so the other runs are only killed at the limit.
-	deadline bool
 	// memory bounds what the Go runtime of the process may hold, in bytes;
 	// zero sets no bound.
 	memory int64
@@ -99,12 +93,10 @@ func (o outcome) result() mutation.Result {
 	return res
 }
 
-// execute runs b, a run of the tests of the package in dir, as "go test" would
-// under the flags of the run, and judges it.
-func (e *Engine) execute(ctx context.Context, dir string, b binaryRun) mutation.Result {
+// execute runs b under the flags of the run and judges it.
+func (e *Engine) execute(ctx context.Context, b binaryRun) mutation.Result {
 	b.command = e.testRun()
-	b.protectGitIndex, b.temp, b.deadline = e.protectGitIndex, &e.temp, e.readsDeadline(dir)
-	b.ownTimeout = buildflags.HasTestFlag(e.testFlags(), "timeout")
+	b.protectGitIndex, b.temp = e.protectGitIndex, &e.temp
 
 	return runTestBinary(ctx, b).result()
 }
@@ -161,7 +153,7 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 
 	// As with "go test", the deadline tests see is the limit itself, which for a
 	// mutant is shorter than the package's, since its run is ended there.
-	flagged := limit > 0 && run.deadline && !run.ownTimeout
+	flagged := limit > 0 && !buildflags.HasTestFlag(run.args, "timeout")
 	if flagged {
 		args = append(args, "-test.timeout="+limit.String())
 	}
@@ -170,14 +162,9 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 
 	if limit > 0 {
 		// A binary with a timeout of its own reports it by itself first.
-		kill := limit
-		if flagged || run.ownTimeout {
-			kill += timeoutGrace
-		}
-
 		var cancel context.CancelFunc
 
-		runCtx, cancel = context.WithTimeout(ctx, kill)
+		runCtx, cancel = context.WithTimeout(ctx, limit+timeoutGrace)
 		defer cancel()
 	}
 
@@ -206,10 +193,6 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 		cmd.Env = append(cmd.Env, memoryEnv+"="+strconv.FormatInt(run.memory, 10))
 	}
 
-	if limit > 0 {
-		cmd.Env = append(cmd.Env, cpuBound(limit))
-	}
-
 	isolate(cmd)
 
 	start := time.Now()
@@ -226,16 +209,15 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 		o.exit = cmd.ProcessState.ExitCode()
 	}
 
+	// test2json reports every nonzero exit of the test binary as a failure.
+	crashed := o.exit == runtimeExitCode || run.command.JSON && err != nil
+
 	switch {
 	case ctx.Err() != nil:
 		o.why = errInterrupted
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
-		flagged && strings.Contains(output, "panic: test timed out after"):
+		flagged && crashed && strings.Contains(output, "panic: test timed out after"):
 		o.kind, o.why, o.output = outcomeTimedOut, errTimedOut, ""
-	case o.exit == runtimeExitCode && deadlocked(output):
-		// Nothing could ever wake the tests, which the timeout would have
-		// found out much later. The output says where each goroutine waits.
-		o.kind, o.why = outcomeTimedOut, errDeadlock
 	case err != nil && overMemory(output):
 		o.kind, o.why, o.output = outcomeTimedOut, ErrorMemoryLimit, ""
 	case o.exit == schemata.LoopExitCode && strings.Contains(output, schemata.LoopMessage):
@@ -264,19 +246,9 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 // errTimedOut is the Error of a result whose tests ran out of time.
 const errTimedOut = "Test execution timed out"
 
-// errDeadlock is the Error of a result, of status TIMED_OUT, whose goroutines
-// were all asleep.
-const errDeadlock = "Test execution deadlocked"
-
 // runtimeExitCode is the status a Go program ends with when its runtime gives
 // up on it. A test that fails ends with 1.
 const runtimeExitCode = 2
-
-// deadlocked reports whether a line of output is the runtime's report of a
-// deadlock.
-func deadlocked(output string) bool {
-	return strings.Contains("\n"+output, "\nfatal error: all goroutines are asleep - deadlock!\n")
-}
 
 // errNoTestRan is the Error of a result whose flags selected no test.
 const errNoTestRan = "no test ran"
@@ -317,7 +289,7 @@ func testEnv(dir, active, record string) []string {
 // must be spelled the way the caller spelled dir.
 func cleanEnv(dir string) []string {
 	env := os.Environ()
-	for _, name := range []string{schemata.EnvVar, schemata.EnvRecord, memoryEnv, cpuEnv, "PWD"} {
+	for _, name := range []string{schemata.EnvVar, schemata.EnvRecord, memoryEnv, "PWD"} {
 		env = withoutEnv(env, name)
 	}
 

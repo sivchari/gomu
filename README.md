@@ -303,12 +303,9 @@ allowed. Only flags may follow `--`: name packages before it.
 
 The test flags of `GOFLAGS`, such as `-short`, apply to every test run, as under `go test`.
 
-gomu's own time limit (see `--timeout`) still applies on top of any `-timeout`
-forwarded after `--`. Unless you forward a `-timeout`, a test binary gets none: gomu kills it at
-its limit, and the timer of a test timeout would keep the Go runtime from noticing a deadlock. A
-package whose tests may ask for `t.Deadline` (they, or the packages of the module they import,
-name a `Deadline` method where a `*testing.T` could reach it, or they use `testscript` or
-`scripttest`) still gets one.
+gomu passes the time limit to the test binary as `-test.timeout`. If you forward
+`-timeout` after `--`, the binary uses that value. In either case, gomu also
+enforces its own time limit (see `--timeout`) if the process does not exit.
 
 With the default `schemata` engine the forwarded test flags are handed to the compiled test binary
 as `-test.*` flags (`-run X` becomes `-test.run=X`, `-shuffle on` a fixed seed). A flag that a test
@@ -405,16 +402,8 @@ testdata/
 - **Timeouts and Ctrl-C leave nothing behind.** Test processes run in their own process group; at the time limit and on
   SIGINT, SIGTERM or SIGHUP (unless gomu was started ignoring it, as by `nohup`) the group is killed with `SIGKILL`,
   children included (on Windows, with `taskkill /T`). A second signal ends gomu at once. A process that leaves the group
-  (`setsid`) is not reached. A gomu that is itself killed with `SIGKILL` can do none of this: on macOS and Windows it
-  leaves a looping test running. On Linux a test binary with the memory watcher also limits its own CPU time
-  (`RLIMIT_CPU`), to the time limit (plus 10s) on every CPU, so the kernel ends a test left looping, after seconds to
-  hours of CPU time depending on the limit. A test that sleeps or waits uses none and stays. Tests cannot raise this
-  limit.
-- **A deadlock ends at once.** A mutant that removes an `Unlock`, a send or a `close` often leaves every goroutine
-  asleep. The Go runtime says so and the run ends, long before its limit; the mutant is `TIMED_OUT`, as it would have
-  been there, with `Test execution deadlocked` as its error. A deadlock the runtime cannot see (a timer is set, a
-  goroutine waits for a signal, the network or a child process, the tests ask for `t.Deadline`, or you forward a
-  `-timeout`) ends at the limit.
+  (`setsid`) is not reached. If gomu itself receives `SIGKILL`, it cannot
+  stop its children. A looping test may keep running.
 - **Temporary files go with the run.** A killed test cannot remove its `t.TempDir()`, so each test process gets a new
   temporary directory (`TMPDIR`; `TMP` and `TEMP` on Windows) that is removed with everything in it when the process
   ends. It is made inside your temporary directory, except that `/tmp` stands in for the long per-user one of macOS.

@@ -59,9 +59,6 @@ type Engine struct {
 	// memory maps a package directory to the int64 bound on the memory of the
 	// runs of its mutants, which its baseline finds (see measureMemory).
 	memory sync.Map
-	// deadlines maps a package directory to whether its tests may ask for
-	// their deadline (see readsDeadline).
-	deadlines sync.Map
 
 	// checked maps each package directory whose tests have run on the original
 	// code to why they did not pass, or to nil.
@@ -284,15 +281,9 @@ func (e *Engine) checkCompilation(ctx context.Context, mutCtx *MutationContext) 
 	return fmt.Errorf("compilation error: %s", string(output))
 }
 
-const (
-	// killDelay bounds how long Wait lingers on a pipe that a surviving
-	// descendant still holds open after a command was killed.
-	killDelay = 5 * time.Second
-
-	// testTimeoutMargin is added to the limit of a run to form the CPU time its
-	// process may take, so that the run is killed at the limit first.
-	testTimeoutMargin = 10 * time.Second
-)
+// killDelay bounds how long Wait lingers on a pipe that a surviving
+// descendant still holds open after a command was killed.
+const killDelay = 5 * time.Second
 
 // errInterrupted is the Error of a result whose run was cut short because the
 // run as a whole was cancelled.
@@ -330,7 +321,7 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 		result = e.inPackage(dir, func(at string) mutation.Result {
 			defer e.timing.Start("overlay mutant")()
 
-			return e.execute(parent, dir, binaryRun{
+			return e.execute(parent, binaryRun{
 				bin:     bin,
 				dir:     at,
 				args:    e.leaveOut(dir, e.testRun().Flags),

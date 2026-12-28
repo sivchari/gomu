@@ -77,6 +77,9 @@ func TestRunTestBinary_Status(t *testing.T) {
 		output string
 	}{
 		{"success survives", "echo ok", outcomePassed, mutation.StatusSurvived, "ok"},
+		{"timeout", "echo 'panic: test timed out after 30s'; exit 2", outcomeTimedOut, mutation.StatusTimedOut, ""},
+		{"timeout in passing output", "echo 'panic: test timed out after 30s'", outcomePassed, mutation.StatusSurvived, "timed out"},
+		{"timeout in failing output", "echo 'panic: test timed out after 30s'; exit 1", outcomeFailed, mutation.StatusKilled, "timed out"},
 		{"failing test kills", "echo FAIL; exit 1", outcomeFailed, mutation.StatusKilled, "FAIL"},
 		{"a crash kills", "echo panic: boom; exit 2", outcomeFailed, mutation.StatusKilled, "panic: boom"},
 		{"killed from outside", "kill -KILL $$", outcomeInconclusive, mutation.StatusError, ""},
@@ -92,7 +95,7 @@ func TestRunTestBinary_Status(t *testing.T) {
 		{"a loop", "echo '" + schemata.LoopMessage + "'; exit " + strconv.Itoa(schemata.LoopExitCode), outcomeTimedOut, mutation.StatusTimedOut, ""},
 		{"a test that prints of a loop and fails", "echo '" + schemata.LoopMessage + "'; exit 1", outcomeFailed, mutation.StatusKilled, "gomu"},
 	}
-	limits := map[string]string{"memory": ErrorMemoryLimit, "a loop": "The mutated code ran in a loop"}
+	limits := map[string]string{"memory": ErrorMemoryLimit, "a loop": "The mutated code ran in a loop", "timeout": errTimedOut}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -142,23 +145,13 @@ func TestTestRun_BinaryOfAnotherSystem(t *testing.T) {
 
 // TestExecute_TestTimeout checks which -test.timeout the runs of a package get.
 func TestExecute_TestTimeout(t *testing.T) {
-	plain := newTestModule(t, map[string]string{"a.go": "package a\n"})
-	// The tests of asking ask for their deadline.
-	asking := newTestModule(t, map[string]string{
-		"a.go":      "package a\n",
-		"a_test.go": "package a\n\nimport \"testing\"\n\nfunc TestDeadline(t *testing.T) { _, _ = t.Deadline() }\n",
-	})
-
 	tests := []struct {
 		name     string
-		dir      string
 		testArgs []string
 		want     string
 	}{
-		{"none, so that a deadlock is seen", plain, nil, ""},
-		{"the limit for tests that ask", asking, nil, "-test.timeout=5m0s"},
-		{"the user's own", plain, []string{"-timeout=2m"}, "-test.timeout=2m"},
-		{"the user's own for tests that ask", asking, []string{"-timeout=2m"}, "-test.timeout=2m"},
+		{"the run's limit", nil, "-test.timeout=5m0s"},
+		{"the user's own", []string{"-timeout=2m"}, "-test.timeout=2m"},
 	}
 
 	for _, tt := range tests {
@@ -172,14 +165,14 @@ func TestExecute_TestTimeout(t *testing.T) {
 
 			e.SetTestArgs(tt.testArgs)
 
-			res := e.execute(context.Background(), tt.dir, binaryRun{
+			res := e.execute(context.Background(), binaryRun{
 				bin:     script(t, `echo "$@"`),
 				dir:     t.TempDir(),
 				args:    e.testRun().Flags,
 				timeout: 5 * time.Minute,
 			})
 
-			if want := min(len(tt.want), 1); strings.Count(res.Output, "-test.timeout") != want || !strings.Contains(res.Output, tt.want) {
+			if strings.Count(res.Output, "-test.timeout") != 1 || !strings.Contains(res.Output, tt.want) {
 				t.Errorf("arguments = %q, want %q", res.Output, tt.want)
 			}
 		})
@@ -233,55 +226,12 @@ func TestRunTestBinary_RunsInThePackageDirectory(t *testing.T) {
 	}
 }
 
-func TestRunTestBinary_TestTimeoutFlag(t *testing.T) {
-	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, deadline: true, args: []string{"-test.run=X"}}).result()
-	if !strings.Contains(got.Output, "-test.paniconexit0") || !strings.Contains(got.Output, "-test.failfast") || !strings.Contains(got.Output, "-test.run=X") || !strings.Contains(got.Output, "-test.timeout=1m0s") {
-		t.Errorf("arguments = %q", got.Output)
-	}
-
-	// Without tests that ask for their deadline, the timer of the flag would
-	// only keep the runtime from seeing a deadlock.
-	got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, args: []string{"-test.run=X"}}).result()
-	if strings.Contains(got.Output, "-test.timeout") {
-		t.Errorf("arguments = %q, want no timeout", got.Output)
-	}
-
-	for _, deadline := range []bool{false, true} {
-		got = runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, deadline: deadline, ownTimeout: true, args: []string{"-test.timeout=1m"}}).result()
-		if strings.Count(got.Output, "-test.timeout") != 1 {
-			t.Errorf("a timeout of the user's must not be doubled: %q", got.Output)
+func TestRunTestBinary_Flags(t *testing.T) {
+	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, args: []string{"-test.run=X"}}).result()
+	for _, flag := range []string{"-test.paniconexit0", "-test.failfast", "-test.run=X", "-test.timeout=1m0s"} {
+		if !strings.Contains(got.Output, flag) {
+			t.Errorf("arguments = %q, want %s", got.Output, flag)
 		}
-	}
-}
-
-// TestRunTestBinary_Deadlock checks that only the runtime's own report of a
-// deadlock is taken for one.
-func TestRunTestBinary_Deadlock(t *testing.T) {
-	const report = "fatal error: all goroutines are asleep - deadlock!"
-
-	tests := []struct {
-		name, script string
-		status       mutation.Status
-		err          string
-	}{
-		{"the runtime gives up", `printf '` + report + `\n\ngoroutine 1 [chan receive]:\n' >&2; exit 2`, mutation.StatusTimedOut, errDeadlock},
-		{"after other output", `echo running; echo '` + report + `'; exit 2`, mutation.StatusTimedOut, errDeadlock},
-		{"a test that prints it and fails", `echo '` + report + `'; exit 1`, mutation.StatusKilled, ""},
-		{"a panic that quotes it", `echo 'panic: ` + report + `'; exit 2`, mutation.StatusKilled, ""},
-		{"a test that prints it and passes", `echo '` + report + `'`, mutation.StatusSurvived, ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := runTestBinary(context.Background(), binaryRun{bin: script(t, tt.script), dir: t.TempDir(), timeout: time.Minute}).result()
-			if got.Status != tt.status || got.Error != tt.err {
-				t.Errorf("status %s, error %q; want %s, %q", got.Status, got.Error, tt.status, tt.err)
-			}
-
-			if !strings.Contains(got.Output, report) {
-				t.Errorf("the output is lost: %q", got.Output)
-			}
-		})
 	}
 }
 
