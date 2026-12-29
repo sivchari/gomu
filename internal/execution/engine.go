@@ -44,8 +44,6 @@ type Engine struct {
 	note            io.Writer
 	warnMu          sync.Mutex
 	stats           statsCounters
-	// selectTests makes the tests that run the code of a mutant run first.
-	selectTests bool
 	// tracked maps a package directory to its test files; the functions of
 	// these packages are recorded.
 	tracked map[string][]string
@@ -66,7 +64,6 @@ type Engine struct {
 	// reads holds what the passing runs of the tests of packages read (see
 	// Reads).
 	reads   map[string]analysis.TestReads
-	seen    map[string]*seen // by package directory, guarded by checkMu
 	checkMu sync.Mutex
 
 	// overlayRun runs one mutant through its own overlay; tests replace it.
@@ -88,14 +85,12 @@ func New() (*Engine, error) {
 	}
 
 	return &Engine{
-		overlay:     overlay,
-		mode:        ModeSchemata,
-		warn:        os.Stderr,
-		selectTests: true,
-		checked:     make(map[string]*PackageFailure),
-		reads:       make(map[string]analysis.TestReads),
-		seen:        make(map[string]*seen),
-		gate:        newMemoryGate(physicalMemory()),
+		overlay: overlay,
+		mode:    ModeSchemata,
+		warn:    os.Stderr,
+		checked: make(map[string]*PackageFailure),
+		reads:   make(map[string]analysis.TestReads),
+		gate:    newMemoryGate(physicalMemory()),
 	}, nil
 }
 
@@ -156,13 +151,15 @@ func (e *Engine) RunMutationsWithOptions(mutants []mutation.Mutant, workers, tim
 
 // runSingleMutation executes tests for a single mutant using overlay.
 func (e *Engine) runSingleMutation(mutant mutation.Mutant, timeout int) mutation.Result {
-	return e.runMutation(context.Background(), mutant, time.Duration(timeout)*time.Second, nil)
+	limit := time.Duration(timeout) * time.Second
+
+	return e.runMutation(context.Background(), mutant, limit, limit, nil)
 }
 
 // runMutation builds and tests mutant with its own overlay. A verdict from an
 // earlier compile check of the same mutant may be passed in to avoid repeating
 // it.
-func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeout time.Duration, known *compilecheck.Result) mutation.Result {
+func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, buildTimeout, testTimeout time.Duration, known *compilecheck.Result) mutation.Result {
 	result := mutation.Result{
 		Mutant: mutant,
 		Status: mutation.StatusError,
@@ -213,7 +210,7 @@ func (e *Engine) runMutation(ctx context.Context, mutant mutation.Mutant, timeou
 	}
 
 	// 4. Run tests using overlay, with the memory of the test binary bounded
-	result = e.runTest(ctx, mutCtx, mutant, timeout)
+	result = e.runTest(ctx, mutCtx, mutant, buildTimeout, testTimeout)
 
 	// go/types accepts a few programs the compiler rejects. When go test then
 	// reports that the test binary did not build, compile the package to tell
@@ -302,7 +299,7 @@ func isTestBinaryFailure(output string) bool {
 // runTest builds the tests of mutCtx's overlay and runs them in a process of
 // their own. The go command, the test binary and that binary's children are
 // killed at the timeout and when parent ends.
-func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, timeout time.Duration) mutation.Result {
+func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant mutation.Mutant, buildTimeout, testTimeout time.Duration) mutation.Result {
 	dir := filepath.Dir(mutCtx.OriginalPath)
 
 	overlayPath, err := e.boundOverlay(dir, mutCtx)
@@ -312,7 +309,7 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 
 	built := e.timing.Start("overlay build")
 	start := time.Now()
-	bin, result := e.buildTests(parent, dir, overlayPath, mutCtx.MutantDir, timeout)
+	bin, result := e.buildTests(parent, dir, overlayPath, mutCtx.MutantDir, buildTimeout)
 	build := time.Since(start)
 
 	built()
@@ -324,8 +321,8 @@ func (e *Engine) runTest(parent context.Context, mutCtx *MutationContext, mutant
 			return e.execute(parent, binaryRun{
 				bin:     bin,
 				dir:     at,
-				args:    e.leaveOut(dir, e.testRun().Flags),
-				timeout: timeout,
+				args:    e.testRun().Flags,
+				timeout: testTimeout,
 				memory:  e.memoryBound(dir),
 			})
 		})

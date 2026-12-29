@@ -244,40 +244,6 @@ func TestReadRecord_ToleratesATornLine(t *testing.T) {
 	}
 }
 
-// TestBuild_StopsAMutantThatLoopsOnTheLimit runs the loop with its increment
-// turned into a decrement: the process ends by itself with the exit status
-// meant for it once the site has been passed limit times.
-func TestBuild_StopsAMutantThatLoopsOnTheLimit(t *testing.T) {
-	t.Parallel()
-
-	_, dir, inputs, plan := buildPlan(t, map[string]string{"a.go": recordSrc, "a_test.go": recordTest})
-	install(t, plan)
-
-	bin := compileTests(t, dir)
-	id := idOf(t, plan, inputs, lineOf(t, recordSrc, "\t\ti++"), "++", "--")
-
-	run := func(value string) (string, int) {
-		cmd := exec.Command(bin, "-test.run", "^TestLoop$", "-test.count=1")
-		cmd.Dir = dir
-
-		cmd.Env = append(os.Environ(), EnvVar+"="+value)
-
-		out, _ := cmd.CombinedOutput()
-
-		return string(out), cmd.ProcessState.ExitCode()
-	}
-
-	out, code := run(plan.ActiveLimited(id, 5000))
-	if code != LoopExitCode || !strings.Contains(out, LoopMessage) {
-		t.Errorf("exit %d, output %q; want exit %d with %q", code, out, LoopExitCode, LoopMessage)
-	}
-
-	// The limit is the site's, so a limit it stays under changes nothing.
-	if out, code := run(plan.ActiveLimited(0, 1)); code != 0 {
-		t.Errorf("no mutant on, limit 1: exit %d\n%s", code, out)
-	}
-}
-
 // TestBuild_RecordsWhoPassesEachSiteInOneRun runs several tests in one process:
 // each site is credited to the test whose stack it was passed on, sites passed
 // from elsewhere are global, a site passed very often is hot, and a test whose

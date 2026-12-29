@@ -58,19 +58,15 @@ const (
 	// PhaseCopy runs them in copies of the module, to see that they do there
 	// what they do in their directory.
 	PhaseCopy
-	// PhaseList lists the tests of a package.
-	PhaseList
 	// PhaseRecord runs the tests to record which sites they pass.
 	PhaseRecord
 	// PhaseMutants runs the tests with a mutant on.
 	PhaseMutants
-	// PhaseAlone runs a test that killed a mutant alone, with no mutant on.
-	PhaseAlone
 	numPhases
 )
 
 func (p Phase) String() string {
-	return [...]string{"baseline", "copy", "list", "record", "mutants", "alone"}[p]
+	return [...]string{"baseline", "copy", "record", "mutants"}[p]
 }
 
 // PhaseStats is how many test processes a stage started and how long they ran,
@@ -84,12 +80,6 @@ type phaseCounter struct{ runs, nanos atomic.Int64 }
 
 // runBinary runs a test binary and counts the process in phase.
 func (r *run) runBinary(phase Phase, b binaryRun) mutation.Result {
-	// Only where a mutant is judged: the runs without one find out how the
-	// tests behave, and the recording ones which mutants each of them runs.
-	if phase == PhaseMutants || phase == PhaseAlone {
-		b.args = r.e.leaveOut(b.dir, b.args)
-	}
-
 	start := time.Now()
 	res := r.e.inPackage(b.dir, func(dir string) mutation.Result {
 		b.dir = dir
@@ -125,15 +115,6 @@ type Stats struct {
 	// number the two modes disagreed on.
 	Verified   int
 	Mismatches int
-	// Selected is the number of packages whose mutants run first against the
-	// tests that run their code, and SelectionFailures the number of packages
-	// where that could not be done and every test runs for each mutant.
-	Selected          int
-	SelectionFailures int
-	// RecordedEach is the number of packages whose tests had to be run one by
-	// one to record what they pass, because the stack of a single run does not
-	// say it.
-	RecordedEach int
 	// NotCovered is the number of mutants no test runs.
 	NotCovered int
 	// Restored is the number of test processes that left the copy of the
@@ -154,7 +135,7 @@ type Fallback struct {
 
 type statsCounters struct {
 	packages, builds, switched, overlaid, buildFailures, baselineFailures, verified, mismatches atomic.Int64
-	selected, selectionFailures, notCovered, recordedEach, restored                             atomic.Int64
+	notCovered, restored                                                                        atomic.Int64
 
 	phases [numPhases]phaseCounter
 
@@ -188,12 +169,9 @@ func (e *Engine) Stats() Stats {
 		Verified:         int(e.stats.verified.Load()),
 		Mismatches:       int(e.stats.mismatches.Load()),
 
-		Selected:          int(e.stats.selected.Load()),
-		SelectionFailures: int(e.stats.selectionFailures.Load()),
-		NotCovered:        int(e.stats.notCovered.Load()),
-		RecordedEach:      int(e.stats.recordedEach.Load()),
-		Restored:          int(e.stats.restored.Load()),
-		Fallbacks:         e.fallbacks(),
+		NotCovered: int(e.stats.notCovered.Load()),
+		Restored:   int(e.stats.restored.Load()),
+		Fallbacks:  e.fallbacks(),
 	}
 }
 
@@ -228,18 +206,9 @@ func (e *Engine) SetVerify(n int) {
 	e.verify = n
 }
 
-// SetTestSelection chooses whether the tests that run the code of a mutant run
-// against it first, and every test only where those pass. The default is true.
-// It has no effect in ModeOverlay.
-func (e *Engine) SetTestSelection(on bool) {
-	e.selectTests = on
-}
-
 // SetTracked asks for the functions of the packages in dirs, which are the keys,
-// to be recorded when their tests are: each mutant's result then lists the
-// functions its verdict depends on (see mutation.Result.Functions). The value is
-// the test files of the package, which are rewritten to record too. It only has
-// an effect where tests are selected.
+// to be recorded with coverage. A NOT_COVERED result then lists the functions
+// its verdict depends on. The values are the test files to record as well.
 func (e *Engine) SetTracked(dirs map[string][]string) {
 	e.tracked = make(map[string][]string, len(dirs))
 
@@ -248,22 +217,9 @@ func (e *Engine) SetTracked(dirs map[string][]string) {
 	}
 }
 
-// SetNoteWriter sets where the reasons a package's tests are recorded one by
-// one go; the default is to discard them.
+// SetNoteWriter sets where notes about per-package reuse go, if anywhere.
 func (e *Engine) SetNoteWriter(w io.Writer) {
 	e.note = w
-}
-
-// noteEach says why the tests of dir are recorded one by one.
-func (e *Engine) noteEach(dir, reason string) {
-	if e.note == nil {
-		return
-	}
-
-	e.warnMu.Lock()
-	defer e.warnMu.Unlock()
-
-	fmt.Fprintf(e.note, "Note: the tests of %s are recorded one by one: %s\n", dir, reason)
 }
 
 // SetWarnWriter sets where warnings go; the default is standard error.
@@ -330,13 +286,7 @@ func (e *Engine) RunAll(ctx context.Context, mutants []mutation.Mutant, workers,
 		r.scheduleOverlayBecause("the packages were not type-checked")
 	default:
 		r.testBinArgs = testRun.Flags
-		r.selecting = e.selectTests
-
-		if reason := selectionBlocker(e.testFlags()); r.selecting && reason != "" {
-			r.selecting = false
-
-			e.warnf("Note: every test runs for each mutant: %s\n", reason)
-		}
+		r.recording = recordsCoverage(e.testFlags())
 
 		r.scheduleSchemata()
 	}
@@ -376,15 +326,14 @@ type run struct {
 	checks checkPool
 
 	testBinArgs []string
-	// selecting is set when the tests a mutant runs against are chosen.
-	selecting bool
+	// recording is set when the full suite's coverage can be recorded.
+	recording bool
 	nextStage atomic.Int64
 	reportMu  sync.Mutex
 }
 
 // finish records the result of mutant i.
 func (r *run) finish(i int, result mutation.Result) {
-	result = r.e.judged(result)
 	r.results[i] = result
 
 	if r.onResult != nil {
@@ -407,6 +356,8 @@ func (r *run) scheduleOverlayBecause(reason string) {
 // scheduleOverlay queues, per package, its baseline run and then the build and
 // run of each mutant.
 func (r *run) scheduleOverlay() {
+	buildTimeout := time.Duration(r.timeout) * time.Second
+
 	for _, g := range r.groups() {
 		r.sched.submit(len(g.members), func() {
 			if r.ctx.Err() != nil || !r.goBaseline(g) {
@@ -419,7 +370,7 @@ func (r *run) scheduleOverlay() {
 				}
 
 				r.e.stats.overlaid.Add(1)
-				r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, nil))
+				r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], buildTimeout, g.goLimit, nil))
 			}
 		})
 	}
@@ -437,9 +388,8 @@ type pkgRun struct {
 	// checks counts the members whose compile check is still outstanding.
 	checks   atomic.Int64
 	stageDir string
-	// goLimit is how long a mutant built on its own may take to build, and to
-	// run, from how long both took on the original package. It is zero until
-	// that run passed.
+	// goLimit is the time allowed for the tests of a mutant built on its own.
+	// It is zero until the baseline on the original package passed.
 	goLimit time.Duration
 }
 
@@ -493,17 +443,14 @@ func (r *run) goBaseline(g *pkgRun) bool {
 	defer func() { _ = os.RemoveAll(stage) }()
 
 	base, original := r.runOriginal(g, stage)
-	r.e.observeOriginal(g.dir, base)
-
-	took, ok := r.e.originalDuration(g.dir, base)
 
 	switch {
-	case ok:
-		g.goLimit = r.limit(took)
+	case base.Status == mutation.StatusSurvived:
+		g.goLimit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
 		r.e.MarkPassed(g.dir)
 
 		if original.bin != "" {
-			r.probeOriginal(g, original)
+			r.probeOriginal(g, original, base)
 		}
 
 		return true
@@ -536,7 +483,7 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 		return res, binaryRun{}
 	}
 
-	original := binaryRun{bin: bin, dir: g.dir, args: r.e.leaveOut(g.dir, r.e.testRun().Flags), timeout: timeout}
+	original := binaryRun{bin: bin, dir: g.dir, args: r.e.testRun().Flags, timeout: timeout}
 
 	res = r.e.measureMemory(g.dir, func(bound int64) mutation.Result {
 		defer r.e.timing.Start("original baseline")()
@@ -553,7 +500,7 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 
 // probeOriginal is probe for a package whose mutants are built on their own,
 // with the run of its original tests.
-func (r *run) probeOriginal(g *pkgRun, original binaryRun) {
+func (r *run) probeOriginal(g *pkgRun, original binaryRun, base mutation.Result) {
 	if r.e.isolationOf(g.dir) != nil {
 		return
 	}
@@ -564,10 +511,7 @@ func (r *run) probeOriginal(g *pkgRun, original binaryRun) {
 		return
 	}
 
-	// What is left out may have grown since the original ran.
-	original.args = r.e.leaveOut(g.dir, append(r.e.testRun().Flags, "-test.v"))
-
-	_, copied := r.probe(original, func() mutation.Result { return r.runBinary(PhaseBaseline, original) })
+	_, copied := r.probe(original, func() mutation.Result { return base })
 	g.goLimit = max(g.goLimit, r.limit(copied))
 }
 
@@ -718,8 +662,6 @@ func (r *run) build(g *pkgRun) {
 
 	// If only the rewritten package fails, build each mutant on its own.
 	if base := r.baseline(g, plan); base.Status != mutation.StatusSurvived {
-		r.e.explainBuild(g.dir)
-
 		if !r.originalPasses(g, base) {
 			return
 		}
@@ -727,10 +669,6 @@ func (r *run) build(g *pkgRun) {
 		r.dispatch(g, nil, "the tests do not pass with the mutants switched in", viable, other, reasons)
 
 		return
-	}
-
-	if r.selecting {
-		plan.sel = r.record(g, plan)
 	}
 
 	r.dispatch(g, plan, planErr, viable, other, reasons)
@@ -805,11 +743,17 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		}
 	}
 
-	// Mutants built on their own have a baseline of their own, which decides how
-	// long they get.
+	// Mutants built on their own have a baseline of their own, which decides
+	// how long their tests can run.
 	if len(other) > 0 && !r.goBaseline(g) {
 		return
 	}
+
+	if r.recording && plan != nil && !plan.noTests {
+		plan.coverage = r.recordCoverage(g, plan)
+	}
+
+	buildTimeout := time.Duration(r.timeout) * time.Second
 
 	for _, k := range other {
 		if r.ctx.Err() != nil {
@@ -821,14 +765,7 @@ func (r *run) dispatch(g *pkgRun, plan *builtPlan, planErr string, viable, other
 		r.e.stats.overlaid.Add(1)
 		r.e.stats.fallback(r.mutants[i], reasons[k])
 
-		res := r.e.runMutation(r.ctx, r.mutants[i], g.goLimit, &g.verdicts[k])
-
-		// Every test of the package judged it, whatever it reaches.
-		if plan != nil && plan.sel != nil {
-			res.Functions = plan.sel.functionsFor(r.mutants[i].Function, nil, true)
-		}
-
-		r.finish(i, res)
+		r.finish(i, r.e.runMutation(r.ctx, r.mutants[i], buildTimeout, g.goLimit, &g.verdicts[k]))
 	}
 
 	if plan == nil || plan.noTests {
@@ -857,17 +794,14 @@ type builtPlan struct {
 	// noTests is set when the package has no test to run.
 	noTests   bool
 	rewritten *schemata.Plan
-	// sel says which tests run the code of each mutant; nil runs all of them
-	// for every mutant.
-	sel *selection
+	// coverage is the record of a passing run of the full suite, if available.
+	coverage *schemata.Record
 	// limit is how long a run with a mutant may take, from the time the
 	// package's tests take without one.
 	limit time.Duration
 	// memory bounds the memory of a run with a mutant, in bytes; zero sets no
 	// bound.
 	memory int64
-	// ran is what -test.v says each test took in the baseline.
-	ran map[string]time.Duration
 }
 
 // mutantLimit returns how long the tests may run with a mutant switched on,
@@ -900,7 +834,7 @@ func (r *run) plan(g *pkgRun, viable []int) (*builtPlan, string) {
 	}
 
 	var opts []schemata.Option
-	if tests, tracked := r.e.tracked[g.dir]; tracked && r.selecting {
+	if tests, tracked := r.e.tracked[g.dir]; tracked && r.recording {
 		opts = append(opts, schemata.WithFunctions(tests))
 	}
 
@@ -1013,12 +947,12 @@ func (r *run) compile(g *pkgRun, stage string, rewritten *schemata.Plan) (string
 	return bin, nil
 }
 
-// unmutatedRun is the run of all tests of g with no mutant on, with -test.v.
+// unmutatedRun describes the configured suite with no mutant on.
 func (r *run) unmutatedRun(g *pkgRun, plan *builtPlan) binaryRun {
 	return binaryRun{
 		bin:     plan.bin,
 		dir:     g.dir,
-		args:    append(slices.Clone(r.testBinArgs), "-test.v"),
+		args:    r.testBinArgs,
 		active:  plan.rewritten.ActiveValue(0),
 		timeout: time.Duration(r.timeout) * time.Second,
 	}
@@ -1029,7 +963,6 @@ func (r *run) unmutatedRun(g *pkgRun, plan *builtPlan) binaryRun {
 func (r *run) passed(g *pkgRun, plan *builtPlan, base mutation.Result, copied time.Duration) {
 	plan.limit = max(plan.limit, r.limit(max(time.Duration(base.ExecutionTime)*time.Millisecond, copied)))
 	plan.memory = r.e.memoryBound(g.dir)
-	plan.ran = durations(base.Output)
 
 	r.e.MarkPassed(g.dir)
 }
@@ -1051,8 +984,6 @@ func (r *run) inSource(g *pkgRun, unmutated binaryRun) mutation.Result {
 
 		return r.runBinary(PhaseBaseline, bounded)
 	})
-	r.e.observe(g.dir, base, true)
-
 	if base.Status == mutation.StatusSurvived {
 		r.e.noteReads(g.dir, log, start)
 	}
@@ -1088,8 +1019,15 @@ func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 		}
 	}
 
-	if plan.sel != nil {
-		return r.runSelected(g, plan, i, id, key)
+	if rec := plan.coverage; rec != nil && key != 0 && !rec.Passed(key) {
+		r.e.stats.notCovered.Add(1)
+
+		return mutation.Result{
+			Mutant:    m,
+			Status:    mutation.StatusNotCovered,
+			Engine:    string(ModeSchemata),
+			Functions: uncoveredFunctions(plan.rewritten, rec, m.Function),
+		}
 	}
 
 	result := r.runBinary(PhaseMutants, binaryRun{
@@ -1104,16 +1042,26 @@ func (r *run) runSwitched(g *pkgRun, plan *builtPlan, i, id, key int) mutation.R
 	result.Mutant = m
 	result.Engine = string(ModeSchemata)
 
+	if rec := plan.coverage; rec != nil {
+		result.CoveredBy = coveredBy(rec, key)
+	}
+
+	if result.Status == mutation.StatusKilled {
+		if match := failedTest.FindStringSubmatch(result.Output); match != nil {
+			result.KilledBy = match[1]
+		}
+	}
+
 	return result
 }
 
 // runOverlay runs m through its own overlay.
-func (e *Engine) runOverlay(ctx context.Context, m mutation.Mutant, timeout time.Duration) mutation.Result {
+func (e *Engine) runOverlay(ctx context.Context, m mutation.Mutant, buildTimeout, testTimeout time.Duration) mutation.Result {
 	if e.overlayRun != nil {
-		return e.overlayRun(ctx, m, timeout)
+		return e.overlayRun(ctx, m, testTimeout)
 	}
 
-	return e.runMutation(ctx, m, timeout, nil)
+	return e.runMutation(ctx, m, buildTimeout, testTimeout, nil)
 }
 
 // verifySample runs a random selection of the mutants that were switched at
@@ -1161,9 +1109,11 @@ func (r *run) verifyPackage(g *pkgRun) {
 
 	defer func() { _ = os.RemoveAll(stage) }()
 
-	limit := time.Duration(r.timeout) * time.Second
+	buildTimeout := time.Duration(r.timeout) * time.Second
+	testTimeout := buildTimeout
+
 	if base, _ := r.runOriginal(g, stage); base.Status == mutation.StatusSurvived {
-		limit = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
+		testTimeout = r.limit(time.Duration(base.ExecutionTime) * time.Millisecond)
 	}
 
 	for _, i := range g.members {
@@ -1172,7 +1122,7 @@ func (r *run) verifyPackage(g *pkgRun) {
 		}
 
 		mine := r.results[i]
-		theirs := r.e.runOverlay(r.ctx, r.mutants[i], limit)
+		theirs := r.e.runOverlay(r.ctx, r.mutants[i], buildTimeout, testTimeout)
 
 		// A run cut short says nothing about the mutant.
 		if r.ctx.Err() != nil {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/execution"
+	"github.com/sivchari/gomu/internal/mutation"
 )
 
 const (
@@ -126,9 +127,9 @@ func TestRun_AnEarlierKillSkipsNoTest(t *testing.T) {
 	}
 }
 
-// TestRun_ReusedSurvivor_TestsStillRun checks that a package that keeps the
-// verdict of a survivor runs its tests, without which the verdict says nothing.
-func TestRun_ReusedSurvivor_TestsStillRun(t *testing.T) {
+// TestRun_ReusedUncovered_TestsStillRun checks that a package with both reused
+// and fresh verdicts runs a baseline.
+func TestRun_ReusedUncovered_TestsStillRun(t *testing.T) {
 	const half = "\nfunc Half(x int) int { return x / 2 }\n"
 
 	project, marker := aloneProject(t, half)
@@ -137,22 +138,30 @@ func TestRun_ReusedSurvivor_TestsStillRun(t *testing.T) {
 	requireOK(t, first)
 	slowRan(t, marker)
 
-	// Only Add changes, so the mutants of Half are taken over.
-	writeProjectFile(t, project, "calc.go", `package calc
-
-func Add(a, b int) int {
-	sum := a
-	return sum + b
-}
-
-func Sub(a, b int) int { return a - b }
-`+half)
+	// Adding another uncalled function preserves Half's baseline coverage.
+	writeProjectFile(t, project, "calc.go", aloneSource+half+"\nfunc Double(x int) int { return x * 2 }\n")
 
 	second := runProject(t, project, &RunOptions{})
 	requireOK(t, second)
 
 	if second.executed() == 0 {
 		t.Fatalf("nothing ran again\n%s", second.output)
+	}
+
+	var reused bool
+
+	for _, result := range second.summary.Results {
+		if result.Mutant.Function == "Half" && result.Status == mutation.StatusNotCovered {
+			if !result.Reused {
+				t.Errorf("uncovered mutant %s was run again", result.Mutant.ID)
+			}
+
+			reused = true
+		}
+	}
+
+	if !reused {
+		t.Fatal("Half has no uncovered mutant")
 	}
 
 	if !slowRan(t, marker) || second.baselines() == 0 {

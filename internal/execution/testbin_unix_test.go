@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/sivchari/gomu/internal/mutation"
-	"github.com/sivchari/gomu/internal/schemata"
 )
 
 // script writes an executable shell script that stands in for a test binary.
@@ -92,10 +91,8 @@ func TestRunTestBinary_Status(t *testing.T) {
 		{"the active mutant is passed", "echo active=$GOMU_ACTIVE", outcomePassed, mutation.StatusSurvived, "active=nonce:7"},
 		{"no test ran is an error", "echo 'testing: warning: no tests to run'", outcomeNoTests, mutation.StatusError, "no tests to run"},
 		{"memory", "echo '" + memoryMessage + "'; exit 2", outcomeTimedOut, mutation.StatusTimedOut, ""},
-		{"a loop", "echo '" + schemata.LoopMessage + "'; exit " + strconv.Itoa(schemata.LoopExitCode), outcomeTimedOut, mutation.StatusTimedOut, ""},
-		{"a test that prints of a loop and fails", "echo '" + schemata.LoopMessage + "'; exit 1", outcomeFailed, mutation.StatusKilled, "gomu"},
 	}
-	limits := map[string]string{"memory": ErrorMemoryLimit, "a loop": "The mutated code ran in a loop", "timeout": errTimedOut}
+	limits := map[string]string{"memory": ErrorMemoryLimit, "timeout": errTimedOut}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -228,10 +225,10 @@ func TestRunTestBinary_RunsInThePackageDirectory(t *testing.T) {
 
 func TestRunTestBinary_Flags(t *testing.T) {
 	got := runTestBinary(context.Background(), binaryRun{bin: script(t, `echo "$@"`), dir: t.TempDir(), timeout: time.Minute, args: []string{"-test.run=X"}}).result()
-	for _, flag := range []string{"-test.paniconexit0", "-test.failfast", "-test.run=X", "-test.timeout=1m0s"} {
-		if !strings.Contains(got.Output, flag) {
-			t.Errorf("arguments = %q, want %s", got.Output, flag)
-		}
+
+	want := []string{"-test.paniconexit0", "-test.run=X", "-test.timeout=1m0s"}
+	if !slices.Equal(strings.Fields(got.Output), want) {
+		t.Errorf("arguments = %q, want %s", got.Output, want)
 	}
 }
 

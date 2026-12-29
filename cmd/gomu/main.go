@@ -152,7 +152,6 @@ one program per mutant.`,
 	cmd.Flags().String("base-sha", "", "base commit SHA for incremental analysis; when set, the files changed between it and HEAD (commits only, not the working tree) are computed with a tree diff, so no git history is needed")
 	cmd.Flags().Bool("include-generated", false, "include files marked with the standard Go generated-code comment as mutation targets")
 	cmd.Flags().String("engine", "schemata", "how mutants are built and run: schemata (build each package once, switch mutants at run time) or overlay (build one program per mutant)")
-	cmd.Flags().Bool("select-tests", true, "run each mutant first against the tests that run its code, and against every test only where those pass; a mutant no test runs is NOT_COVERED. false runs every test for every mutant")
 	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant and every package's tests; the new results are still stored")
 	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
 	cmd.Flags().String("shard", "", "run the i-th of n parts of the run, written i/n with 1 <= i <= n, to share it between machines; \"gomu merge\" combines the reports (see above)")
@@ -287,7 +286,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 	failOnGate, _ := cmd.Flags().GetBool("fail-on-gate")
 	includeGenerated, _ := cmd.Flags().GetBool("include-generated")
 	engineName, _ := cmd.Flags().GetString("engine")
-	selectTests, _ := cmd.Flags().GetBool("select-tests")
 	fresh, _ := cmd.Flags().GetBool("fresh")
 	only, _ := cmd.Flags().GetStringSlice("only")
 
@@ -340,7 +338,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 		IncludeGenerated: includeGenerated,
 		TestArgs:         testArgs,
 		Engine:           engineName,
-		NoTestSelection:  !selectTests,
 		Fresh:            fresh,
 		Only:             only,
 		ShardIndex:       shardIndex,
@@ -406,7 +403,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "select-tests", "fresh", "only", "shard"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "fresh", "only", "shard"}
 
 	var ignored []string
 

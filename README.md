@@ -34,7 +34,7 @@ Mutation testing evaluates the quality of your test suite by introducing control
 - **.gomuignore Support**: Exclude files and directories from mutation testing
 
 ### Advanced Analysis
-- **Result Reuse**: verdicts are kept in `.gomu/results.json` and reused while the functions the tests ran for them are unchanged
+- **Result Reuse**: verdicts are kept in `.gomu/results.json` and reused while their inputs are unchanged
 - **Built for Coding Agents**: `gomu survivors` prints each uncaught mutant as an instruction, `gomu run --only` checks one
 - **Git Integration**: Automatic detection of changed files
 - **Mutation Score**: Comprehensive quality metrics
@@ -62,7 +62,7 @@ gomu
 ```
 
 This uses the same defaults as `gomu run` and requires no configuration file.
-Remove `--all-mutants` from existing commands and CI, then run `gomu run` to refresh stored mutant IDs.
+Remove `--all-mutants` and `--select-tests` from existing commands and CI, then run `gomu run` to refresh stored results.
 
 2. **Run in CI environment:**
 ```bash
@@ -142,7 +142,6 @@ changes count, and a base that cannot be used is an error.
 | `--workers` | one per CPU | Maximum number of packages processed in parallel. The default also allows for 1 GiB of memory per worker |
 | `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
-| `--select-tests` | `true` | Run each mutant first against the tests that run its code, and against every test only where those pass (see below). `false` runs every test for every mutant |
 | `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--changed-lines` | `false` | Mutate only the lines added or modified since the base, not whole files (see [Mutation testing of changed lines](#mutation-testing-of-changed-lines)) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
@@ -310,7 +309,7 @@ enforces its own time limit (see `--timeout`) if the process does not exit.
 With the default `schemata` engine the forwarded test flags are handed to the compiled test binary
 as `-test.*` flags (`-run X` becomes `-test.run=X`, `-shuffle on` a fixed seed). A flag that a test
 binary cannot take, such as `-json` or `-exec`, makes the whole run use the `overlay` engine instead.
-`-failfast` is always on: the first failing test is all it takes to kill a mutant.
+Pass `-failfast` after `--` to stop the package's tests after the first failure.
 
 ## .gomuignore
 
@@ -347,31 +346,12 @@ testdata/
   where labels or declarations prevent rewriting. A rewritten site that does not type-check is dropped back to that path,
   and so is a package whose rewritten form does not build. The mutants built
   on their own are written by replacing only the code they change, so their line numbers do not move either.
-- **The tests that reach a mutant judge it first (`--select-tests`, the default).** With the `schemata` engine
-  the test binary of a package is first run once with all its tests and `GOMU_RECORD=<nonce>:<file>` set (a `Test`
-  function, an `Example` with an output comment, a `Fuzz` target's seed corpus; benchmarks do not run). The runtime
-  writes down, as it goes, which switched sites were passed, how often, and which test they were passed on behalf of,
-  which it reads from the stack. A site passed from outside any test (an `init` function, `TestMain`, a goroutine no
-  test is waiting for, a process a test started), or very often (4096 times), counts as reached by every test. If a
-  site is passed from a subtest that a helper function writes, the stack does not say which test it belongs to, and the
-  package's tests are recorded one by one instead (`-v` says so). A test that does not pass when it is recorded so, as
-  one that needs another does not, is not chosen: it runs with all tests. A mutant is first run, in one process,
-  against only the tests that passed its site, in their usual order and stopping at the first failure; that test
-  killed it (`killedBy` in the JSON report; `coveredBy` lists the tests that reach it). Those tests can only say
-  that a mutant is caught. **A mutant is `SURVIVED` only when every test of the package, run together in their usual
-  order, passed with it**, since a test may tell it only by what one that does not reach it left behind (a global one
-  test sets and another reads, a lock one keeps), or get to it only then. A mutant whose site no test passed when all
-  of them ran together is not run and is reported `NOT_COVERED` (where that run does not pass, gomu cannot say so,
-  and runs every test against such a mutant). It counts in the score as a survivor does, because
-  code the tests do not run is code they do not check, so the score is what it was without selection; the reports only
-  show the two apart. A run that passes the site of its mutant a hundred times as often as the whole suite did (and
-  at least a million times) ends by itself and is `TIMED_OUT`, so a mutant that loops does not wait for the timeout,
-  and the time limit of a mutant follows from how long its tests take without one (ten times that, at least 2s). The
-  mutants whose selected tests take longest run first, so that the run does not end waiting for one of them. A test
-  that kills a mutant is run once alone with no mutant on; if it fails, it needed another test, and the mutant is run
-  against every test instead. A test that failed while all tests were recorded together does not always pass, so each
-  mutant it kills is run against every test too. A `-run`, `-skip`, `-fuzz`, `-bench` or `-list` test flag leaves the
-  choice of tests to you, and then every test runs for each mutant.
+- **The whole package suite judges each mutant.** Each mutant gomu runs starts one test process with the package's
+  tests in their usual order, including any test choices passed after `--`. A failure is `KILLED` and a passing suite
+  is `SURVIVED`. With `schemata`, gomu records which sites the baseline suite reaches. A site that a complete
+  recording proves was never reached is `NOT_COVERED` without running its mutant. If gomu cannot record coverage,
+  it runs the configured suite for each mutant. JSON reports include `killedBy` when gomu can name the failed test,
+  and `coveredBy` lists tests observed reaching the site in the baseline.
 - **A baseline comes first.** Before the mutants of a package are run, its tests are run once with no mutant (the test
   binary with `GOMU_ACTIVE` unset, or plain `go test` for mutants built on their own, and with `--engine=overlay`).
   If they fail, do not build or run over the time limit, every mutant of the package is reported `ERROR`: nothing is
@@ -381,13 +361,6 @@ testdata/
   whose results are all reused is checked with a plain `go test`, so reused results never hide tests that stopped
   passing, unless its tests already passed with just what is there now (see [Reusing results](#reusing-results)). The
   baseline's duration sets the time limit of the mutants.
-- **A test that fails only sometimes judges nothing.** A test that failed in one of these runs without a mutant and
-  passed in another is left out of the package's mutant runs, instead of failing the package or counting as a kill.
-  A failure with the mutants switched in, none of them on, counts only if the test also passes so: one that passes on
-  the original code only is not unreliable, and still judges the mutants built on their own.
-  gomu names it at the end and in `unreliableTests` of the JSON report; a survivor it runs lists it in `leftOut`, a
-  mutant only it runs is an `ERROR`, and the exit code does not change. The stored results keep the names, and while
-  the package is unchanged, a run that reuses all its verdicts leaves them out of its plain `go test` too.
 - **One test process per package runs at a time.** Different packages can run concurrently, up to `--workers`.
   Running a package's tests in sequence prevents its mutants from competing with one another for a fixed port or
   another shared resource. Tests in different packages can still compete for shared resources.
@@ -595,8 +568,8 @@ gomu merge reports/      # every mutation-report.json in and below reports/
 - `gomu merge` fails (exit 2) unless every part is there exactly once and all of them ran the same mutants of the same
   code with the same gomu, Go toolchain and options. Tests that write into `testdata` make the code differ between
   machines.
-- Where a report has its part's `.gomu/results.json` beside it, `gomu merge` stores those verdicts in `.gomu/`, so
-  that the next run of any part can reuse all of them.
+- Where a report has its part's `.gomu/results.json` beside it, `gomu merge` stores verdicts made with the current
+  test suite policy in `.gomu/` so later runs can reuse them. You can still merge a complete set of older reports.
 - `--shard` works with `--changed-lines`, `--base-sha`, `--incremental=false`, `--dry-run` (which lists the part's
   mutants). `--shard` and `--only` are mutually exclusive.
 
@@ -715,23 +688,15 @@ A mutant is identified by its file, its function, what is changed into what, and
 identical changes precede it in that function: not by its line, so code added elsewhere
 does not renumber it.
 
-Its stored verdict is reused when what the verdict depends on is unchanged. That is
-followed function by function. While the tests of a package run, gomu records which
-functions of the package (test files included) each test enters, and stores with a verdict
-the hash of every function the tests that judged the mutant entered (every test, where it
-survived), and of the function that holds it. A later run takes the verdict over when
+gomu reuses `KILLED`, `SURVIVED` and `TIMED_OUT` while the whole package is unchanged. A mutant
+can run code that the baseline suite never entered, so changing any function in the package
+can change its verdict. When a complete baseline recording shows that a mutant is `NOT_COVERED`,
+gomu checks the package's global inputs, its test functions, the functions the suite entered,
+and the function that holds the mutant. For `NOT_VIABLE`, it checks the global inputs and the
+function that holds the mutant.
 
-- the **global inputs** of the package are unchanged, and
-- every one of those functions is unchanged, and
-- for `SURVIVED` and `NOT_COVERED`, the package's test functions are unchanged too, since a
-  test that is added or edited might kill the mutant. A `KILLED` verdict stays while the
-  tests that reached the mutant and everything they ran are as they were.
-
-So adding a function no test runs, editing a comment, or reformatting reruns nothing, and
-editing one function reruns the mutants whose tests enter it and, where any test does,
-every survivor. Functions are hashed from
-their syntax, so comments and layout do not count, except the `// Output:` comment of an
-example, which `go test` checks. The hash of a function also covers the imports of its file.
+Functions are hashed from their syntax and their file's imports. Edits to layout and comments
+preserve the hash, apart from `// Output:` comments that `go test` checks in examples.
 
 The global inputs are everything that is not one function's: the package's type, constant
 and variable declarations (struct tags included), its `init` functions, the set of methods
@@ -742,14 +707,8 @@ every other dependency; `go.mod`, `go.sum` and `go.work`; the package's `testdat
 directory; the Go version, `GOOS`, `GOARCH` and the level of the architecture (`GOAMD64` and
 the like), `CGO_ENABLED`, the C compiler and its flags (`CC`, `CGO_CFLAGS` and the like),
 `GOFLAGS`, `GOEXPERIMENT`, `GOFIPS140`, the flags after `--`, and the gomu version and options
-that change a verdict (`--timeout`, `--engine`, `--select-tests`). A change to
+that change a verdict (`--timeout`, `--engine`). A change to
 any of these reruns the package, and a change to a package reruns the packages that import it.
-
-A `SURVIVED` mutant, a mutant that every test runs (code that runs while the package is set
-up, or in a goroutine, or very often) and a mutant that is built on its own depend on every
-function any test enters. When the functions cannot be recorded (`--engine overlay`,
-`--select-tests=false`, a test flag that selects tests), the verdicts depend on the whole
-package, and any change to it reruns them.
 
 `KILLED`, `SURVIVED`, `NOT_COVERED`, `TIMED_OUT` and `NOT_VIABLE` are reused; `ERROR` never
 is. A test run that is ended from outside (a `SIGKILL`, `SIGTERM`, `SIGINT` or `SIGHUP` that gomu

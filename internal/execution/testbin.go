@@ -145,9 +145,8 @@ func (e *Engine) askGo() {
 // runTestBinary executes the test binary and reports what happened. The binary
 // and everything it started are killed at the limit and when ctx ends.
 func runTestBinary(ctx context.Context, run binaryRun) outcome {
-	// What go test adds on its own: os.Exit(0) in a test is a failure, and the
-	// first failing test ends the run, since a killed mutant needs only one.
-	args := append([]string{"-test.paniconexit0", "-test.failfast"}, run.args...)
+	// As with go test, os.Exit(0) in a test is a failure.
+	args := append([]string{"-test.paniconexit0"}, run.args...)
 
 	limit := run.timeout
 
@@ -220,10 +219,6 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 		o.kind, o.why, o.output = outcomeTimedOut, errTimedOut, ""
 	case err != nil && overMemory(output):
 		o.kind, o.why, o.output = outcomeTimedOut, ErrorMemoryLimit, ""
-	case o.exit == schemata.LoopExitCode && strings.Contains(output, schemata.LoopMessage):
-		// The runtime of the mutant's site counted its passes and stopped
-		// the run, which is what the timeout would have done much later.
-		o.kind, o.why, o.output = outcomeTimedOut, "The mutated code ran in a loop", ""
 	case err == nil && strings.Contains(output, noTestsWarning):
 		o.kind = outcomeNoTests
 	case err == nil:

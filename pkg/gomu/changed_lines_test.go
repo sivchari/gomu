@@ -542,7 +542,7 @@ func TestWorkingTreeRun(t *testing.T) {
 			opts := &RunOptions{
 				Engine: engine, ChangedLines: true, Incremental: true, DryRun: true,
 				BaseBranch: "HEAD^", TestArgs: []string{"-short", "-count=1"},
-				NoTestSelection: engine == "overlay", Workers: 1, Timeout: 60,
+				Workers: 1, Timeout: 60,
 				CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
 			}
 			if engine == string(execution.ModeSchemata) {

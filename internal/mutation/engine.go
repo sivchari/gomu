@@ -128,23 +128,15 @@ type Result struct {
 	// ExitCode is the exit status of the test binary when it was run directly
 	// (the schemata engine): 1 for a failed test, 2 for a panic or a timeout.
 	ExitCode int `json:"exitCode,omitzero"`
-	// KilledBy is the test that failed with the mutant on, when the engine
-	// knows which tests reach it (see CoveredBy).
+	// KilledBy is the test that failed with the mutant on, when it can be named.
 	KilledBy string `json:"killedBy,omitempty"`
-	// CoveredBy lists the tests that run the mutated code, shortest first.
-	// These can kill it on their own; a survivor passed every test. It is
-	// empty when the engine does not know what the tests cover, when no test
-	// reaches the code alone, and with StatusNotCovered.
+	// CoveredBy lists the tests observed reaching the site without a mutation.
 	CoveredBy []string `json:"coveredBy,omitempty"`
-	// LeftOut lists the tests that were not used to judge a survivor, because
-	// they also fail without any mutation.
+	// LeftOut preserves the excluded tests of older reports.
 	LeftOut []string `json:"leftOut,omitempty"`
-	// Functions are the keys (see analysis.FuncKey) of the functions of the
-	// package that the verdict depends on: the one that holds the mutant, and
-	// every function the tests that judged it entered. It is nil when that is
-	// not known, in which case the verdict depends on the whole package, and
-	// empty when it depends on no function but the one that holds the mutant,
-	// which has no key. It is not part of a report.
+	// Functions are the keys of the functions an uncovered verdict depends on:
+	// the one that holds the mutant and every function the unmutated suite
+	// entered. A nil slice leaves the package as the dependency.
 	Functions []string `json:"-"`
 	// Reused is set when the verdict was taken over from an earlier run whose
 	// package inputs were the same, instead of being decided by this run.

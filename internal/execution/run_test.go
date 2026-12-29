@@ -12,6 +12,7 @@ import (
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/execution/internal/verdicts"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/timing"
 )
 
 // module is verdicts.Module.
@@ -242,12 +243,18 @@ func TestRunAll_VerifyComparesWithTheOverlay(t *testing.T) {
 		e.SetVerify(3)
 		e.SetWarnWriter(&warnings)
 
+		phases := timing.New()
+		e.SetTiming(phases)
+
 		if _, err := e.RunAll(context.Background(), mutants, 4, 60, nil); err != nil {
 			t.Fatal(err)
 		}
 
 		if stats := e.Stats(); stats.Verified != 3 || stats.Mismatches != 0 {
-			t.Errorf("stats = %+v, want 3 verified and no mismatch", stats)
+			var work strings.Builder
+
+			phases.Write(&work, 4)
+			t.Errorf("stats = %+v, want 3 verified and no mismatch\n%s", stats, work.String())
 		}
 
 		if warnings.Len() != 0 {

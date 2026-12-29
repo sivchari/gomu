@@ -52,7 +52,6 @@ func (e *Engine) ForgetPackages() {
 
 	clear(e.checked)
 	clear(e.reads)
-	clear(e.seen)
 }
 
 // MarkPassed records that the tests of dir pass on the original code, so that
@@ -173,8 +172,7 @@ func (e *Engine) Failures() []PackageFailure {
 
 // CheckPackages makes sure that the tests of each package directory in dirs
 // pass on the original code. A package whose baseline a run has seen, or that
-// MarkPassed was told of, is not run again. The others are built and run here,
-// without the tests that are known to be unreliable (see LeaveOutKnown).
+// MarkPassed was told of, is not run again.
 //
 // timeout is the limit of each run in seconds. Failures are read with Failure
 // and Failures, and what passing tests read with Reads.
@@ -212,7 +210,8 @@ func (e *Engine) CheckPackages(ctx context.Context, dirs []string, workers, time
 
 			bin, base := e.buildTests(ctx, dir, "", stage, limit)
 			if bin != "" {
-				args := append(e.leaveOut(dir, e.testRun().Flags), "-test.testlogfile="+log)
+				args := e.testRun().Flags
+				args = append(args, "-test.testlogfile="+log)
 				base = e.execute(ctx, binaryRun{bin: bin, dir: dir, args: args, timeout: limit})
 			}
 

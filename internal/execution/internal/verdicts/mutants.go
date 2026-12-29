@@ -234,7 +234,7 @@ func thinOut(mutants []mutation.Mutant, keep int) []mutation.Mutant {
 
 // WithoutSharedState drops the mutants of Set and Get, which only a test that
 // runs after TestSet can tell from the original; they are the subject of
-// TestSelection_StateLeftByAnEarlierTest.
+// TestRunAll_ReportsCoverageAndJudgesReachedMutants.
 func WithoutSharedState(mutants []mutation.Mutant) []mutation.Mutant {
 	var lines []int
 

@@ -4,14 +4,12 @@ import (
 	"context"
 	"io"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
-	"github.com/sivchari/gomu/internal/schemata"
 )
 
 // The tests in this file build a package for real, one as small as will do:
@@ -102,23 +100,18 @@ func TestUnswitched(t *testing.T) {
 	}
 }
 
-// TestBuild_BaselineThatRunsOutOfTime_NoVerdict has tests that end as a run
-// stopped for a loop does, with no mutant on: nothing is run against them.
+// TestBuild_BaselineThatRunsOutOfTime_NoVerdict verifies that a timeout without
+// a mutant produces no mutant verdict.
 func TestBuild_BaselineThatRunsOutOfTime_NoVerdict(t *testing.T) {
 	t.Parallel()
 
 	test := `package m
 
-import (
-	"fmt"
-	"os"
-	"testing"
-)
+import "testing"
 
 func TestLoops(t *testing.T) {
 	Less(1, 2)
-	fmt.Println(` + strconv.Quote(schemata.LoopMessage) + `)
-	os.Exit(` + strconv.Itoa(schemata.LoopExitCode) + `)
+	panic("test timed out after 1m0s")
 }
 `
 
@@ -179,7 +172,7 @@ func TestBuild_PackageThatCannotBeRewritten_BuiltOnItsOwn(t *testing.T) {
 func buildNow(e *Engine, mutants []mutation.Mutant, verdicts []compilecheck.Verdict, done ...int) []mutation.Result {
 	r := &run{
 		e: e, ctx: context.Background(), timeout: 60, mutants: mutants,
-		results: make([]mutation.Result, len(mutants)), sched: newScheduler(), selecting: true,
+		results: make([]mutation.Result, len(mutants)), sched: newScheduler(), recording: true,
 	}
 
 	g := r.groups()[0]

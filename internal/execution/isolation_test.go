@@ -189,6 +189,46 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestRunAll_VerboseCopyCheckDoesNotFailTheBaseline(t *testing.T) {
+	t.Parallel()
+
+	const tests = `package m
+
+import "testing"
+
+func TestAdd(t *testing.T) {
+	if testing.Verbose() {
+		t.Fatal("verbose mode is unsupported")
+	}
+	if Add(1, 2) != 3 {
+		t.Fatal("Add")
+	}
+}
+`
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": tests}, "a.go")
+	i := mutantAt(t, mutants, addSrc, "func Add", "+", "-")
+	e := engineFor(t, bc, ModeSchemata)
+
+	var warnings strings.Builder
+
+	e.SetWarnWriter(&warnings)
+
+	results, err := e.RunAll(t.Context(), mutants[i:i+1], 1, 60, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := results[0]; got.Status != mutation.StatusKilled || got.Engine != string(ModeSchemata) ||
+		e.Stats().BaselineFailures != 0 {
+		t.Errorf("got %s in %s (%s), want KILLED in schemata", got.Status, got.Engine, got.Error)
+	}
+
+	if !strings.Contains(warnings.String(), "verbose check for skipped tests did not pass") {
+		t.Errorf("the verbose check should explain why the copy was not used: %q", warnings.String())
+	}
+}
+
 // TestRunAll_WhatAMutantWritesDoesNotReachTheNext makes a test leave a file
 // behind only when the code is mutated.
 func TestRunAll_WhatAMutantWritesDoesNotReachTheNext(t *testing.T) {

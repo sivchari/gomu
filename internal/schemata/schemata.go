@@ -41,11 +41,6 @@ const (
 	// EnvRecord is the environment variable that makes a run record which
 	// sites it passes.
 	EnvRecord = "GOMU_RECORD"
-	// LoopExitCode is the exit status of a test binary that passed the site
-	// of the active mutant more often than it was allowed to.
-	LoopExitCode = 87
-	// LoopMessage is what such a test binary prints before it exits.
-	LoopMessage = "gomu: the mutated site was passed more often than allowed"
 )
 
 // maxPasses bounds how many times the rewritten package is type-checked while
@@ -112,12 +107,6 @@ var switchable = map[string]bool{
 // with id 0 none. A run-time package built with another nonce ignores it.
 func (p *Plan) ActiveValue(id int) string {
 	return p.Nonce + ":" + strconv.Itoa(id)
-}
-
-// ActiveLimited is ActiveValue for a run that ends as soon as the site of mutant
-// id has been passed limit times.
-func (p *Plan) ActiveLimited(id int, limit int64) string {
-	return p.ActiveValue(id) + ":" + strconv.FormatInt(limit, 10)
 }
 
 // RecordValue returns the value of GOMU_RECORD that makes a run write the

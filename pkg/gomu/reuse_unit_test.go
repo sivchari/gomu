@@ -64,27 +64,24 @@ func TestReusable(t *testing.T) {
 		entry results.Entry
 		want  bool
 	}{
-		"package: unchanged":            {results.Entry{Status: mutation.StatusKilled, InputHash: "w"}, true},
-		"package: changed":              {results.Entry{Status: mutation.StatusKilled, InputHash: "x"}, false},
-		"package: the global hash":      {results.Entry{Status: mutation.StatusKilled, InputHash: "g"}, false},
-		"an error is never":             {function(mutation.StatusError, nil), false},
-		"killed: unchanged":             {function(mutation.StatusKilled, nil), true},
-		"killed: global changed":        {function(mutation.StatusKilled, func(e *results.Entry) { e.InputHash = "x" }), false},
-		"killed: a function changed":    {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions["A"] = "x" }), false},
-		"killed: a function gone":       {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions["Gone"] = "x" }), false},
-		"killed: the killer changed":    {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions["TestA"] = "x" }), false},
-		"killed: a test was added":      {function(mutation.StatusKilled, func(e *results.Entry) { e.Tests = "x" }), true},
-		"timed out: a test was added":   {function(mutation.StatusTimedOut, func(e *results.Entry) { e.Tests = "x" }), true},
-		"survived: unchanged":           {function(mutation.StatusSurvived, nil), true},
-		"survived: a test was added":    {function(mutation.StatusSurvived, func(e *results.Entry) { e.Tests = "x" }), false},
-		"not covered: a test was added": {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Tests = "x" }), false},
-		"not viable: a test was added":  {function(mutation.StatusNotViable, func(e *results.Entry) { e.Tests = "x" }), true},
-		"no function at all":            {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions = nil }), true},
+		"package: unchanged":              {results.Entry{Status: mutation.StatusKilled, InputHash: "w"}, true},
+		"package: changed":                {results.Entry{Status: mutation.StatusKilled, InputHash: "x"}, false},
+		"package: the global hash":        {results.Entry{Status: mutation.StatusKilled, InputHash: "g"}, false},
+		"an error is never":               {function(mutation.StatusError, nil), false},
+		"killed: old function scope":      {function(mutation.StatusKilled, nil), false},
+		"timed out: old function scope":   {function(mutation.StatusTimedOut, nil), false},
+		"survived: old function scope":    {function(mutation.StatusSurvived, nil), false},
+		"not covered: unchanged":          {function(mutation.StatusNotCovered, nil), true},
+		"not covered: global changed":     {function(mutation.StatusNotCovered, func(e *results.Entry) { e.InputHash = "x" }), false},
+		"not covered: a function changed": {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Functions["A"] = "x" }), false},
+		"not covered: a function gone":    {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Functions["Gone"] = "x" }), false},
+		"not covered: a test was added":   {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Tests = "x" }), false},
+		"not viable: a test was added":    {function(mutation.StatusNotViable, func(e *results.Entry) { e.Tests = "x" }), true},
+		"no function at all":              {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Functions = nil }), true},
 		// A changed hash may sort before the current one as well as after it.
-		"killed: global changed, sorting first":        {function(mutation.StatusKilled, func(e *results.Entry) { e.InputHash = "0" }), false},
-		"killed: a function changed, sorting first":    {function(mutation.StatusKilled, func(e *results.Entry) { e.Functions["A"] = "0" }), false},
-		"survived: a test was added, sorting first":    {function(mutation.StatusSurvived, func(e *results.Entry) { e.Tests = "0" }), false},
-		"not covered: a test was added, sorting first": {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Tests = "0" }), false},
+		"not covered: global changed, sorting first":     {function(mutation.StatusNotCovered, func(e *results.Entry) { e.InputHash = "0" }), false},
+		"not covered: a function changed, sorting first": {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Functions["A"] = "0" }), false},
+		"not covered: a test was added, sorting first":   {function(mutation.StatusNotCovered, func(e *results.Entry) { e.Tests = "0" }), false},
 	} {
 		if got := reusable(c.entry, sampleInputs()); got != c.want {
 			t.Errorf("%s: reusable = %v, want %v", name, got, c.want)
@@ -92,29 +89,36 @@ func TestReusable(t *testing.T) {
 	}
 }
 
-func TestNewEntry_FollowsFunctionsOnlyWhenTheyAreKnown(t *testing.T) {
+func TestNewEntry_StoresDependenciesOfTheVerdict(t *testing.T) {
 	result := func(status mutation.Status, function string, functions []string) mutation.Result {
 		return mutation.Result{Mutant: mutation.Mutant{ID: "x", Function: function}, Status: status, Functions: functions}
 	}
 
 	in := sampleInputs()
 
-	got := newEntry("/mod", result(mutation.StatusKilled, "A", []string{"A", "TestA"}), in)
+	for _, status := range []mutation.Status{mutation.StatusKilled, mutation.StatusSurvived, mutation.StatusTimedOut} {
+		got := newEntry("/mod", result(status, "A", []string{"A", "TestA"}), in)
+		if got.Scope != results.ScopePackage || got.InputHash != "w" || got.Functions != nil || got.Tests != "" {
+			t.Errorf("%s depends on the whole package: %+v", status, got)
+		}
+	}
+
+	got := newEntry("/mod", result(mutation.StatusNotCovered, "A", []string{"A", "TestA"}), in)
 	if got.Scope != results.ScopeFunction || got.InputHash != "g" || got.Tests != "t" || got.Functions["A"] != "a" || got.Functions["TestA"] != "ta" || got.Function != "A" {
 		t.Errorf("a verdict that follows functions: %+v", got)
 	}
 
-	got = newEntry("/mod", result(mutation.StatusKilled, "A", nil), in)
+	got = newEntry("/mod", result(mutation.StatusNotCovered, "A", nil), in)
 	if got.Scope != results.ScopePackage || got.InputHash != "w" || got.Functions != nil || got.Tests != "" {
 		t.Errorf("a verdict of the whole package: %+v", got)
 	}
 
-	got = newEntry("/mod", result(mutation.StatusSurvived, "", []string{}), in)
+	got = newEntry("/mod", result(mutation.StatusNotCovered, "", []string{}), in)
 	if got.Scope != results.ScopeFunction || len(got.Functions) != 0 || got.InputHash != "g" {
 		t.Errorf("a verdict that depends on no function: %+v", got)
 	}
 
-	got = newEntry("/mod", result(mutation.StatusKilled, "A", []string{"A", "Renamed"}), in)
+	got = newEntry("/mod", result(mutation.StatusNotCovered, "A", []string{"A", "Renamed"}), in)
 	if got.Scope != results.ScopePackage || got.InputHash != "w" {
 		t.Errorf("a function the hashes do not know: %+v", got)
 	}

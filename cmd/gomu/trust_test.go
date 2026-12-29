@@ -377,6 +377,7 @@ func TestRun_RejectsInvalidFlags(t *testing.T) {
 		{"--threshold=101", []string{"--threshold", "between 0 and 100"}},
 		{"--threshold=NaN", []string{"--threshold", "between 0 and 100"}},
 		{"--verify=1", []string{"unknown flag: --verify"}},
+		{"--select-tests=false", []string{"unknown flag: --select-tests"}},
 		{"--no-such-flag", []string{"--no-such-flag"}},
 	}
 
