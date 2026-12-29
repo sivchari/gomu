@@ -249,7 +249,7 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 
 	var allMutants []Mutant
 
-	comparisons := &comparisonBounds{file: fileInfo.FileAST, info: fileInfo.TypeInfo}
+	comparisons := &comparisonBounds{info: fileInfo.TypeInfo}
 
 	syntactic := syntacticStatements(fileInfo.FileAST)
 	valueBodies := valueFuncBodies(fileInfo.FileAST)

@@ -23,6 +23,11 @@ func Rel(v, max int, a, b bool, p *int) bool {
 	return a && b || (a || b)
 }
 
+func Length(xs []int) bool {
+	_ = len(xs[1:]) <= 0
+	return len(xs[1:]) < 0
+}
+
 func Arith(x, y int) int {
 	x += y
 	x++
@@ -156,6 +161,10 @@ func TestHintFor(t *testing.T) {
 			"`v < max` became `false`.", "a test where v < max (expects true)."},
 		{"ordered true", "conditional_binary", "v < max", "<", "true", "Rel",
 			"`v < max` became `true`.", "a test where v == max (expects false), or where v > max (expects false)."},
+		{"equivalent result with omitted evaluation", "conditional_binary", "len(xs[1:]) < 0", "<", "false", "Length",
+			"`len(xs[1:]) < 0` became `false`.", "a test that observes a side effect or panic when the original operands are evaluated."},
+		{"equivalent result with the same operands", "conditional_binary", "len(xs[1:]) <= 0", "<=", "==", "Length",
+			"`len(xs[1:]) <= 0` became `len(xs[1:]) == 0`.", "no operand values distinguish these results."},
 		{"equality to an ordered operator", "conditional_binary", "v == max", "==", "<=", "Rel",
 			"`v == max` became `v <= max`.", "a test where v < max (expects false)."},
 		// Relational, operands that are only equal or not equal.
