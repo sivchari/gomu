@@ -59,7 +59,7 @@ func fullSummary() *Summary {
 		UnreliableTests: []UnreliableTest{{Package: "p", Test: "TestA", Output: awkward}, {}},
 		Part: &Part{
 			Index: 1, Count: 2, Gomu: "g", Commit: "c", Options: awkward, TestArgs: []string{"-tags=x"},
-			Mutants: 2, MutantsHash: "mh", CodeHash: "ch", ChangedLines: true, AllMutants: true,
+			Mutants: 2, MutantsHash: "mh", CodeHash: "ch", ChangedLines: true,
 			Unmutated: 1, LeftOut: 2, Nothing: "n", FailedDirs: []string{"p"},
 		},
 	}

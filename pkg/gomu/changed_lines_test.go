@@ -202,7 +202,7 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 		t.Fatal(err)
 	}
 
-	entries, allMutants := storedMutants(t, historyPath)
+	entries := storedMutants(t, historyPath)
 
 	opts.CIMode = true
 	opts.Output = ""
@@ -214,8 +214,8 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 
 	// The run decides no mutant anew. With the overlay engine it may still
 	// record that the tests of the package passed, which the full run did not.
-	if got, all := storedMutants(t, historyPath); !reflect.DeepEqual(got, entries) || all != allMutants {
-		t.Errorf("stored mutants changed: %+v (all mutants: %v), want %+v (all mutants: %v)", got, all, entries, allMutants)
+	if got := storedMutants(t, historyPath); !reflect.DeepEqual(got, entries) {
+		t.Errorf("stored mutants changed: %+v, want %+v", got, entries)
 	}
 
 	if engine == string(execution.ModeSchemata) {
@@ -226,9 +226,8 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 	}
 }
 
-// storedMutants returns what the history at path holds of the mutants: every
-// entry, and whether they were generated as all mutants.
-func storedMutants(t *testing.T, path string) ([]results.Entry, bool) {
+// storedMutants returns every recorded mutant at path.
+func storedMutants(t *testing.T, path string) []results.Entry {
 	t.Helper()
 
 	store, err := results.Open(path)
@@ -236,7 +235,7 @@ func storedMutants(t *testing.T, path string) ([]results.Entry, bool) {
 		t.Fatal(err)
 	}
 
-	return store.Entries(), store.AllMutants()
+	return store.Entries()
 }
 
 func TestChangedLinesSelectedSurvivorsFailGate(t *testing.T) {

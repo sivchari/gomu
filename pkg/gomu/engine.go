@@ -128,12 +128,6 @@ type RunOptions struct {
 	// else a line now and then. Nil says nothing.
 	Progress io.Writer
 
-	// AllMutants makes the relational and logical mutators generate every
-	// replacement operator. By default they generate the minimal set: the
-	// replacements that no test can tell apart from those are left out (a < b
-	// becomes <=, != and false, not also >, >=, == and !=).
-	AllMutants bool
-
 	// ChangedLines restricts mutation testing to the mutants of added and
 	// modified lines. The lines are counted as the files of an incremental run
 	// are: since BaseSHA up to HEAD, or else since HEAD left the base branch up
@@ -345,7 +339,6 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 	}
 
 	if opts != nil {
-		mutator.SetAllMutants(opts.AllMutants)
 		executor.SetTestArgs(opts.TestArgs)
 
 		mode, err := execution.ParseMode(opts.Engine)
@@ -828,7 +821,7 @@ type outcome struct {
 	reused  int
 	// unmutated is the number of files whose mutants could not be generated.
 	unmutated int
-	// leftOut is the number of mutants that the skip rules or //gomu:ignore
+	// leftOut is the number of mutants that //gomu:ignore
 	// comments keep out of the run.
 	leftOut int
 	// part describes the whole run when this one is a part of it.
@@ -938,7 +931,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 			current[results.Relative(root, file)] = all
 		}
 
-		leftOut += len(generation.Skipped) + len(generation.Ignored)
+		leftOut += len(generation.Ignored)
 
 		generated := only.keep(generation)
 
@@ -968,7 +961,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	part := e.takePart(perFile, opts, scope, root, unmutated, leftOut)
 	mutants, owner, shares := gather(files, perFile, dirs)
 
-	e.dropOutdated(current, opts)
+	e.dropOutdated(current, opts.Verbose)
 
 	if len(mutants) == 0 {
 		return &outcome{unmutated: unmutated, leftOut: leftOut, part: part}, e.checkPackages(ctx, dirs.sorted(), opts)
@@ -1120,7 +1113,7 @@ func (e *Engine) run(ctx context.Context, plan *reusePlan, owner []*fileMutants,
 			return
 		}
 
-		e.storeVerdict(p, plan, r, root, opts.Verbose)
+		e.storeVerdict(p, r, root, opts.Verbose)
 
 		if p.pending == 0 {
 			e.storePackage(p, plan, root, opts.Verbose)
@@ -1346,7 +1339,7 @@ func (e *Engine) dryRun(w io.Writer, root string, files []string, opts *RunOptio
 
 	totalMutants := 0
 	filesWithMutants := 0
-	skipped, ignored := 0, 0
+	ignored := 0
 
 	perFile := make([][]mutation.Mutant, len(files))
 	failures := make([]error, len(files))
@@ -1365,7 +1358,6 @@ func (e *Engine) dryRun(w io.Writer, root string, files []string, opts *RunOptio
 
 		warnGeneration(generation)
 
-		skipped += len(generation.Skipped)
 		ignored += len(generation.Ignored)
 		perFile[i] = generation.Mutants
 	}
@@ -1400,10 +1392,6 @@ func (e *Engine) dryRun(w io.Writer, root string, files []string, opts *RunOptio
 	}
 
 	fmt.Fprintf(w, "\nTotal: %d mutant(s) across %d file(s)\n", totalMutants, filesWithMutants)
-
-	if skipped > 0 {
-		fmt.Fprintf(w, "Left out: %d mutant(s) that no test is worth writing for; --all-mutants keeps them\n", skipped)
-	}
 
 	if ignored > 0 {
 		fmt.Fprintf(w, "Ignored: %d mutant(s) by //gomu:ignore\n", ignored)

@@ -9,22 +9,11 @@ import (
 // TypeChecker validates mutations against type information.
 type TypeChecker struct {
 	typeInfo *types.Info
-	// allMutants says that the mutators generate every replacement, not the
-	// minimal set; see SetAllMutants.
-	allMutants bool
 }
 
 // NewTypeChecker creates a new type checker.
 func NewTypeChecker(typeInfo *types.Info) *TypeChecker {
 	return &TypeChecker{typeInfo: typeInfo}
-}
-
-// SetAllMutants tells the checker that the mutators generate every
-// replacement operator. By default it expects the minimal set, in which the
-// candidates for == and != depend on whether the operands are ordered, and
-// keeps the ones that fit.
-func (tc *TypeChecker) SetAllMutants(on bool) {
-	tc.allMutants = on
 }
 
 // IsValidMutation checks if a mutation is valid for the given node.
@@ -38,10 +27,12 @@ func (tc *TypeChecker) IsValidMutation(node ast.Node, mutant Mutant) bool {
 		return tc.isValidErrorNilifyMutation(node, mutant)
 	}
 
-	// The minimal set of comparisons has a defined behavior without type
-	// information as well: operands of an unknown type count as unordered.
-	if mutant.Type == conditionalBinaryType && !tc.allMutants {
-		return tc.isValidMinimalConditionalMutation(node, mutant)
+	if mutant.Type == conditionalBinaryType {
+		if isBoolConst(mutant.Mutated) {
+			return tc.isValidForcedComparison(node, mutant)
+		}
+
+		return tc.typeInfo == nil || tc.isValidConditionalMutation(node, mutant)
 	}
 
 	if tc.typeInfo == nil {
@@ -55,8 +46,6 @@ func (tc *TypeChecker) IsValidMutation(node ast.Node, mutant Mutant) bool {
 		return tc.isValidArithmeticBinaryMutation(node, mutant)
 	case arithmeticAssignType:
 		return tc.isValidArithmeticAssignMutation(node, mutant)
-	case conditionalBinaryType:
-		return tc.isValidConditionalMutation(node, mutant)
 
 	// Mutation types that don't require type-based validation
 	// - arithmeticIncDecType: ++/-- only applies to numeric types (compiler enforces)
@@ -185,43 +174,20 @@ func (tc *TypeChecker) isValidConditionalMutation(node ast.Node, mutant Mutant) 
 	return tc.isComparisonOpValidForType(leftType, mutant.Mutated)
 }
 
-// isValidMinimalConditionalMutation selects, from the candidates of the
-// ConditionalMutator, the ones that belong to the minimal set for the operands
-// of node.
-//
-// == and != have a different set for operands that are ordered (integers,
-// floats, strings) and for the others, which have no <, <=, > and >=. Where
-// the type of the operands is not known the set of the others is used, which
-// never produces a mutant that does not compile.
-func (tc *TypeChecker) isValidMinimalConditionalMutation(node ast.Node, mutant Mutant) bool {
+// isValidForcedComparison selects the constant replacements for a comparison.
+func (tc *TypeChecker) isValidForcedComparison(node ast.Node, mutant Mutant) bool {
 	expr, ok := node.(*ast.BinaryExpr)
 	if !ok {
 		return false
 	}
 
 	switch mutant.Original {
-	case "==", "!=":
+	case "==":
+		return mutant.Mutated == boolFalse || !tc.hasOrderedOperands(expr)
+	case "!=":
+		return mutant.Mutated == boolTrue || !tc.hasOrderedOperands(expr)
 	default:
-		// <, <=, > and >= are only defined on ordered operands, so the
-		// candidates are the minimal set; only the operator may not apply.
-		if isBoolConst(mutant.Mutated) || tc.typeInfo == nil {
-			return true
-		}
-
-		return tc.isValidConditionalMutation(node, mutant)
-	}
-
-	ordered := tc.hasOrderedOperands(expr)
-
-	switch mutant.Mutated {
-	case "<", "<=", ">", ">=":
-		return ordered
-	case boolFalse:
-		return mutant.Original == "==" || !ordered
-	case boolTrue:
-		return mutant.Original == "!=" || !ordered
-	default:
-		return false
+		return true
 	}
 }
 

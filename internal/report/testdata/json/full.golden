@@ -183,7 +183,6 @@
     "mutantsHash": "mh",
     "codeHash": "ch",
     "changedLines": true,
-    "allMutants": true,
     "unmutated": 1,
     "leftOut": 2,
     "nothing": "n",

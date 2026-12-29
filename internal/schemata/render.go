@@ -412,31 +412,10 @@ func (s *site) writeForm(r *renderer) {
 		}
 
 		s.writeForced(r, t, f, func() { s.writeTable(r, "OpQ") })
-	case formForce:
-		t, f := s.forcedIDs()
-		s.writeForced(r, t, f, func() { r.text(s.start, s.end, s.kids) })
+	case formCmpDirect:
+		s.writeCmpDirect(r)
 	case formLogic:
 		s.writeLogic(r)
-	case formCmpXor:
-		r.lit("((")
-		r.text(s.start, s.end, s.kids)
-		r.lit(") != %s.Is(%d))", rtAlias, s.lo())
-	case formAnd, formOr:
-		n, _ := s.node.(*ast.BinaryExpr)
-		cmp := "!="
-
-		if s.form == formOr {
-			cmp = "=="
-		}
-
-		f := fmt.Sprintf("(gomuRT.Active == %d)", s.lo())
-
-		r.lit("(%s.Is(%d) %s ((", rtAlias, s.lo(), cmp)
-		r.node(n.X, s.kids)
-		r.lit(") %s %s && (", cmp, f)
-		r.gap(n.X, n.Y)
-		r.node(n.Y, s.kids)
-		r.lit(") %s %s))", cmp, f)
 	case formNot:
 		n, _ := s.node.(*ast.UnaryExpr)
 
@@ -563,20 +542,51 @@ func (s *site) writeForced(r *renderer, t, f int, write func()) {
 	r.lit("))")
 }
 
-// writeLogic writes "x && y" or "x || y" with the variants that replace it by
-// x, by y, by a constant, or by a comparison of x and y.
+// writeCmpDirect writes a comparison with the variants that force or invert its result.
+func (s *site) writeCmpDirect(r *renderer) {
+	t, f := s.forcedIDs()
+	inverted := 0
+
+	for _, v := range s.vars {
+		if !v.forces() {
+			inverted = v.id
+
+			break
+		}
+	}
+
+	if t == 0 && f == 0 {
+		r.lit("((")
+		r.text(s.start, s.end, s.kids)
+		r.lit(") != %s.Is(%d))", rtAlias, inverted)
+
+		return
+	}
+
+	s.writeForced(r, t, f, func() {
+		if inverted == 0 {
+			r.text(s.start, s.end, s.kids)
+
+			return
+		}
+
+		r.lit("((")
+		r.text(s.start, s.end, s.kids)
+		r.lit(") != (gomuRT.Active == %d))", inverted)
+	})
+}
+
+// writeLogic writes "x && y" or "x || y" with its operand, constant and operator variants.
 //
-// Each operand is written once, with the sites inside it, and runs only where
-// the active variant needs it: x is skipped while y or the constant is on, y
-// while x or the constant is on. The comparison needs both operands whatever
-// they are, which the short-circuit form cannot give, so it has a copy of the
-// operands as they are in the original. Only one variant is on at a time, so
-// no site inside the copy can be.
+// Operator variants copy the original operands because only one mutant can be
+// active and no nested mutant can be active inside these copies.
 func (s *site) writeLogic(r *renderer) {
 	n, _ := s.node.(*ast.BinaryExpr)
 	and := n.Op == token.LAND
 
-	var left, right, force, cmp int
+	var left, right, force int
+
+	var operators []variant
 
 	for i := range s.vars {
 		v := &s.vars[i]
@@ -589,7 +599,7 @@ func (s *site) writeLogic(r *renderer) {
 		case v.forces():
 			force = v.id
 		default:
-			cmp = v.id
+			operators = append(operators, *v)
 		}
 	}
 
@@ -597,8 +607,12 @@ func (s *site) writeLogic(r *renderer) {
 
 	r.lit("(%s.HitB(%d, %d) && (", rtAlias, s.lo(), s.hi())
 
-	if cmp != 0 {
-		r.lit("(gomuRT.Active != %d && ", cmp)
+	if len(operators) > 0 {
+		r.lit("(")
+
+		for _, v := range operators {
+			r.lit("gomuRT.Active != %d && ", v.id)
+		}
 	}
 
 	r.lit("(")
@@ -608,19 +622,17 @@ func (s *site) writeLogic(r *renderer) {
 	s.writeGuarded(r, n.Y, yGuards)
 	r.lit(")")
 
-	if cmp != 0 {
-		op := token.EQL
-		if !and {
-			op = token.NEQ
-		}
+	if len(operators) > 0 {
+		r.lit(")")
+	}
 
-		r.lit(") || (gomuRT.Active == %d && (", cmp)
+	for _, v := range operators {
+		r.lit(" || (gomuRT.Active == %d && (", v.id)
 		r.lit("(")
 		r.copyOf(n.X, nil)
-		r.lit(") %s (", op)
+		r.lit(") %s (", v.tok)
 		r.copyOf(n.Y, nil)
-		r.lit("))")
-		r.lit(")")
+		r.lit(")))")
 	}
 
 	r.lit("))")

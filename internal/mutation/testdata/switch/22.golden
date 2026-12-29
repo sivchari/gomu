@@ -14,7 +14,7 @@ func classify(x int) string {
 func tagless(x int) string {
 	switch {
 	case x > 0:
-		return "positive"
+		return ""
 	default:
 		return "non-positive"
 	}
@@ -22,7 +22,9 @@ func tagless(x int) string {
 
 func withNilCase(err error) error {
 	switch err {
-
+	case nil:
+	default:
+		return err
 	}
 
 	return nil

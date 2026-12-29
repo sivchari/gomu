@@ -245,8 +245,7 @@ func TestBuild_ShortCircuitAndSingleEvaluation(t *testing.T) {
 		}
 	}
 
-	// Guard(nil) dereferences nil only under the two mutants that defeat the
-	// nil check; no other mutant may make the guard fail.
+	// Guard(nil) dereferences nil when the mutant evaluates the guarded operand.
 	guard := lineOf(t, shortCircuitSrc, "func Guard")
 
 	for _, in := range inputs {
@@ -257,8 +256,19 @@ func TestBuild_ShortCircuitAndSingleEvaluation(t *testing.T) {
 
 		out, _ := runActive(t, plan, bin, dir, id)
 
+		wantPanic := false
+
+		if in.Mutant.Line == guard {
+			switch in.Mutant.Original {
+			case "!=":
+				wantPanic = in.Mutant.Mutated == "==" || in.Mutant.Mutated == litTrue
+			case "&&":
+				wantPanic = in.Mutant.Mutated == "||" || in.Mutant.Mutated == "==" || in.Mutant.Mutated == litRight
+			}
+		}
+
 		panics := strings.Contains(out, "panic:")
-		if panics != (in.Mutant.Line == guard && in.Mutant.Type != "boundary_value" && (in.Mutant.Original == "!=" || in.Mutant.Original == "&&")) {
+		if panics != wantPanic {
 			t.Errorf("mutant %d (%s at line %d): panic = %v\n%s", id, in.Mutant.Description, in.Mutant.Line, panics, out)
 		}
 	}
@@ -303,8 +313,8 @@ func TestOnce(t *testing.T) {
 }
 `
 
-// TestBuild_EvaluatesOperandsOnce counts calls of the operands of every
-// switchable mutant: each runs once, whichever mutant is active.
+// TestBuild_EvaluatesOperandsOnce counts operand calls, including the comparison
+// constants that suppress both operands.
 func TestBuild_EvaluatesOperandsOnce(t *testing.T) {
 	t.Parallel()
 
@@ -320,10 +330,12 @@ func TestBuild_EvaluatesOperandsOnce(t *testing.T) {
 	// The mutants that replace an operand or remove a statement change what
 	// the test counts on purpose; this checks the operator mutants.
 	operators := []int{0}
+	forced := make(map[int]bool)
 
 	for _, in := range inputs {
 		if id, ok := plan.ID[in.Index]; ok && operatorTypes[in.Mutant.Type] {
 			operators = append(operators, id)
+			forced[id] = in.Mutant.Type == typeCondBinary && (in.Mutant.Mutated == litTrue || in.Mutant.Mutated == litFalse)
 		}
 	}
 
@@ -333,9 +345,14 @@ func TestBuild_EvaluatesOperandsOnce(t *testing.T) {
 			t.Fatalf("mutant %d: tests failed:\n%s", id, out)
 		}
 
+		want := "calls [1 1 1 1 1 1 1 1]"
+		if forced[id] {
+			want = "calls [1 1 0 0 1 1 1 1]"
+		}
+
 		// The one mutant that flips calls[i]++ changes the counts themselves.
-		if id != incDecID && !strings.Contains(out, "calls [1 1 1 1 1 1 1 1]") {
-			t.Errorf("mutant %d: an operand was not evaluated exactly once:\n%s", id, out)
+		if id != incDecID && !strings.Contains(out, want) {
+			t.Errorf("mutant %d: want %s:\n%s", id, want, out)
 		}
 
 		if id != 0 {

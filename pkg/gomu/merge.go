@@ -6,6 +6,8 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
@@ -58,7 +60,6 @@ func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 		CIMode:       opts.CIMode,
 		Verbose:      opts.Verbose,
 		ChangedLines: whole.ChangedLines,
-		AllMutants:   whole.AllMutants,
 		TestArgs:     whole.TestArgs,
 		Incremental:  true,
 	}
@@ -153,8 +154,9 @@ func (e *Engine) combineStores(root string, reports []shard.Report, summary *rep
 		}
 	}
 
-	// A changed-lines run says nothing about the other mutants of its files.
-	if !opts.ChangedLines {
+	// Only a whole-file run of the current policy determines which current IDs are obsolete.
+	part := reports[0].Summary.Part
+	if !part.ChangedLines && slices.Contains(strings.Fields(part.Options), mutationPolicyOption) {
 		current := make(map[string][]mutation.Mutant)
 
 		for _, r := range summary.Results {
@@ -162,8 +164,7 @@ func (e *Engine) combineStores(root string, reports []shard.Report, summary *rep
 			current[file] = append(current[file], r.Mutant)
 		}
 
-		e.store.SetAllMutants(opts.AllMutants)
-		e.dropOutdated(current, opts)
+		e.dropOutdated(current, opts.Verbose)
 	}
 
 	e.saveStore(opts.Verbose)

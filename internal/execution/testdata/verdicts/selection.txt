@@ -4,6 +4,7 @@ KILLED     a.go:6:7 boundary_value: Replace integer literal 4 with 5
 KILLED     a.go:6:7 boundary_value: Replace integer literal 4 with 3
 KILLED     a.go:8:9 arithmetic_binary: Replace + with -
 KILLED     a.go:8:9 arithmetic_binary: Replace + with *
+KILLED     a.go:8:9 arithmetic_binary: Replace + with /
 KILLED     a.go:8:13 boundary_value: Replace integer literal 1 with 2
 KILLED     a.go:8:13 boundary_value: Replace integer literal 1 with 0
 KILLED     a.go:13:14 empty_block: Remove all statements in block
@@ -28,6 +29,7 @@ NOT_VIABLE a.go:30:12 empty_block: Remove all statements in block
 NOT_VIABLE a.go:30:14 statement_removal: Remove statement
 KILLED     a.go:30:20 arithmetic_binary: Replace + with -
 KILLED     a.go:30:20 arithmetic_binary: Replace + with *
+KILLED     a.go:30:20 arithmetic_binary: Replace + with /
 KILLED     a.go:30:24 boundary_value: Replace integer literal 1 with 2
 KILLED     a.go:30:24 boundary_value: Replace integer literal 1 with 0
 KILLED     a.go:35:23 return_zero_value: Replace return "hi" with return ""
@@ -43,6 +45,9 @@ SURVIVED   a.go:42:7 boundary_value: Replace integer literal 0 with 1
 KILLED     a.go:43:2 loop_condition: Replace loop condition "i < n" with false
 TIMED_OUT  a.go:43:2 loop_condition: Replace loop condition "i < n" with true
 KILLED     a.go:43:6 conditional_binary: Replace < with <=
+KILLED     a.go:43:6 conditional_binary: Replace < with >
+KILLED     a.go:43:6 conditional_binary: Replace < with >=
+KILLED     a.go:43:6 conditional_binary: Replace < with ==
 SURVIVED   a.go:43:6 conditional_binary: Replace < with !=
 TIMED_OUT  a.go:43:12 empty_block: Remove all statements in block
 TIMED_OUT  a.go:44:3 arithmetic_incdec: Replace ++ with --

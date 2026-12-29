@@ -26,27 +26,35 @@ type operatorCase struct {
 // orderedCases covers each relational operator on operands that have an order.
 func orderedCases() []operatorCase {
 	rows := []struct {
-		op   string
-		want map[string]string
+		op     string
+		forced string
 	}{
-		{"<", map[string]string{"<=": "a <= b", "!=": "a != b", "false": "false"}},
-		{"<=", map[string]string{"<": "a < b", "==": "a == b", "true": "true"}},
-		{">", map[string]string{">=": "a >= b", "!=": "a != b", "false": "false"}},
-		{">=", map[string]string{">": "a > b", "==": "a == b", "true": "true"}},
-		{"==", map[string]string{"<=": "a <= b", ">=": "a >= b", "false": "false"}},
-		{"!=", map[string]string{"<": "a < b", ">": "a > b", "true": "true"}},
+		{"<", "false"},
+		{"<=", "true"},
+		{">", "false"},
+		{">=", "true"},
+		{"==", "false"},
+		{"!=", "true"},
 	}
 
 	cases := make([]operatorCase, 0, 24)
 
 	for _, typ := range []string{"int", "uint8", "float64", "string"} {
 		for _, row := range rows {
+			want := map[string]string{row.forced: row.forced}
+
+			for _, replacement := range rows {
+				if replacement.op != row.op {
+					want[replacement.op] = "a " + replacement.op + " b"
+				}
+			}
+
 			cases = append(cases, operatorCase{
 				typ:    conditionalBinaryType,
 				name:   fmt.Sprintf("%s %s", typ, row.op),
 				params: "a, b " + typ,
 				expr:   "a " + row.op + " b",
-				want:   row.want,
+				want:   want,
 			})
 		}
 	}
@@ -55,7 +63,7 @@ func orderedCases() []operatorCase {
 }
 
 // unorderedCases covers == and != on operands that cannot be ordered: the
-// ordering operators would not compile, so only the two constants remain.
+// ordering operators would not compile.
 func unorderedCases() []operatorCase {
 	cases := make([]operatorCase, 0, 28)
 
@@ -63,11 +71,11 @@ func unorderedCases() []operatorCase {
 		cases = append(cases,
 			operatorCase{
 				typ: conditionalBinaryType, name: typ + " ==", params: "a, b " + typ, expr: "a == b",
-				want: map[string]string{"false": "false", "true": "true"},
+				want: map[string]string{"false": "false", "true": "true", "!=": "a != b"},
 			},
 			operatorCase{
 				typ: conditionalBinaryType, name: typ + " !=", params: "a, b " + typ, expr: "a != b",
-				want: map[string]string{"true": "true", "false": "false"},
+				want: map[string]string{"true": "true", "false": "false", "==": "a == b"},
 			},
 		)
 	}
@@ -76,11 +84,11 @@ func unorderedCases() []operatorCase {
 		cases = append(cases,
 			operatorCase{
 				typ: conditionalBinaryType, name: typ + " == nil", params: "a " + typ, expr: "a == nil",
-				want: map[string]string{"false": "false", "true": "true"},
+				want: map[string]string{"false": "false", "true": "true", "!=": "a != nil"},
 			},
 			operatorCase{
 				typ: conditionalBinaryType, name: typ + " != nil", params: "a " + typ, expr: "a != nil",
-				want: map[string]string{"true": "true", "false": "false"},
+				want: map[string]string{"true": "true", "false": "false", "==": "a == nil"},
 			},
 		)
 	}
@@ -94,13 +102,13 @@ func logicalCases() []operatorCase {
 		{
 			typ: logicalBinaryType, name: "&&", params: "a, b bool", expr: "a && b",
 			want: map[string]string{
-				logicalLeftOperand: "a", logicalRightOperand: "b", "false": "false", "==": "a == b",
+				logicalLeftOperand: "a", logicalRightOperand: "b", "false": "false", "==": "a == b", "||": "a || b",
 			},
 		},
 		{
 			typ: logicalBinaryType, name: "||", params: "a, b bool", expr: "a || b",
 			want: map[string]string{
-				logicalLeftOperand: "a", logicalRightOperand: "b", "true": "true", "!=": "a != b",
+				logicalLeftOperand: "a", logicalRightOperand: "b", "true": "true", "!=": "a != b", "&&": "a && b",
 			},
 		},
 		{
@@ -108,13 +116,13 @@ func logicalCases() []operatorCase {
 			// (a < b) == (c < d), not a < (b == c) < d.
 			typ: logicalBinaryType, name: "&& of comparisons", params: "a, b, c, d int", expr: "a < b && c < d",
 			want: map[string]string{
-				logicalLeftOperand: "a < b", logicalRightOperand: "c < d", "false": "false", "==": "a < b == (c < d)",
+				logicalLeftOperand: "a < b", logicalRightOperand: "c < d", "false": "false", "==": "a < b == (c < d)", "||": "a < b || c < d",
 			},
 		},
 		{
 			typ: logicalBinaryType, name: "|| of comparisons", params: "a, b, c, d int", expr: "a < b || c < d",
 			want: map[string]string{
-				logicalLeftOperand: "a < b", logicalRightOperand: "c < d", "true": "true", "!=": "a < b != (c < d)",
+				logicalLeftOperand: "a < b", logicalRightOperand: "c < d", "true": "true", "!=": "a < b != (c < d)", "&&": "a < b && c < d",
 			},
 		},
 	}
@@ -161,16 +169,14 @@ func operatorFixture(t *testing.T, cases []operatorCase) (string, []int) {
 }
 
 // operatorMutants returns the relational and logical mutants of each case, by
-// the Mutated value, after generating them with the given engine setting.
-func operatorMutants(t *testing.T, path string, cases []operatorCase, lines []int, all bool) []map[string]Mutant {
+// the Mutated value.
+func operatorMutants(t *testing.T, path string, cases []operatorCase, lines []int) []map[string]Mutant {
 	t.Helper()
 
 	engine, err := New()
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-
-	engine.SetAllMutants(all)
 
 	mutants, err := engine.GenerateMutants(path)
 	if err != nil {
@@ -209,9 +215,8 @@ func keysOf(m map[string]Mutant) []string {
 	return keys
 }
 
-// TestMinimalOperators_Sets checks the default mutant set of every row of the
-// design: the replacements that no test could tell apart are not generated.
-func TestMinimalOperators_Sets(t *testing.T) {
+// TestOperators_Sets checks the configured operators after type checking.
+func TestOperators_Sets(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
@@ -225,7 +230,7 @@ func TestMinimalOperators_Sets(t *testing.T) {
 	cases = append(cases, logicalCases()...)
 
 	path, lines := operatorFixture(t, cases)
-	got := operatorMutants(t, path, cases, lines, false)
+	got := operatorMutants(t, path, cases, lines)
 
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -243,9 +248,9 @@ func TestMinimalOperators_Sets(t *testing.T) {
 	}
 }
 
-// TestMinimalOperators_Apply applies each mutant of the default set and
+// TestOperators_Apply applies each mutant and
 // checks the expression it leaves behind, with both ways of writing it out.
-func TestMinimalOperators_Apply(t *testing.T) {
+func TestOperators_Apply(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}
@@ -259,7 +264,7 @@ func TestMinimalOperators_Apply(t *testing.T) {
 	cases = append(cases, logicalCases()...)
 
 	path, lines := operatorFixture(t, cases)
-	got := operatorMutants(t, path, cases, lines, false)
+	got := operatorMutants(t, path, cases, lines)
 
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -270,7 +275,7 @@ func TestMinimalOperators_Apply(t *testing.T) {
 		for mutated, want := range c.want {
 			m, ok := got[i][mutated]
 			if !ok {
-				continue // reported by TestMinimalOperators_Sets
+				continue // reported by TestOperators_Sets
 			}
 
 			for name, apply := range map[string]func([]byte, string, Mutant) ([]byte, error){
@@ -292,74 +297,27 @@ func TestMinimalOperators_Apply(t *testing.T) {
 	}
 }
 
-// TestMinimalOperators_AllMutantsKeepsEveryReplacement checks the opt-out:
-// with all mutants asked for, the relational operators are replaced by every
-// operator that compiles, and && and || only by each other, as before.
-func TestMinimalOperators_AllMutantsKeepsEveryReplacement(t *testing.T) {
-	if testing.Short() {
-		t.Skip("spawns the Go toolchain")
-	}
-
-	t.Parallel()
-
-	cases := []operatorCase{
-		{typ: conditionalBinaryType, name: "<", params: "a, b int", expr: "a < b", want: map[string]string{"<=": "", ">": "", ">=": "", "==": "", "!=": ""}},
-		{typ: conditionalBinaryType, name: "<=", params: "a, b int", expr: "a <= b", want: map[string]string{"<": "", ">": "", ">=": "", "==": "", "!=": ""}},
-		{typ: conditionalBinaryType, name: ">", params: "a, b int", expr: "a > b", want: map[string]string{">=": "", "<": "", "<=": "", "==": "", "!=": ""}},
-		{typ: conditionalBinaryType, name: ">=", params: "a, b int", expr: "a >= b", want: map[string]string{">": "", "<": "", "<=": "", "==": "", "!=": ""}},
-		{typ: conditionalBinaryType, name: "==", params: "a, b int", expr: "a == b", want: map[string]string{"!=": "", "<": "", "<=": "", ">": "", ">=": ""}},
-		{typ: conditionalBinaryType, name: "!=", params: "a, b int", expr: "a != b", want: map[string]string{"==": "", "<": "", "<=": "", ">": "", ">=": ""}},
-		{typ: conditionalBinaryType, name: "== bool", params: "a, b bool", expr: "a == b", want: map[string]string{"!=": ""}},
-		{typ: conditionalBinaryType, name: "== nil", params: "a *int", expr: "a == nil", want: map[string]string{"!=": ""}},
-		{typ: logicalBinaryType, name: "&&", params: "a, b bool", expr: "a && b", want: map[string]string{"||": ""}},
-		{typ: logicalBinaryType, name: "||", params: "a, b bool", expr: "a || b", want: map[string]string{"&&": ""}},
-	}
-
-	path, lines := operatorFixture(t, cases)
-	got := operatorMutants(t, path, cases, lines, true)
-
-	for i, c := range cases {
-		var want []string
-		for k := range c.want {
-			want = append(want, k)
-		}
-
-		slices.Sort(want)
-
-		if have := keysOf(got[i]); !slices.Equal(have, want) {
-			t.Errorf("%s: mutants %q, want %q", c.expr, have, want)
-		}
-	}
-}
-
-// TestMinimalOperators_NoTypeInformation checks that where the operand type
-// is not known the unordered set is used, never a mutant that may not compile.
-func TestMinimalOperators_NoTypeInformation(t *testing.T) {
+// TestOperators_NoTypeInformation keeps comparison candidates for the compiler to check.
+func TestOperators_NoTypeInformation(t *testing.T) {
 	t.Parallel()
 
 	tc := NewTypeChecker(nil)
 
 	node := mustParseBinary(t, "a == b")
 
-	for mutated, want := range map[string]bool{"false": true, "true": true, "<=": false, ">=": false} {
+	for mutated, want := range map[string]bool{"false": true, "true": true, "<=": true, ">=": true} {
 		m := Mutant{Type: conditionalBinaryType, Original: "==", Mutated: mutated}
 
 		if got := tc.IsValidMutation(node, m); got != want {
 			t.Errorf("== -> %s without type information: valid = %v, want %v", mutated, got, want)
 		}
 	}
-
-	tc.SetAllMutants(true)
-
-	if !tc.IsValidMutation(node, Mutant{Type: conditionalBinaryType, Original: "==", Mutated: "<="}) {
-		t.Error("all mutants: == -> <= without type information must be kept")
-	}
 }
 
-// TestMinimalOperators_MergesWithBranchCondition checks that "if a < b"
+// TestOperators_MergesWithBranchCondition checks that "if a < b"
 // becoming "if false" is one mutant, not one of the conditional mutator and
 // one of the branch mutator.
-func TestMinimalOperators_MergesWithBranchCondition(t *testing.T) {
+func TestOperators_MergesWithBranchCondition(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
 	}

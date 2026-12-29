@@ -39,8 +39,6 @@ type ownBuildFixture struct {
 	// name is the file in testdata/ownbuild, without its extension.
 	name            string
 	goMod, src, tst string
-	// minimal compares the default set of mutants instead of all of them.
-	minimal bool
 	// skip leaves out the mutants of the line that contains it.
 	skip string
 	// types are the kinds compared; nil compares every kind.
@@ -63,7 +61,7 @@ var (
 		name: "multi_line_sites", goMod: "module example.com/m\n\ngo 1.12\n", src: multiLineSrc, tst: multiLineTest,
 	}
 	minimalConstants = ownBuildFixture{
-		name: "minimal_constants", src: minimalConstSrc, tst: minimalConstTest, minimal: true,
+		name: "minimal_constants", src: minimalConstSrc, tst: minimalConstTest,
 		types: map[string]bool{typeCondBinary: true, typeLogicBinary: true},
 	}
 	postStatements = ownBuildFixture{
@@ -240,12 +238,7 @@ func (f ownBuildFixture) recorded(t *testing.T, inputs []Input, overrides string
 func checkOwnBuilds(t *testing.T, f ownBuildFixture, regenerate bool) {
 	t.Helper()
 
-	load := loadPackage
-	if f.minimal {
-		load = loadMinimalPackage
-	}
-
-	pkg, dir, inputs := load(t, f.files())
+	pkg, dir, inputs := loadPackage(t, f.files())
 	compared := f.compared(t, inputs)
 	got := make([]ownBuild, len(compared))
 

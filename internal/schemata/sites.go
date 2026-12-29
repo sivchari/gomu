@@ -5,6 +5,7 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
+	"slices"
 	"strconv"
 )
 
@@ -46,11 +47,8 @@ const (
 	formBit                       // gomuRT.Bit(gomuRT.Op(lo, hi, op), x, y)
 	formShift                     // gomuRT.Shift(gomuRT.Op(lo, hi, op), x, y)
 	formCmp                       // gomuRT.CmpO/E(gomuRT.Op(lo, hi, op), x, y)
-	formCmpXor                    // ((x == y) != gomuRT.Is(id))
-	formForce                     // a comparison that a variant forces to true or false
+	formCmpDirect                 // a comparison with constant or inverted variants
 	formLogic                     // && or || with variants that replace it
-	formAnd                       // short-circuit && that becomes ||, selected by gomuRT.Is(id)
-	formOr                        // short-circuit || that becomes &&, selected by gomuRT.Is(id)
 	formNot                       // ((x) == gomuRT.Is(id))
 	formNeg                       // gomuRT.Neg(id, x)
 	formAssign                    // if gomuRT.Active == id { x -= y } else { x += y }
@@ -153,18 +151,6 @@ func (v *variant) forces() bool {
 	m := v.in.Mutant.Mutated
 
 	return m == litTrue || m == litFalse
-}
-
-// onlyForced reports whether every variant of s replaces the expression by a
-// boolean constant.
-func onlyForced(s *site) bool {
-	for i := range s.vars {
-		if !s.vars[i].forces() {
-			return false
-		}
-	}
-
-	return true
 }
 
 // forcedIDs returns the IDs of the variants that force the expression to true
@@ -469,21 +455,14 @@ func (b *builder) bitwise(s *site, n *ast.BinaryExpr) string {
 
 // compare prepares a site for == != < <= > >=.
 func (b *builder) compare(s *site, n *ast.BinaryExpr) string {
-	if len(s.vars) == 1 {
-		v := s.vars[0]
-		if (n.Op == token.EQL && v.tok == token.NEQ) || (n.Op == token.NEQ && v.tok == token.EQL) {
-			// Negating a comparison needs no operand type, so it also covers
-			// comparisons with nil.
-			s.form = formCmpXor
-
-			return ""
-		}
-	}
-
-	if onlyForced(s) {
-		// The comparison stays as it is, behind the check that forces it; it
-		// needs no operand type.
-		s.form = formForce
+	operator := slices.ContainsFunc(s.vars, func(v variant) bool {
+		return !v.forces() &&
+			(n.Op != token.EQL || v.tok != token.NEQ) &&
+			(n.Op != token.NEQ || v.tok != token.EQL)
+	})
+	if !operator {
+		// Forcing or inverting the result also works for operands only comparable to nil.
+		s.form = formCmpDirect
 
 		return ""
 	}
@@ -538,33 +517,15 @@ func (b *builder) logical(s *site, n *ast.BinaryExpr) string {
 	// the type of an expression of a named boolean type.
 	plain := isPlainBool(b.typeOf(n)) && isPlainBool(b.typeOf(n.X)) && isPlainBool(b.typeOf(n.Y))
 
-	if len(s.vars) == 1 {
-		// || for && and && for ||: the replacement of all mutants.
-		switch v := s.vars[0]; {
-		case n.Op == token.LAND && v.tok == token.LOR:
-			s.form = formAnd
-		case n.Op == token.LOR && v.tok == token.LAND:
-			s.form = formOr
-		}
-
-		if s.form == formAnd || s.form == formOr {
-			if !plain {
-				return "operands are not of type bool"
-			}
-
-			return ""
-		}
-	}
-
 	// The constant, and the comparison that stands for the operator.
-	forced, cmp := litFalse, token.EQL
+	forced, cmp, swap := litFalse, token.EQL, token.LOR
 	if n.Op == token.LOR {
-		forced, cmp = litTrue, token.NEQ
+		forced, cmp, swap = litTrue, token.NEQ, token.LAND
 	}
 
 	for _, v := range s.vars {
 		switch m := v.in.Mutant.Mutated; {
-		case m == litLeft, m == litRight, m == forced, v.tok == cmp:
+		case m == litLeft, m == litRight, m == forced, v.tok == cmp, v.tok == swap:
 		default:
 			return reasonUnsupportedOperator
 		}

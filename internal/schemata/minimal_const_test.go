@@ -59,14 +59,14 @@ func TestAll(t *testing.T) {
 }
 `
 
-// TestBuild_MinimalOperatorsInConstantsAndCasesActLikeTheirOwnBuilds runs every
-// relational and logical mutant of the minimal set of a constant expression or
+// TestBuild_OperatorsInConstantsAndCasesActLikeTheirOwnBuilds runs every
+// relational and logical mutant of a constant expression or
 // a case value switched on in the one build, and compares what the tests print
 // with what was recorded for the mutant built by itself.
-func TestBuild_MinimalOperatorsInConstantsAndCasesActLikeTheirOwnBuilds(t *testing.T) {
+func TestBuild_OperatorsInConstantsAndCasesActLikeTheirOwnBuilds(t *testing.T) {
 	t.Parallel()
 
-	pkg, dir, inputs := loadMinimalPackage(t, map[string]string{"a.go": minimalConstSrc, "a_test.go": minimalConstTest})
+	pkg, dir, inputs := loadPackage(t, map[string]string{"a.go": minimalConstSrc, "a_test.go": minimalConstTest})
 
 	plan, err := Build(pkg, inputs)
 	if err != nil {

@@ -3,6 +3,7 @@ package results
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -24,7 +25,7 @@ func storedEntries() []Entry {
 			Original: awkward, Mutated: awkward, Status: mutation.StatusKilled, KilledBy: "TestA",
 			CoveredBy: []string{"TestA", "TestB"}, Scope: ScopeFunction, InputHash: "ih",
 			Functions: map[string]string{"z": "1", "a": "2", "T.F": "3", "é": "4"}, Tests: "th",
-			DurationMs: 42, MinimalSet: true,
+			DurationMs: 42,
 		},
 	}
 }
@@ -69,7 +70,6 @@ func TestSave_Bytes(t *testing.T) {
 	t.Parallel()
 
 	s, dir := newStore(t)
-	s.SetAllMutants(true)
 	s.Put(storedEntries())
 
 	for pkg, p := range storedPassed() {
@@ -80,7 +80,9 @@ func TestSave_Bytes(t *testing.T) {
 		t.Fatalf("Save: %v", err)
 	}
 
-	if diff := cmp.Diff(readFile(t, "testdata/results.json"), readFile(t, filepath.Join(dir, FileName))); diff != "" {
+	want := strings.NewReplacer(" \"allMutants\": true,\n", "", ",\n   \"minimalSet\": true", "").
+		Replace(readFile(t, "testdata/results.json"))
+	if diff := cmp.Diff(want, readFile(t, filepath.Join(dir, FileName))); diff != "" {
 		t.Errorf("results file (-want +got):\n%s", diff)
 	}
 }
@@ -110,7 +112,8 @@ func TestAppend_Bytes(t *testing.T) {
 		}
 	}
 
-	if diff := cmp.Diff(readFile(t, "testdata/results.journal"), readFile(t, filepath.Join(dir, journalName))); diff != "" {
+	want := strings.ReplaceAll(readFile(t, "testdata/results.journal"), `,"minimalSet":true`, "")
+	if diff := cmp.Diff(want, readFile(t, filepath.Join(dir, journalName))); diff != "" {
 		t.Errorf("journal (-want +got):\n%s", diff)
 	}
 }
@@ -140,10 +143,6 @@ func TestOpen_ReadsFilesOfEncodingJSON(t *testing.T) {
 
 			if name != FileName {
 				return
-			}
-
-			if !s.AllMutants() {
-				t.Error("AllMutants = false")
 			}
 
 			for pkg, p := range storedPassed() {

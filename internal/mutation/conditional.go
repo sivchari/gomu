@@ -9,27 +9,7 @@ import (
 const conditionalMutatorName = "conditional"
 
 // ConditionalMutator mutates conditional operators.
-//
-// By default it generates a minimal set: for each operator, the replacements
-// that change the result of the comparison in exactly one of the three cases
-// (less, equal, greater), plus the constant that changes it in the remaining
-// one. Every other replacement changes the result in a union of those cases,
-// so a test that kills these kills them too (Just et al., "Are mutants a valid
-// substitute for real faults in software testing?", and "Do redundant mutants
-// affect the effectiveness and efficiency of mutation analysis?", ICST 2012).
-// The set depends on whether the operands are ordered, which the mutator
-// cannot see: it generates the candidates of both and the TypeChecker keeps
-// the ones that apply.
-//
-// The reasoning treats the operands as totally ordered. NaN is not: it
-// compares false with everything, so for floats a minimal mutant can be
-// stronger or weaker than the argument says. The set is kept for floats
-// anyway.
-type ConditionalMutator struct {
-	// AllMutants makes the mutator generate every replacement operator, as
-	// gomu did before it generated the minimal set.
-	AllMutants bool
-}
+type ConditionalMutator struct{}
 
 // Name returns the name of the mutator.
 func (m *ConditionalMutator) Name() string {
@@ -98,45 +78,19 @@ func (m *ConditionalMutator) isConditionalOp(op token.Token) bool {
 // getConditionalMutations returns what op is replaced with: an operator, or
 // "true" or "false" for the whole comparison.
 func (m *ConditionalMutator) getConditionalMutations(op token.Token) []string {
-	if m.AllMutants {
-		return allConditionalMutations(op)
-	}
-
 	switch op {
 	case token.EQL: // ==
-		// <= and >= apply to ordered operands, true to the others.
-		return []string{"<=", ">=", boolFalse, boolTrue}
+		return []string{"!=", "<", "<=", ">", ">=", boolFalse, boolTrue}
 	case token.NEQ: // !=
-		// < and > apply to ordered operands, false to the others.
-		return []string{"<", ">", boolTrue, boolFalse}
+		return []string{"==", "<", "<=", ">", ">=", boolTrue, boolFalse}
 	case token.LSS: // <
-		return []string{"<=", "!=", boolFalse}
+		return []string{"<=", ">", ">=", "==", "!=", boolFalse}
 	case token.LEQ: // <=
-		return []string{"<", "==", boolTrue}
+		return []string{"<", ">", ">=", "==", "!=", boolTrue}
 	case token.GTR: // >
-		return []string{">=", "!=", boolFalse}
+		return []string{">=", "<", "<=", "==", "!=", boolFalse}
 	case token.GEQ: // >=
-		return []string{">", "==", boolTrue}
-	default:
-		return nil
-	}
-}
-
-// allConditionalMutations returns every comparison operator but op.
-func allConditionalMutations(op token.Token) []string {
-	switch op {
-	case token.EQL: // ==
-		return []string{"!=", "<", "<=", ">", ">="}
-	case token.NEQ: // !=
-		return []string{"==", "<", "<=", ">", ">="}
-	case token.LSS: // <
-		return []string{"<=", ">", ">=", "==", "!="}
-	case token.LEQ: // <=
-		return []string{"<", ">", ">=", "==", "!="}
-	case token.GTR: // >
-		return []string{">=", "<", "<=", "==", "!="}
-	case token.GEQ: // >=
-		return []string{">", "<", "<=", "==", "!="}
+		return []string{">", "<", "<=", "==", "!=", boolTrue}
 	default:
 		return nil
 	}

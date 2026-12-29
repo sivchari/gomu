@@ -26,10 +26,8 @@ type Part struct {
 	// toolchain.
 	CodeHash     string `json:"codeHash"`
 	ChangedLines bool   `json:"changedLines,omitzero"`
-	AllMutants   bool   `json:"allMutants,omitzero"`
 	// Unmutated is the number of files whose mutants could not be generated,
-	// and LeftOut the number of mutants the skip rules and //gomu:ignore keep
-	// out.
+	// and LeftOut the number of excluded mutants.
 	Unmutated int `json:"unmutated,omitzero"`
 	LeftOut   int `json:"leftOut,omitzero"`
 	// Nothing is what a run without any file or changed line to mutate says;

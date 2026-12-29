@@ -15,10 +15,9 @@ import (
 
 // Engine handles mutation generation.
 type Engine struct {
-	analyzer   *analysis.Analyzer
-	mutators   []Mutator
-	root       string
-	allMutants bool
+	analyzer *analysis.Analyzer
+	mutators []Mutator
+	root     string
 }
 
 // Mutant represents a single mutation.
@@ -66,16 +65,10 @@ type Mutant struct {
 	// SelectionAlternatives retains the nodes of equivalent, deduplicated mutants.
 	SelectionAlternatives []analysis.LineRange `json:"-"`
 
-	// skippedBy names the skip rule that leaves the mutant out, if any.
-	skippedBy string
 	// impossible holds which of "left < right" (-1) and "left > right" (1) no
 	// values of the operands of a comparison give.
 	impossible []int
 }
-
-// SkippedBy returns the name of the rule that left the mutant out of the run,
-// or "" for a mutant that is generated.
-func (m Mutant) SkippedBy() string { return m.skippedBy }
 
 // ImpossibleOrders returns, for a mutant of a comparison, which of "left is
 // less than right" (-1) and "left is greater than right" (1) cannot happen.
@@ -226,29 +219,9 @@ func (e *Engine) SetBuildContext(bc *analysis.BuildContext) {
 	e.analyzer.SetBuildContext(bc)
 }
 
-// SetAllMutants makes the engine generate every mutant: the relational and
-// logical mutators use every replacement operator instead of the minimal set
-// that no test can tell apart from them (a < b becomes <=, >, >=, ==, != and
-// not <=, != and false, and && and || are only swapped), and no skip rule
-// applies. //gomu:ignore comments still do.
-func (e *Engine) SetAllMutants(on bool) {
-	e.allMutants = on
-
-	for _, m := range e.mutators {
-		switch m := m.(type) {
-		case *ConditionalMutator:
-			m.AllMutants = on
-		case *LogicalMutator:
-			m.AllMutants = on
-		}
-	}
-}
-
 // Generation is the mutants of one file: those to test and those left out.
 type Generation struct {
 	Mutants []Mutant
-	// Skipped are the mutants a skip rule leaves out (see Mutant.SkippedBy).
-	Skipped []Mutant
 	// Ignored are the mutants a //gomu:ignore comment leaves out.
 	Ignored []Mutant
 	// Warnings are about //gomu:ignore comments that name no mutator.
@@ -273,11 +246,10 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 	// NewTypeChecker tolerates a nil TypeInfo: some mutation types (e.g. errorNilifyType)
 	// still validate via a name-based fallback even without type information.
 	typeChecker := NewTypeChecker(fileInfo.TypeInfo)
-	typeChecker.SetAllMutants(e.allMutants)
 
 	var allMutants []Mutant
 
-	skips := newSkipper(fileInfo.FileAST, fileInfo.TypeInfo)
+	comparisons := &comparisonBounds{file: fileInfo.FileAST, info: fileInfo.TypeInfo}
 
 	syntactic := syntacticStatements(fileInfo.FileAST)
 	valueBodies := valueFuncBodies(fileInfo.FileAST)
@@ -309,6 +281,11 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 			if mutator.CanMutate(node) {
 				mutants := mutator.Mutate(node, fileInfo.FileSet)
 
+				var impossible []int
+				if mutator.Name() == conditionalMutatorName {
+					impossible = comparisons.impossibleOrders(node)
+				}
+
 				// Filter mutants based on type information
 				for i := range mutants {
 					mutants[i].FilePath = filePath
@@ -322,13 +299,7 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 						continue
 					}
 
-					if mutants[i].Type == conditionalBinaryType {
-						mutants[i].impossible = skips.impossibleOrders(node)
-					}
-
-					if !e.allMutants {
-						mutants[i].skippedBy = skips.rule(node, mutants[i])
-					}
+					mutants[i].impossible = impossible
 
 					allMutants = append(allMutants, mutants[i])
 				}
@@ -353,8 +324,7 @@ func (e *Engine) Generate(filePath string) (Generation, error) {
 	return e.sortOut(fileInfo, src, allMutants), nil
 }
 
-// sortOut separates the mutants to test from those that a skip rule or a
-// //gomu:ignore comment leaves out.
+// sortOut separates the mutants to test from those a //gomu:ignore comment leaves out.
 func (e *Engine) sortOut(fileInfo *analysis.FileInfo, src []byte, mutants []Mutant) Generation {
 	names := make([]string, len(e.mutators))
 	for i, m := range e.mutators {
@@ -366,8 +336,6 @@ func (e *Engine) sortOut(fileInfo *analysis.FileInfo, src []byte, mutants []Muta
 
 	for _, m := range mutants {
 		switch {
-		case m.skippedBy != "":
-			generation.Skipped = append(generation.Skipped, m)
 		case slices.ContainsFunc(scopes, func(s ignoreScope) bool { return s.covers(m) }):
 			generation.Ignored = append(generation.Ignored, m)
 		default:

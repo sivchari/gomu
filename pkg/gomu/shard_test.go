@@ -141,7 +141,7 @@ func TestRun_ShardsAddUpToTheWholeRun(t *testing.T) {
 	}
 
 	whole := readReport(t)
-	reports := runEveryPart(t, dir, 4, verdicts(t, whole))
+	reports := runEveryPart(t, dir, 5, verdicts(t, whole))
 
 	if err := os.RemoveAll(".gomu"); err != nil {
 		t.Fatal(err)
@@ -167,7 +167,7 @@ func runEveryPart(t *testing.T, dir string, count int, want map[string]string) s
 		t.Fatal(err)
 	}
 
-	restored.Put([]results.Entry{{ID: "gone", File: "big/big.go", Status: mutation.StatusKilled, MinimalSet: true}})
+	restored.Put([]results.Entry{{ID: "gone", File: "big/big.go", Status: mutation.StatusKilled}})
 
 	if err := restored.Save(); err != nil {
 		t.Fatal(err)
@@ -222,7 +222,7 @@ func runEveryPart(t *testing.T, dir string, count int, want map[string]string) s
 		listed += strings.Count(out, "\n  L")
 	}
 
-	// big is split in two and small is one more, so one part is empty.
+	// big is split in three and small is one more, so one part is empty.
 	if empty != 1 {
 		t.Errorf("%d parts have no mutant, want 1", empty)
 	}
@@ -307,7 +307,7 @@ func checkMerge(t *testing.T, reports string, whole *report.Summary) {
 	}
 
 	out = captureStdout(t, func() { err = Merge(t.Context(), []string{filepath.Join(reports, "1")}, opts) })
-	if err == nil || !strings.Contains(err.Error(), "missing part(s) 2, 3, 4 of 4") {
+	if err == nil || !strings.Contains(err.Error(), "missing part(s) 2, 3, 4, 5 of 5") {
 		t.Errorf("merge of one part: %v\n%s", err, out)
 	}
 }

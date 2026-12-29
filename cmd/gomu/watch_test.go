@@ -14,7 +14,7 @@ func TestWatchCommand_Flags(t *testing.T) {
 
 	newWatchCommand().Flags().VisitAll(func(f *pflag.Flag) { got = append(got, f.Name) })
 
-	want := []string{"all-mutants", "base-branch", "base-sha", "timeout", "workers"}
+	want := []string{"base-branch", "base-sha", "timeout", "workers"}
 	if !slices.Equal(got, want) {
 		t.Errorf("flags = %v, want %v", got, want)
 	}

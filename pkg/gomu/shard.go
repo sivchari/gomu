@@ -75,6 +75,8 @@ func (e *Engine) takePart(perFile [][]mutation.Mutant, opts *RunOptions, scope, 
 	return part
 }
 
+const mutationPolicyOption = "mutants=" + mutation.GenerationVersion
+
 // describeRun returns what the report of a part says about the whole run, which
 // has the mutants given. scope is the directory the go command lists packages
 // under.
@@ -91,13 +93,12 @@ func (e *Engine) describeRun(opts *RunOptions, scope, root string, mutants []mut
 		Count:        opts.ShardCount,
 		Gomu:         results.ToolVersion(),
 		Commit:       analysis.NewGitIntegration(root).Head(),
-		Options:      fmt.Sprintf("engine=%s select-tests=%t all-mutants=%t timeout=%d", engine, !opts.NoTestSelection, opts.AllMutants, opts.Timeout),
+		Options:      fmt.Sprintf("engine=%s select-tests=%t %s timeout=%d", engine, !opts.NoTestSelection, mutationPolicyOption, opts.Timeout),
 		TestArgs:     opts.TestArgs,
 		Mutants:      len(relative),
 		MutantsHash:  shard.Hash(relative),
 		CodeHash:     e.codeHash(opts, scope, root, mutants),
 		ChangedLines: opts.ChangedLines,
-		AllMutants:   opts.AllMutants,
 	}
 }
 

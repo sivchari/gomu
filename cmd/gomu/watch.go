@@ -39,7 +39,6 @@ said, and watching goes on. Ctrl-C ends it.
 	cmd.Flags().String("base-sha", "", "commit to count changed lines from, up to the files on disk")
 	cmd.Flags().Int("workers", execution.DefaultWorkers(), "number of parallel workers, at least 1; the default is one per CPU that memory holds at 1 GiB each")
 	cmd.Flags().Int("timeout", gomu.DefaultTimeout, "seconds the tests of a package may take without a mutant")
-	cmd.Flags().Bool("all-mutants", false, "generate every mutant (see gomu run)")
 
 	return cmd
 }
@@ -61,14 +60,12 @@ func runWatch(cmd *cobra.Command, args []string) error {
 
 	baseBranch, _ := cmd.Flags().GetString("base-branch")
 	baseSHA, _ := cmd.Flags().GetString("base-sha")
-	allMutants, _ := cmd.Flags().GetBool("all-mutants")
 
 	err := gomu.Watch(cmd.Context(), cmd.OutOrStdout(), paths, &gomu.RunOptions{
 		Workers:    workers,
 		Timeout:    timeout,
 		BaseBranch: baseBranch,
 		BaseSHA:    baseSHA,
-		AllMutants: allMutants,
 		Progress:   cmd.ErrOrStderr(),
 	})
 	if err != nil {

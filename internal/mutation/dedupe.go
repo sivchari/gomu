@@ -57,11 +57,6 @@ func mergeDuplicates(src []byte, filename string, mutants []Mutant) []Mutant {
 			!slices.Contains(merged[at].SelectionAlternatives, span) {
 			merged[at].SelectionAlternatives = append(merged[at].SelectionAlternatives, span)
 		}
-
-		// The same program is left out whichever mutator it came from.
-		if merged[at].skippedBy == "" {
-			merged[at].skippedBy = m.skippedBy
-		}
 	}
 
 	return merged
