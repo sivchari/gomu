@@ -106,24 +106,7 @@ func displayDir(wd, dir string) string {
 	return "./" + filepath.ToSlash(rel)
 }
 
-// unreliableTests describes the tests that were left out, naming their
-// packages relative to the working directory.
-func unreliableTests(tests []execution.UnreliableTest) []report.UnreliableTest {
-	wd, _ := os.Getwd()
-	if resolved, err := filepath.EvalSymlinks(wd); err == nil {
-		wd = resolved
-	}
-
-	out := make([]report.UnreliableTest, len(tests))
-
-	for i, t := range tests {
-		out[i] = report.UnreliableTest{Package: displayDir(wd, t.Dir), Test: t.Name, Output: t.Excerpt}
-	}
-
-	return out
-}
-
-// writeUnreliableTests says which tests judged no mutant.
+// writeUnreliableTests reports exclusions carried by older shard reports.
 func writeUnreliableTests(w io.Writer, tests []report.UnreliableTest) {
 	for _, t := range tests {
 		fmt.Fprintf(w, "\nLeft out %s of %s: it failed without any mutation and passed without any too.\n", t.Test, t.Package)

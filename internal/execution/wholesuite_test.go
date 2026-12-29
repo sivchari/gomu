@@ -47,8 +47,7 @@ func TestRegister(t *testing.T) { Register("b") }
 `
 
 // registrySrc and registryTest have lines that TestAnnotate passes only where
-// TestRegister ran before it, and a subtest written by a helper, which has the
-// tests recorded one by one.
+// TestRegister ran before it, and a subtest written by a helper.
 const registrySrc = `package m
 
 var registry = map[string][]string{}
@@ -110,20 +109,25 @@ func TestRunAll_SurvivesOnlyWhereEveryTestPasses(t *testing.T) {
 			t.Parallel()
 
 			files := map[string]string{"a.go": c.src, "a_test.go": c.test}
-			_, mutants := module(t, files, "a.go")
+			bc, mutants := module(t, files, "a.go")
 			i := mutantAt(t, mutants, c.src, c.line, c.original, c.mutated)
+			e := engineFor(t, bc, ModeSchemata)
 
-			_, _, every := compareWithEveryTest(t, files)
-			if got := every[i].Status; got != mutation.StatusKilled && got != mutation.StatusTimedOut {
+			results, err := e.RunAll(t.Context(), mutants[i:i+1], 1, 60, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := results[0].Status; got != mutation.StatusKilled && got != mutation.StatusTimedOut {
 				t.Errorf("every test: %s, want the mutant caught", got)
 			}
 		})
 	}
 }
 
-// TestRunAll_ALineNoTestPassesIsNotRunWhereRecordedOneByOne checks that the
-// run of all tests together says of a line that no test gets to it.
-func TestRunAll_ALineNoTestPassesIsNotRunWhereRecordedOneByOne(t *testing.T) {
+// TestRunAll_CoverageIncludesUnnamedSubtests checks that an unnamed hit does
+// not invalidate coverage of the other sites.
+func TestRunAll_CoverageIncludesUnnamedSubtests(t *testing.T) {
 	t.Parallel()
 
 	const src = registrySrc + "\nfunc Unused(x int) int { return x + 1 }\n"
@@ -133,13 +137,14 @@ func TestRunAll_ALineNoTestPassesIsNotRunWhereRecordedOneByOne(t *testing.T) {
 
 	e := engineFor(t, bc, ModeSchemata)
 
-	results, err := e.RunAll(context.Background(), mutants, 2, 60, nil)
+	results, err := e.RunAll(context.Background(), mutants[i:i+1], 1, 60, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if stats := e.Stats(); results[i].Status != mutation.StatusNotCovered || len(results[i].CoveredBy) != 0 || stats.RecordedEach != 1 {
-		t.Errorf("status %s covered by %v, %d recorded one by one; want NOT_COVERED by none, and 1",
-			results[i].Status, results[i].CoveredBy, stats.RecordedEach)
+	if stats := e.Stats(); results[0].Status != mutation.StatusNotCovered || len(results[0].CoveredBy) != 0 ||
+		stats.Phases[PhaseRecord].Processes != 1 || stats.Phases[PhaseMutants].Processes != 0 {
+		t.Errorf("status %s covered by %v, stats %+v; want NOT_COVERED from one complete recording",
+			results[0].Status, results[0].CoveredBy, stats)
 	}
 }

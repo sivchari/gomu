@@ -5,12 +5,8 @@ import (
 	"testing"
 )
 
-// TestRun_ReuseFollowsFunctionsBesideAPlusBuildFile checks that a file that
-// has only a // +build constraint, in a module that predates generics, leaves
-// results reused per function: an edit of a function in it, or of one beside
-// it, reruns the mutants of that function and keeps those of a function no
-// test of which enters it. The mutants of the constrained file are built on
-// their own, which every test judges.
+// TestRun_ReuseFollowsFunctionsBesideAPlusBuildFile checks reuse across edits
+// in a module with a // +build-only file, which is built separately.
 func TestRun_ReuseFollowsFunctionsBesideAPlusBuildFile(t *testing.T) {
 	if testing.Short() {
 		t.Skip("spawns the Go toolchain")
@@ -24,6 +20,7 @@ func TestRun_ReuseFollowsFunctionsBesideAPlusBuildFile(t *testing.T) {
 	for name, content := range map[string]string{
 		"go.mod":  "module example.com/m\n",
 		"sum.go":  "package m\n\nfunc Sum(a, b int) int {\n\treturn a + b\n}\n",
+		"idle.go": "package m\n\nfunc Idle(a int) int {\n\treturn a + 1\n}\n",
 		"neg.go":  "package m\n\nfunc Neg(a int) int {\n\treturn 0 - a\n}\n",
 		"diff.go": "// +build !ignore_me\n\npackage m\n\nfunc Diff(a, b int) int {\n\treturn a - b\n}\n",
 		"m_test.go": "package m\n\nimport \"testing\"\n\nfunc TestSum(t *testing.T) {\n\tif Sum(1, 2) != 3 {\n\t\tt.Fatal(\"sum\")\n\t}\n}\n\n" +
@@ -36,17 +33,17 @@ func TestRun_ReuseFollowsFunctionsBesideAPlusBuildFile(t *testing.T) {
 	requireOK(t, runProject(t, base, &RunOptions{}))
 
 	for name, tc := range map[string]struct {
-		file, old, new, again, kept string
+		file, old, new, changed string
 	}{
-		"the constrained file": {"diff.go", "return a - b", "return a - b + 0", "Diff", "Sum"},
-		"a file beside it":     {"neg.go", "return 0 - a", "return 0 - a + 0", "Neg", "Sum"},
+		"the constrained file": {"diff.go", "return a - b", "return a - b + 0", "Diff"},
+		"a file beside it":     {"neg.go", "return 0 - a", "return 0 - a + 0", "Neg"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			project := copyProject(t, base)
 
 			editFile(t, project, tc.file, tc.old, tc.new)
 
-			requireRerun(t, planProject(t, project), []string{tc.again}, []string{tc.kept})
+			requireRerun(t, planProject(t, project), []string{tc.changed, "Sum", "Idle"}, nil)
 		})
 	}
 }

@@ -44,12 +44,10 @@ func TestSub(t *testing.T) {
 
 func TestRunAll_ProcessKilledFromOutsideIsNoVerdict(t *testing.T) {
 	tests := []struct {
-		name      string
-		mode      Mode
-		selecting bool
+		name string
+		mode Mode
 	}{
 		{name: "schemata", mode: ModeSchemata},
-		{name: "schemata with selected tests", mode: ModeSchemata, selecting: true},
 		{name: "overlay", mode: ModeOverlay},
 	}
 
@@ -58,7 +56,6 @@ func TestRunAll_ProcessKilledFromOutsideIsNoVerdict(t *testing.T) {
 			bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": selfSignalTest}, "a.go")
 
 			e := engineFor(t, bc, tt.mode)
-			e.SetTestSelection(tt.selecting)
 
 			results, err := e.RunAll(context.Background(), mutants, 2, 60, nil)
 			if err != nil {
@@ -116,7 +113,7 @@ func TestRunMutation_CompileCheckKilledFromOutsideIsNoVerdict(t *testing.T) {
 	e := engineFor(t, bc, ModeOverlay, "-toolexec="+wrapper)
 
 	unknown := compilecheck.Result{Verdict: compilecheck.Unknown}
-	result := e.runMutation(context.Background(), mutants[0], patience, &unknown)
+	result := e.runMutation(context.Background(), mutants[0], patience, patience, &unknown)
 
 	if result.Status != mutation.StatusError || !strings.Contains(result.Error, "signal: killed") {
 		t.Errorf("status %s, error %q; want %s naming the signal", result.Status, result.Error, mutation.StatusError)

@@ -257,9 +257,8 @@ func (e *Engine) inPackage(dir string, f func(dir string) mutation.Result) mutat
 	return f(filepath.Join(tree.Dir(), s.rel))
 }
 
-// probe compares the baseline with one run in a copy. The copy must pass
-// and skip the same tests. Never run the two at once: a server in one
-// process can answer a request from the other, even when both tests pass.
+// probe checks whether a copy passes and skips the same tests as the source.
+// The source and copy must run in turn because they can share resources.
 func (r *run) probe(b binaryRun, original func() mutation.Result) (mutation.Result, time.Duration) {
 	dir := b.dir
 
@@ -285,39 +284,93 @@ func (r *run) probe(b binaryRun, original func() mutation.Result) (mutation.Resu
 	}()
 
 	base := original()
-	// A test that fails once and passes on a second run is unreliable.
-	if base.Status == mutation.StatusKilled && r.ctx.Err() == nil {
-		base = original()
-	}
-
 	if base.Status != mutation.StatusSurvived || r.ctx.Err() != nil {
 		return base, 0
 	}
 
-	b.dir = filepath.Join(tree.Dir(), rel)
-	defer r.e.gate.acquire(r.e.memoryBound(dir))()
-
-	start := time.Now()
-	done := r.e.timing.Start(PhaseCopy.String())
-	copyRun := r.e.execute(r.ctx, b)
-
-	done()
-	r.e.stats.phases[PhaseCopy].runs.Add(1)
-	r.e.stats.phases[PhaseCopy].nanos.Add(int64(time.Since(start)))
-
-	if b.active != "" {
-		r.e.observe(dir, copyRun, false)
-	}
-
-	if copyRun.Status != mutation.StatusSurvived || !slices.Equal(skips(base.Output), skips(copyRun.Output)) {
-		r.e.runInPlace(dir, "they do not do in a copy of the module what they do there: "+difference(base, copyRun))
+	took, reason := r.checkCopy(b, base, tree, rel)
+	if reason != "" {
+		r.e.runInPlace(dir, reason)
 
 		return base, 0
 	}
 
 	r.e.setIsolation(dir, &isolation{pool: pool, rel: rel})
 
-	return base, time.Duration(copyRun.ExecutionTime) * time.Millisecond
+	return base, took
+}
+
+// checkCopy compares the configured runs and checks for skips that only verbose
+// output reveals. A diagnostic run can rule out the copy but never fails the
+// package's baseline.
+func (r *run) checkCopy(b binaryRun, base mutation.Result, tree *workspace.Tree, rel string) (time.Duration, string) {
+	at := filepath.Join(tree.Dir(), rel)
+	run := r.copyBaseline(b, at)
+
+	if reason := copyDifference(base, run); reason != "" {
+		return 0, reason
+	}
+
+	took := time.Duration(run.ExecutionTime) * time.Millisecond
+	if reportsSkips(b.args) {
+		return took, ""
+	}
+
+	restored, err := tree.Reset(rel)
+	if err != nil {
+		return 0, "cannot restore the copy for the skip check: " + err.Error()
+	}
+
+	if restored {
+		r.e.stats.restored.Add(1)
+	}
+
+	b.args = append(slices.Clone(b.args), "-test.v")
+	verbose := r.runBinary(PhaseBaseline, b)
+
+	if verbose.Status != mutation.StatusSurvived {
+		return 0, "the verbose check for skipped tests did not pass in the source directory"
+	}
+
+	return took, copyDifference(verbose, r.copyBaseline(b, at))
+}
+
+// copyBaseline runs the baseline in the copy at dir and records its duration.
+func (r *run) copyBaseline(b binaryRun, dir string) mutation.Result {
+	defer r.e.gate.acquire(r.e.memoryBound(b.dir))()
+
+	b.dir = dir
+	start := time.Now()
+	done := r.e.timing.Start(PhaseCopy.String())
+	res := r.e.execute(r.ctx, b)
+
+	done()
+	r.e.stats.phases[PhaseCopy].runs.Add(1)
+	r.e.stats.phases[PhaseCopy].nanos.Add(int64(time.Since(start)))
+
+	return res
+}
+
+// reportsSkips reports whether the configured test binary prints skipped tests.
+func reportsSkips(args []string) bool {
+	for _, arg := range slices.Backward(args) {
+		switch arg {
+		case "-test.v", "-test.v=true", "-test.v=test2json":
+			return true
+		case "-test.v=false":
+			return false
+		}
+	}
+
+	return false
+}
+
+func copyDifference(base, run mutation.Result) string {
+	if run.Status != mutation.StatusSurvived || !slices.Equal(skips(base.Output), skips(run.Output)) {
+		return "the test suite behaves differently in a copy: " + difference(base, run)
+	}
+
+	return ""
 }
 
 // runInPlace lets the processes of the package in dir run in dir, for reason.

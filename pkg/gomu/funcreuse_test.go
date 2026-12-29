@@ -5,16 +5,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sivchari/gomu/internal/mutation"
 )
 
-// The fixture is a package of functions that the tests reach in different
-// ways, so that a change to one of them can be followed to the mutants it
-// matters for:
+// The fixture exercises verdicts that depend on the whole package and those
+// that can follow functions:
 //
 //   - CountVerbose, Join, Clamp and Square are each reached by one test;
 //   - Abs is reached by TestAbs and, through Dist, by TestDist;
@@ -381,44 +379,28 @@ func requireRerun(t *testing.T, r reuseRun, again, kept []string) {
 	}
 }
 
-// requireFollowsTests fails unless the mutants that the tests in changed were
-// the ones to judge in the first run, and only those among the mutants that were
-// judged by selected tests, ran again in the second: a mutant judged by a test
-// that enters a changed function has to run again, and one that none of them
-// judged has nothing to do with it. A survivor was judged by every test.
-func requireFollowsTests(t *testing.T, first, second reuseRun, changed []string) {
+// requireReachedRerun checks that an edit to the package invalidates verdicts
+// that relied on executing a mutant.
+func requireReachedRerun(t *testing.T, first, second reuseRun) {
 	t.Helper()
 
-	covered := make(map[string][]string, len(first.summary.Results))
 	was := statuses(first.summary.Results)
-
-	for _, res := range first.summary.Results {
-		covered[res.Mutant.ID] = res.CoveredBy
-	}
-
 	checked := 0
 
 	for _, res := range second.summary.Results {
-		tests := covered[res.Mutant.ID]
-		if len(tests) == 0 {
-			continue
-		}
+		switch status := was[res.Mutant.ID]; status {
+		case mutation.StatusKilled, mutation.StatusSurvived, mutation.StatusTimedOut:
+			checked++
 
-		checked++
-
-		touched := was[res.Mutant.ID] == mutation.StatusSurvived ||
-			slices.ContainsFunc(tests, func(name string) bool { return slices.Contains(changed, name) })
-
-		switch {
-		case touched && res.Reused:
-			t.Errorf("%s (%s) was judged by %v, one of which enters a changed function, and was reused", res.Mutant.ID, res.Mutant.Function, tests)
-		case !touched && !res.Reused:
-			t.Errorf("%s (%s) was judged by %v, none of which enters a changed function, and ran again", res.Mutant.ID, res.Mutant.Function, tests)
+			if res.Reused {
+				t.Errorf("%s (%s) reused a %s verdict after a package edit", res.Mutant.ID, res.Mutant.Function, status)
+			}
+		case mutation.StatusNotCovered, mutation.StatusNotViable, mutation.StatusError, "":
 		}
 	}
 
 	if checked == 0 {
-		t.Fatal("no mutant was judged by selected tests")
+		t.Fatal("no reached mutant was checked for reuse")
 	}
 }
 
@@ -458,15 +440,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 		}
 	}
 
-	t.Run("an uncalled function reruns nothing", func(t *testing.T) {
-		project := copyProject(t, base)
-
-		editFile(t, project, "count.go", "// CountVerbose counts", "func Spare() {}\n\n// CountVerbose counts")
-
-		requireNothingRerun(t, runProject(t, project, &RunOptions{}))
-	})
-
-	t.Run("an uncalled function with a body only runs its own mutants", func(t *testing.T) {
+	t.Run("an uncalled function invalidates reached verdicts", func(t *testing.T) {
 		project := copyProject(t, base)
 
 		editFile(t, project, "count.go", "// CountVerbose counts", "func Spare(x int) int {\n\treturn x + 1\n}\n\n// CountVerbose counts")
@@ -474,19 +448,11 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 		second := planProject(t, project)
 		requireOK(t, second)
 
-		counts := rerun(second)
-		for fn, c := range counts {
-			if fn == "Spare" && c[0] != c[1] {
-				t.Errorf("%d of %d mutants of Spare were reused; it is new", c[1]-c[0], c[1])
-			}
+		requireRerun(t, second, []string{"Spare"}, []string{"Unused"})
+		requireReachedRerun(t, first, second)
 
-			if fn != "Spare" && c[0] != 0 {
-				t.Errorf("%d mutants of %q ran again, want none (function: ran/all): %v", c[0], fn, counts)
-			}
-		}
-
-		if counts["Spare"][1] == 0 {
-			t.Fatal("Spare has no mutant")
+		if spare := rerun(second)["Spare"]; spare[0] != spare[1] {
+			t.Errorf("new function Spare ran %d of its %d mutants", spare[0], spare[1])
 		}
 	})
 
@@ -508,35 +474,14 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 		requireNothingRerun(t, runProject(t, project, &RunOptions{}))
 	})
 
-	// What a change to Abs reaches: Abs itself, Dist, which TestDist runs it
-	// through, and the mutants that every test runs (the code that sets the
-	// package up, and what is built on its own and so judged by all tests).
-	t.Run("a changed function reruns the mutants whose tests enter it", func(t *testing.T) {
+	t.Run("a change to a reached function invalidates coverage", func(t *testing.T) {
 		project := copyProject(t, base)
 
 		editFile(t, project, "dist.go", "\t\treturn -x\n", "\t\treturn 0 - x\n")
 
-		second := runProject(t, project, &RunOptions{})
-		requireRerun(t, second, []string{"Abs", "Dist", "buildSquares", "init", ""}, nil)
-		requireFollowsTests(t, first, second, []string{"TestAbs", "TestDist"})
-
-		fresh := runProject(t, project, &RunOptions{Fresh: true})
-		requireOK(t, fresh)
-		sameStatuses(t, second, fresh)
-	})
-
-	t.Run("a changed test reruns the mutants it runs", func(t *testing.T) {
-		project := copyProject(t, base)
-
-		editFile(t, project, "flagx_test.go", "expect(t, Clamp(2, 1, 3), 2)", "expect(t, Clamp(3, 1, 3), 3)")
-
-		second := runProject(t, project, &RunOptions{})
-		requireRerun(t, second, []string{"Clamp", "buildSquares", "init"}, nil)
-		requireFollowsTests(t, first, second, []string{"TestClamp"})
-
-		fresh := runProject(t, project, &RunOptions{Fresh: true})
-		requireOK(t, fresh)
-		sameStatuses(t, second, fresh)
+		second := planProject(t, project)
+		requireRerun(t, second, []string{"Abs", "Dist", "Unused"}, nil)
+		requireReachedRerun(t, first, second)
 	})
 
 	t.Run("a package variable changed reruns the package", func(t *testing.T) {
@@ -567,7 +512,7 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 		})
 	}
 
-	t.Run("a new test reruns survivors and uncovered mutants, and keeps the killed", func(t *testing.T) {
+	t.Run("a new test invalidates coverage and reached verdicts", func(t *testing.T) {
 		project := copyProject(t, base)
 
 		writeProjectFile(t, project, "more_test.go", "package flagx\n\nimport \"testing\"\n\nfunc TestMore(t *testing.T) {\n\texpect(t, Sign(-5), -1)\n}\n")
@@ -579,11 +524,11 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 
 		for _, res := range second.summary.Results {
 			switch was[res.Mutant.ID] {
-			case mutation.StatusKilled, mutation.StatusTimedOut, mutation.StatusNotViable:
+			case mutation.StatusNotViable:
 				if !res.Reused {
 					t.Errorf("%s (%s) was %s and ran again", res.Mutant.ID, res.Mutant.Function, was[res.Mutant.ID])
 				}
-			case mutation.StatusSurvived, mutation.StatusNotCovered:
+			case mutation.StatusKilled, mutation.StatusSurvived, mutation.StatusTimedOut, mutation.StatusNotCovered:
 				if res.Reused {
 					t.Errorf("%s (%s) was %s and was reused although a test was added", res.Mutant.ID, res.Mutant.Function, was[res.Mutant.ID])
 				}
@@ -593,18 +538,5 @@ func TestRun_ReuseFollowsFunctions(t *testing.T) {
 		fresh := runProject(t, project, &RunOptions{Fresh: true})
 		requireOK(t, fresh)
 		sameStatuses(t, second, fresh)
-	})
-
-	// The mutants of buildSquares run before any test starts, so every test
-	// judges them, and Sign is entered by TestSign: a change to Sign is a change
-	// to what decided them.
-	t.Run("a mutant that runs while the package is set up depends on what the tests enter", func(t *testing.T) {
-		project := copyProject(t, base)
-
-		editFile(t, project, "dist.go", "\t\treturn 1\n", "\t\treturn 2 - 1\n")
-
-		second := planProject(t, project)
-		requireRerun(t, second, []string{"Sign", "buildSquares", "init", ""}, nil)
-		requireFollowsTests(t, first, second, []string{"TestSign"})
 	})
 }

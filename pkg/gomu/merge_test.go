@@ -50,6 +50,7 @@ func writeParts(t *testing.T, dir string, verdicts []mutation.Result, split [][]
 	for i, members := range split {
 		summary := &report.Summary{TotalFiles: 1, Part: &report.Part{
 			Index: i + 1, Count: len(split), Gomu: "g", CodeHash: "c",
+			Options: "engine=schemata tests=whole-package mutants=unified timeout=30",
 			Mutants: len(mutants), MutantsHash: shard.Hash(mutants),
 		}}
 
@@ -253,8 +254,8 @@ func storedParts(t *testing.T, describe func(*report.Part)) string {
 	return reports
 }
 
-// The merged store holds each part's verdicts on its own mutants, and what the
-// run no longer generates only where the run does not tell.
+// The merged store takes verdicts from current parts. A complete historical
+// report can still be merged without replacing the current store.
 func TestMerge_StoredResults(t *testing.T) {
 	for name, tc := range map[string]struct {
 		changedLines bool
@@ -271,12 +272,11 @@ func TestMerge_StoredResults(t *testing.T) {
 			reports := storedParts(t, func(p *report.Part) {
 				p.ChangedLines = tc.changedLines
 				if tc.legacy {
-					p.Options = "engine=schemata select-tests=true all-mutants=true timeout=30"
-				} else {
 					p.Options = "engine=schemata select-tests=true mutants=unified timeout=30"
 				}
 			})
 			putStore(t, root,
+				stored("m1", "p/a.go", mutation.StatusSurvived),
 				stored("m3", "p/a.go", mutation.StatusSurvived),
 				stored("gone", "p/a.go", mutation.StatusKilled),
 				stored("elsewhere", "q/other.go", mutation.StatusKilled))
@@ -286,8 +286,8 @@ func TestMerge_StoredResults(t *testing.T) {
 				t.Fatalf("merge: %v\n%s", err, out)
 			}
 
-			if !strings.Contains(out, "Combined the stored results of 2 of 4 parts") {
-				t.Errorf("output:\n%s", out)
+			if combined := strings.Contains(out, "Combined the stored results of 2 of 4 parts"); combined == tc.legacy {
+				t.Errorf("combined stored results = %t, legacy = %t:\n%s", combined, tc.legacy, out)
 			}
 
 			want := map[string]mutation.Status{
@@ -296,7 +296,13 @@ func TestMerge_StoredResults(t *testing.T) {
 				"m3":        mutation.StatusSurvived,
 				"elsewhere": mutation.StatusKilled,
 			}
-			if tc.changedLines || tc.legacy {
+
+			switch {
+			case tc.legacy:
+				want["m1"] = mutation.StatusSurvived
+				delete(want, "m2")
+				want["gone"] = mutation.StatusKilled
+			case tc.changedLines:
 				want["gone"] = mutation.StatusKilled
 			}
 

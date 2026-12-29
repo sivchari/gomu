@@ -67,14 +67,12 @@ type Ord interface {
 }
 
 // Op returns the operator the site with the variants lo..hi has right now.
-// The test for a recording run (Active < 0) shares the branch with the one
-// for a variant of the site, so the common case costs one more compare.
 func Op(lo, hi, orig int) int {
-	if Active >= lo && Active <= hi || Active < 0 {
-		return op(lo, orig)
+	if Active < 0 {
+		pass(lo)
 	}
 
-	return orig
+	return OpQ(lo, hi, orig)
 }
 
 // Fn marks entering the function with the key, which is a key of the functions
@@ -94,45 +92,25 @@ func OpQ(lo, hi, orig int) int {
 	return orig
 }
 
-//go:noinline
-func op(lo, orig int) int {
-	pass(lo)
-
+// Hit records a pass over the site keyed by lo.
+func Hit(lo, _ int) {
 	if Active < 0 {
-		return orig
-	}
-
-	return int(Mut[Active])
-}
-
-// Hit marks one pass over the site with the variants lo..hi.
-func Hit(lo, hi int) {
-	if Active >= lo && Active <= hi || Active < 0 {
 		pass(lo)
 	}
 }
 
 // HitB is Hit for a condition, of which it is the first operand.
 func HitB(lo, hi int) bool {
-	if Active >= lo && Active <= hi || Active < 0 {
-		pass(lo)
-	}
+	Hit(lo, hi)
 
 	return true
 }
 
 // Is reports whether the variant id is on, and marks one pass over it.
 func Is(id int) bool {
-	if Active == id || Active < 0 {
-		return is(id)
+	if Active < 0 {
+		pass(id)
 	}
-
-	return false
-}
-
-//go:noinline
-func is(id int) bool {
-	pass(id)
 
 	return Active == id
 }
@@ -212,16 +190,9 @@ func CmpE[T comparable](op int, x, y T) bool {
 }
 
 func Neg[T Num](id int, x T) T {
-	if Active == id || Active < 0 {
-		return neg(id, x)
+	if Active < 0 {
+		pass(id)
 	}
-
-	return -x
-}
-
-//go:noinline
-func neg[T Num](id int, x T) T {
-	pass(id)
 
 	if Active == id {
 		return x
@@ -231,16 +202,9 @@ func neg[T Num](id int, x T) T {
 }
 
 func Sel[T any](id int, orig, alt T) T {
-	if Active == id || Active < 0 {
-		return sel(id, orig, alt)
+	if Active < 0 {
+		pass(id)
 	}
-
-	return orig
-}
-
-//go:noinline
-func sel[T any](id int, orig, alt T) T {
-	pass(id)
 
 	if Active == id {
 		return alt
@@ -250,16 +214,9 @@ func sel[T any](id int, orig, alt T) T {
 }
 
 func Err(id int, err error) error {
-	if Active == id || Active < 0 {
-		return fail(id, err)
+	if Active < 0 {
+		pass(id)
 	}
-
-	return err
-}
-
-//go:noinline
-func fail(id int, err error) error {
-	pass(id)
 
 	if Active == id {
 		return nil
@@ -275,9 +232,8 @@ func fail(id int, err error) error {
 //
 // A run is in one of three modes. With neither variable set, or with a value
 // of another build, Active is 0 and the original program runs. GOMU_ACTIVE is
-// "<nonce>:<id>[:<limit>]" and switches mutant id on; limit, if given, is how
-// many times the mutant's site may be passed before the process exits with
-// LoopExitCode. GOMU_RECORD is "<nonce>:<file>" and sets Active to -1, which
+// "<nonce>:<id>" and switches mutant id on. GOMU_RECORD is "<nonce>:<file>"
+// and sets Active to -1, which
 // switches no mutant but writes down, in file, which sites the program passes:
 //
 //	<pid> S                  the process started recording
@@ -317,10 +273,7 @@ const nonce = %[1]q
 // program, and -1 records the sites that are passed.
 var Active = start()
 
-var (
-	limit, ticks int64
-	rec          *recorder
-)
+var rec *recorder
 
 func start() int {
 	n, file, ok := strings.Cut(os.Getenv("GOMU_RECORD"), ":")
@@ -334,37 +287,23 @@ func start() int {
 		}
 	}
 
-	n, rest, ok := strings.Cut(os.Getenv("GOMU_ACTIVE"), ":")
+	n, id, ok := strings.Cut(os.Getenv("GOMU_ACTIVE"), ":")
 	if !ok || n != nonce {
 		return 0
 	}
-
-	id, lim, _ := strings.Cut(rest, ":")
 
 	i, err := strconv.Atoi(id)
 	if err != nil || i < 0 {
 		return 0
 	}
 
-	limit, _ = strconv.ParseInt(lim, 10, 64)
-
 	return i
 }
 
-// pass marks one pass over the site key: it is written down while recording,
-// and counted against the limit while a mutant of the site is on.
+// pass records a pass over the given site.
 //go:noinline
 func pass(key int) {
-	if Active < 0 {
-		rec.hit(key)
-
-		return
-	}
-
-	if n := atomic.AddInt64(&ticks, 1); limit > 0 && n > limit {
-		_, _ = os.Stderr.WriteString("%[3]s (" + strconv.FormatInt(n, 10) + " passes)\n")
-		os.Exit(%[4]d)
-	}
+	rec.hit(key)
 }
 
 type recorder struct {
@@ -557,7 +496,7 @@ func runtimeSource(opTable map[int]token.Token, nonce string, numKeys int, forCh
 	if forCheck {
 		b.WriteString(stub)
 	} else {
-		fmt.Fprintf(&b, backend, nonce, numKeys+1, LoopMessage, LoopExitCode)
+		fmt.Fprintf(&b, backend, nonce, numKeys+1)
 	}
 
 	b.WriteString("const (\n")

@@ -92,8 +92,8 @@ func checkOnlyKillsOnceCaught(t *testing.T, project string, ran agentRun) {
 
 	before, survivor := ran.all, ran.survivor
 
-	if survivor.Scope != results.ScopeFunction || len(survivor.Functions) == 0 {
-		t.Fatalf("the survivor of a run should follow functions: %+v", survivor)
+	if survivor.Scope != results.ScopePackage || survivor.InputHash == "" {
+		t.Fatalf("the survivor should depend on the package: %+v", survivor)
 	}
 
 	testFile := filepath.Join(project, "limit", "limit_test.go")
@@ -284,16 +284,12 @@ func requireVerdictDependencies(t *testing.T, project string, survivor results.E
 		}
 	}
 
-	if updated.Status != mutation.StatusKilled || updated.Scope != results.ScopeFunction {
-		t.Fatalf("the updated entry follows no functions: %+v", updated)
+	if updated.Status != mutation.StatusKilled || updated.Scope != results.ScopePackage {
+		t.Fatalf("the updated entry should depend on the package: %+v", updated)
 	}
 
-	if _, ok := updated.Functions["Below"]; !ok {
-		t.Errorf("the function that holds the mutant is missing from Functions: %v", updated.Functions)
-	}
-
-	if updated.Tests == survivor.Tests || updated.Tests == "" {
-		t.Errorf("Tests = %q, want the hash of the tests as they are now (was %q)", updated.Tests, survivor.Tests)
+	if updated.InputHash == survivor.InputHash || updated.InputHash == "" {
+		t.Errorf("InputHash = %q, want the hash of the package after the test changed (was %q)", updated.InputHash, survivor.InputHash)
 	}
 
 	// A later run takes the verdict over instead of running the mutant.

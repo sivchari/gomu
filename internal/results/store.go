@@ -28,8 +28,8 @@ const (
 	// InputHash is the hash of all of that.
 	ScopePackage = ""
 	// ScopeFunction is the scope of an entry whose verdict is kept while the
-	// package's global inputs are as they were and so are the functions listed
-	// in Functions.
+	// package's global inputs and the functions listed in Functions are unchanged.
+	// Uncovered mutants also require the tests to stay unchanged.
 	ScopeFunction = "function"
 )
 
@@ -59,8 +59,7 @@ type Entry struct {
 	Original string          `json:"original"`
 	Mutated  string          `json:"mutated"`
 	Status   mutation.Status `json:"status"`
-	// KilledBy is the test that killed the mutant. A later run that has to run
-	// the mutant again runs this test first.
+	// KilledBy is the test that killed the mutant, when it can be named.
 	KilledBy  string   `json:"killedBy,omitempty"`
 	CoveredBy []string `json:"coveredBy,omitempty"`
 	// Scope is ScopePackage or ScopeFunction.
@@ -69,14 +68,11 @@ type Entry struct {
 	// (see analysis.PackageInputs): all of the package's inputs for
 	// ScopePackage, its global inputs for ScopeFunction.
 	InputHash string `json:"inputHash"`
-	// Functions maps each function the verdict depends on to its hash then:
-	// every function the tests that run the mutant entered, and the function
-	// that holds it. Only a ScopeFunction entry has any.
+	// Functions maps each function a ScopeFunction verdict depends on to its
+	// hash when the verdict was decided.
 	Functions map[string]string `json:"functions,omitempty"`
-	// Tests is the hash of the package's test functions then. A mutant that
-	// survived or was not covered stays so only while it is unchanged, since a
-	// test that is added or edited might kill it. Only a ScopeFunction entry has
-	// it.
+	// Tests is the hash of the package's test functions. An added or edited
+	// test can reach a previously uncovered mutant.
 	Tests      string `json:"tests,omitempty"`
 	DurationMs int64  `json:"durationMs,omitzero"`
 }
@@ -161,10 +157,6 @@ type Passed struct {
 	Inputs string `json:"inputs"`
 	// Reads is what the tests asked for that those do not cover.
 	Reads analysis.TestReads `json:"reads"`
-	// Unreliable maps the tests found to fail only sometimes to the excerpt of
-	// a failure. Where there are any, the tests did not all pass and Reads is
-	// empty, which no run takes as unchanged.
-	Unreliable map[string]string `json:"unreliable,omitempty"`
 }
 
 // Store is the results file of a module, held in memory.

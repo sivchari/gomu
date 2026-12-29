@@ -34,9 +34,8 @@ type MergeOptions struct {
 //
 // It fails unless every part of one run is there exactly once.
 //
-// Where a report has the .gomu/results.json of its part beside it, those
-// verdicts are stored in the module of the working directory, so that the next
-// run on any machine can reuse them.
+// A report from the current verdict policy can store its part's verdicts in
+// the working directory's module when .gomu/results.json is beside it.
 func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 	if opts == nil {
 		opts = &MergeOptions{}
@@ -106,6 +105,13 @@ func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 // combineStores stores in the module in root the verdicts that lie beside the
 // reports of the parts. Each part is the authority on the mutants it ran.
 func (e *Engine) combineStores(root string, reports []shard.Report, summary *report.Summary, opts *RunOptions) {
+	part := reports[0].Summary.Part
+	options := strings.Fields(part.Options)
+
+	if !slices.Contains(options, verdictPolicyOption) {
+		return
+	}
+
 	combined := 0
 
 	for _, r := range reports {
@@ -155,8 +161,7 @@ func (e *Engine) combineStores(root string, reports []shard.Report, summary *rep
 	}
 
 	// Only a whole-file run of the current policy determines which current IDs are obsolete.
-	part := reports[0].Summary.Part
-	if !part.ChangedLines && slices.Contains(strings.Fields(part.Options), mutationPolicyOption) {
+	if !part.ChangedLines && slices.Contains(options, mutationPolicyOption) {
 		current := make(map[string][]mutation.Mutant)
 
 		for _, r := range summary.Results {

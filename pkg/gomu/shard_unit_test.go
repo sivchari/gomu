@@ -135,14 +135,14 @@ func TestDescribeRun(t *testing.T) {
 		t.Errorf("commit = %q, want %q", first.Commit, head)
 	}
 
-	if want := "engine=schemata select-tests=true mutants=unified timeout=30"; first.Options != want {
+	if want := "engine=schemata tests=whole-package mutants=unified timeout=30"; first.Options != want {
 		t.Errorf("options = %q, want %q", first.Options, want)
 	}
 
 	other := *opts
-	other.Engine, other.NoTestSelection = string(execution.ModeOverlay), true
+	other.Engine = string(execution.ModeOverlay)
 
-	if got, want := describe(&other).Options, "engine=overlay select-tests=false mutants=unified timeout=30"; got != want {
+	if got, want := describe(&other).Options, "engine=overlay tests=whole-package mutants=unified timeout=30"; got != want {
 		t.Errorf("options = %q, want %q", got, want)
 	}
 

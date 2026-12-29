@@ -75,7 +75,10 @@ func (e *Engine) takePart(perFile [][]mutation.Mutant, opts *RunOptions, scope, 
 	return part
 }
 
-const mutationPolicyOption = "mutants=" + mutation.GenerationVersion
+const (
+	mutationPolicyOption = "mutants=" + mutation.GenerationVersion
+	verdictPolicyOption  = "tests=whole-package"
+)
 
 // describeRun returns what the report of a part says about the whole run, which
 // has the mutants given. scope is the directory the go command lists packages
@@ -93,7 +96,7 @@ func (e *Engine) describeRun(opts *RunOptions, scope, root string, mutants []mut
 		Count:        opts.ShardCount,
 		Gomu:         results.ToolVersion(),
 		Commit:       analysis.NewGitIntegration(root).Head(),
-		Options:      fmt.Sprintf("engine=%s select-tests=%t %s timeout=%d", engine, !opts.NoTestSelection, mutationPolicyOption, opts.Timeout),
+		Options:      fmt.Sprintf("engine=%s %s %s timeout=%d", engine, verdictPolicyOption, mutationPolicyOption, opts.Timeout),
 		TestArgs:     opts.TestArgs,
 		Mutants:      len(relative),
 		MutantsHash:  shard.Hash(relative),
@@ -157,7 +160,6 @@ func (e *Engine) concludePart(summary *report.Summary, part *report.Part, failur
 	}
 
 	writePackageFailures(os.Stdout, summary.PackageFailures)
-	writeUnreliableTests(os.Stdout, summary.UnreliableTests)
 	e.timing.Write(os.Stdout, opts.Workers)
 	fmt.Println(partLine(opts))
 

@@ -22,7 +22,7 @@ func TestUnmutatedRun_RunsEveryTestWithinTheTimeoutOfTheRun(t *testing.T) {
 		t.Errorf("timeout = %v; want the 60 seconds of the run", got.timeout)
 	}
 
-	if !slices.Equal(got.args, []string{"-test.short", "-test.v"}) || got.bin != "bin" || got.dir != "dir" || got.active != "n:0" {
+	if !slices.Equal(got.args, args) || got.bin != "bin" || got.dir != "dir" || got.active != "n:0" {
 		t.Errorf("run = %+v", got)
 	}
 
@@ -35,7 +35,7 @@ func TestUnmutatedRun_RunsEveryTestWithinTheTimeoutOfTheRun(t *testing.T) {
 func TestPassed_MutantsAreJudgedByThePassingRun(t *testing.T) {
 	t.Parallel()
 
-	base := mutation.Result{ExecutionTime: 500, Output: "--- PASS: TestA (0.25s)\n"}
+	base := mutation.Result{ExecutionTime: 500}
 
 	tests := map[string]struct {
 		copied, limit, want time.Duration
@@ -67,8 +67,8 @@ func TestPassed_MutantsAreJudgedByThePassingRun(t *testing.T) {
 				t.Errorf("limit = %v, want %v", plan.limit, tt.want)
 			}
 
-			if plan.memory != 1<<31 || plan.ran["TestA"] != 250*time.Millisecond {
-				t.Errorf("memory %d, ran %v", plan.memory, plan.ran)
+			if plan.memory != 1<<31 {
+				t.Errorf("memory %d, want %d", plan.memory, 1<<31)
 			}
 
 			if failure, known := e.checked["dir"]; !known || failure != nil {

@@ -3,7 +3,6 @@ package gomu
 import (
 	"fmt"
 	"log"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -63,7 +62,7 @@ func optionsKey(opts *RunOptions) string {
 	return strings.Join([]string{
 		"gomu=" + results.ToolVersion(),
 		"engine=" + mode,
-		"select-tests=" + strconv.FormatBool(!opts.NoTestSelection),
+		verdictPolicyOption,
 		mutationPolicyOption,
 		"timeout=" + strconv.Itoa(opts.Timeout),
 		"args=" + strings.Join(opts.TestArgs, "\x00"),
@@ -149,12 +148,7 @@ func absDir(dir string) string {
 // reusable reports whether the verdict stored in entry still holds for a
 // package whose inputs are now in.
 //
-// An entry that follows functions holds while the package's global inputs and
-// every function it depends on are as they were. That is every function the
-// tests that judged the mutant entered, and the function that holds it; a
-// verdict that no test failed on, because the mutant survived or no test
-// reached it, also needs the tests unchanged, since one that is added or edited
-// might fail. An entry of the whole package holds while nothing in it changed.
+// Only uncovered and non-viable mutants can reuse a function-scoped verdict.
 func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
 	if !results.Reusable(entry.Status) {
 		return false
@@ -162,6 +156,16 @@ func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
 
 	if entry.Scope != results.ScopeFunction {
 		return entry.InputHash == in.Whole
+	}
+
+	switch entry.Status {
+	case mutation.StatusNotCovered:
+		if entry.Tests != in.Tests {
+			return false
+		}
+	case mutation.StatusNotViable:
+	default:
+		return false
 	}
 
 	if entry.InputHash != in.Global {
@@ -174,30 +178,33 @@ func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
 		}
 	}
 
-	switch entry.Status {
-	case mutation.StatusSurvived, mutation.StatusNotCovered:
-		return entry.Tests == in.Tests
-	case mutation.StatusKilled, mutation.StatusTimedOut, mutation.StatusNotViable, mutation.StatusError:
-	}
-
 	return true
 }
 
 // newEntry returns the entry that stores r, the verdict of a mutant of a package
 // whose inputs are in.
 //
-// A verdict that is known to depend on a set of functions is stored as one that
-// follows them. A mutant that does not compile depends on the function that
-// holds it and on the package's declarations, and on no test.
+// A reached mutant can execute functions absent from the unmutated run, so
+// its verdict depends on the whole package.
 func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) results.Entry {
 	entry := results.NewEntry(root, r)
+	entry.InputHash = in.Whole
 
-	functions := r.Functions
-	if r.Status == mutation.StatusNotViable {
+	var functions []string
+
+	switch r.Status {
+	case mutation.StatusNotCovered:
+		functions = r.Functions
+	case mutation.StatusNotViable:
 		functions = []string{}
 		if _, ok := in.Funcs[r.Mutant.Function]; ok {
 			functions = []string{r.Mutant.Function}
 		}
+	default:
+	}
+
+	if functions == nil {
+		return entry
 	}
 
 	deps := make(map[string]string, len(functions))
@@ -205,23 +212,18 @@ func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) result
 	for _, name := range functions {
 		hash, ok := in.Funcs[name]
 		if !ok {
-			functions = nil
-
-			break
+			return entry
 		}
 
 		deps[name] = hash
 	}
 
-	if functions == nil {
-		entry.InputHash = in.Whole
-
-		return entry
-	}
-
 	entry.Scope = results.ScopeFunction
 	entry.InputHash = in.Global
-	entry.Tests = in.Tests
+
+	if r.Status == mutation.StatusNotCovered {
+		entry.Tests = in.Tests
+	}
 
 	if len(deps) > 0 {
 		entry.Functions = deps
@@ -321,12 +323,6 @@ func (e *Engine) inputHasher(opts *RunOptions, scope string) (*analysis.InputHas
 	return e.hasher, nil
 }
 
-// storable reports whether a later run may take r over. A survivor judged
-// without a test that could not be trusted may not be one another time.
-func storable(r mutation.Result) bool {
-	return results.Reusable(r.Status) && len(r.LeftOut) == 0
-}
-
 // packageEntries returns the entries that store the verdicts of the mutants of
 // p, which have all been decided. A verdict taken over from the store is kept
 // as it was, with the position of its mutant as it is now.
@@ -340,7 +336,7 @@ func (plan *reusePlan) packageEntries(p *packageRun, root string) []results.Entr
 			continue
 		}
 
-		if r := plan.results[i]; storable(r) {
+		if r := plan.results[i]; results.Reusable(r.Status) {
 			entry := newEntry(root, r, p.inputs)
 			entries = append(entries, entry)
 		}
@@ -360,26 +356,6 @@ func (e *Engine) storePackage(p *packageRun, plan *reusePlan, root string, verbo
 	e.putPackage(p, plan, root)
 	e.notePassed(p, root)
 	e.saveStore(verbose)
-}
-
-// leaveOutKnown has the tests that an earlier run could not trust left out of
-// the check of the packages of plan that have no mutant to run, while their
-// inputs are what they were then: the one run of that check cannot tell again
-// that they fail only sometimes.
-func (e *Engine) leaveOutKnown(plan *reusePlan, root string) {
-	if e.store == nil {
-		return
-	}
-
-	for _, p := range plan.packages {
-		if p.inputs == nil || p.pending > 0 {
-			continue
-		}
-
-		if passed := e.store.Passed(results.Relative(root, p.dir)); passed.Inputs == p.inputs.Whole {
-			e.executor.LeaveOutKnown(p.dir, passed.Unreliable)
-		}
-	}
 }
 
 // assumePassed spares the run the tests of the packages of plan that passed
@@ -418,9 +394,8 @@ func (e *Engine) assumePassed(plan *reusePlan, opts *RunOptions, root string) {
 	}
 }
 
-// notePassed records in the store what the run knows of the tests of p: what
-// they passed with, or which of them are unreliable, or nothing where they fail
-// or passed only with other inputs. It reports whether that changed the store.
+// notePassed records the inputs with which the tests of p passed. It reports
+// whether that changed the store.
 func (e *Engine) notePassed(p *packageRun, root string) bool {
 	if e.store == nil {
 		return false
@@ -429,13 +404,7 @@ func (e *Engine) notePassed(p *packageRun, root string) bool {
 	pkg := results.Relative(root, p.dir)
 	before, now := e.store.Passed(pkg), results.Passed{}
 
-	switch unreliable := e.executor.UnreliableExcerpts(p.dir); {
-	case p.inputs == nil:
-	case len(unreliable) > 0:
-		// Kept where the tests fail too: it says what to leave out, and
-		// never that they need not run.
-		now = results.Passed{Inputs: p.inputs.Whole, Unreliable: unreliable}
-	case e.executor.Failure(p.dir) == nil:
+	if p.inputs != nil && e.executor.Failure(p.dir) == nil {
 		if reads, ran := e.executor.Reads(p.dir); ran {
 			now = results.Passed{Inputs: p.inputs.Whole, Reads: reads}
 		} else if before.Inputs == p.inputs.Whole {
@@ -445,7 +414,7 @@ func (e *Engine) notePassed(p *packageRun, root string) bool {
 	}
 
 	// The hash of the reads covers which they are.
-	if now.Inputs == before.Inputs && now.Reads.Hash == before.Reads.Hash && maps.Equal(now.Unreliable, before.Unreliable) {
+	if now.Inputs == before.Inputs && now.Reads.Hash == before.Reads.Hash {
 		return false
 	}
 
@@ -483,7 +452,7 @@ func (e *Engine) putPackage(p *packageRun, plan *reusePlan, root string) {
 // storeVerdict writes the verdict of one mutant of p to disk, so that it is
 // kept although the run may not get to the end of the package.
 func (e *Engine) storeVerdict(p *packageRun, r mutation.Result, root string, verbose bool) {
-	if e.store == nil || p.inputs == nil || !storable(r) || e.failedOf(r.Mutant.FilePath) {
+	if e.store == nil || p.inputs == nil || !results.Reusable(r.Status) || e.failedOf(r.Mutant.FilePath) {
 		return
 	}
 

@@ -102,12 +102,6 @@ type RunOptions struct {
 	// the two disagree.
 	Verify int
 
-	// NoTestSelection makes every mutant run against every test of its
-	// package. By default the tests that run its code, which are found by one
-	// recorded run of the tests, run first, and every test only where those
-	// pass; a mutant no test runs is reported as NOT_COVERED without being run.
-	NoTestSelection bool
-
 	// Fresh makes a run ignore the results of earlier runs: every mutant runs.
 	// The new results are still stored.
 	Fresh bool
@@ -348,7 +342,6 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 
 		executor.SetMode(mode)
 		executor.SetVerify(opts.Verify)
-		executor.SetTestSelection(!opts.NoTestSelection)
 
 		if opts.Verbose {
 			executor.SetNoteWriter(os.Stdout)
@@ -658,7 +651,6 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 
 	summary := e.buildSummary(analysisResults, outcome, start)
 	summary.PackageFailures = packageFailures(e.executor.Failures(), opts.Timeout)
-	summary.UnreliableTests = unreliableTests(e.executor.Unreliable())
 
 	if opts.sharded() {
 		return e.concludePart(summary, outcome.part, e.executor.Failures(), opts, root)
@@ -991,7 +983,6 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 	// Nothing that was reused hides tests that do not pass any more: they run
 	// unless they passed with just what is there now.
 	e.assumePassed(plan, opts, root)
-	e.leaveOutKnown(plan, root)
 
 	err := e.checkPackages(ctx, plan.fullyReused(), opts)
 
@@ -1176,7 +1167,7 @@ func (e *Engine) startCount(plan *reusePlan) {
 
 		switch {
 		case stats.Phases[execution.PhaseRecord].Processes > 0:
-			return "finding which tests run what"
+			return "recording test coverage"
 		case stats.Phases[execution.PhaseBaseline].Processes > 0:
 			return "running the tests once"
 		}
@@ -1224,19 +1215,8 @@ func (e *Engine) reportEngine(opts *RunOptions) {
 		fmt.Printf("Warning: %d package(s) did not build with their mutants switched in; their mutants ran one by one\n", stats.BuildFailures)
 	}
 
-	if stats.Selected > 0 || stats.SelectionFailures > 0 {
-		fmt.Printf("Test selection: %d package(s) run the tests that cover a mutant first, %d mutant(s) are not covered by any test",
-			stats.Selected, stats.NotCovered)
-
-		if stats.RecordedEach > 0 {
-			fmt.Printf(", %d package(s) recorded test by test", stats.RecordedEach)
-		}
-
-		if stats.SelectionFailures > 0 {
-			fmt.Printf(", %d package(s) run every test for each mutant", stats.SelectionFailures)
-		}
-
-		fmt.Println()
+	if stats.NotCovered > 0 {
+		fmt.Printf("Coverage: %d mutant(s) are not covered by any test\n", stats.NotCovered)
 	}
 
 	for p, s := range stats.Phases {
