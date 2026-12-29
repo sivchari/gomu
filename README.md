@@ -62,6 +62,7 @@ gomu
 ```
 
 This uses the same defaults as `gomu run` and requires no configuration file.
+Remove `--all-mutants` from existing commands and CI, then run `gomu run` to refresh stored mutant IDs.
 
 2. **Run in CI environment:**
 ```bash
@@ -142,7 +143,6 @@ changes count, and a base that cannot be used is an error.
 | `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
 | `--select-tests` | `true` | Run each mutant first against the tests that run its code, and against every test only where those pass (see below). `false` runs every test for every mutant |
-| `--all-mutants` | `false` | Generate every mutant: each replacement of a comparison and of `&&` / `||` (see Conditional and Logical Mutations), and those the skip rules leave out (see Mutants That Are Not Generated) |
 | `--incremental` | `true` | Only run what changed since the base (see [What a run mutates](#what-a-run-mutates)); `false` runs all files. Which files are in the run is all it decides: results are reused either way (see `--fresh`) |
 | `--changed-lines` | `false` | Mutate only the lines added or modified since the base, not whole files (see [Mutation testing of changed lines](#mutation-testing-of-changed-lines)) |
 | `--base-branch` | the default branch | Base branch for incremental analysis. Without it: what `origin/HEAD` names, else `main`, else `master` |
@@ -170,8 +170,7 @@ together. A part of a split run (`--shard`) does not judge the threshold, so it 
 
 A run that tested nothing has no mutation score: the reports say `nothing was tested` (`mutationScore` is `null` in
 JSON). It exits 2 if mutants ended in an error or a file could not be mutated, and 0 if there was nothing to test, such
-as a change to type declarations only, or code whose mutants are all [left out](#mutants-that-are-not-generated) or
-[ignored](#ignoring-mutants).
+as a change to type declarations only, or code whose mutants are all [ignored](#ignoring-mutants).
 
 ### Examples
 
@@ -272,7 +271,7 @@ gomu: watching /home/me/calc, Ctrl-C stops
 - No quality gate and no report file, and your files are not touched. Between passes the results are
   not locked, so `gomu run` and `gomu survivors` work in another terminal. Ctrl-C exits 0.
 
-The flags are `--base-branch`, `--base-sha`, `--workers`, `--timeout` and `--all-mutants`, as for
+The flags are `--base-branch`, `--base-sha`, `--workers` and `--timeout`, as for
 `gomu run`. Flags for `go test` (after `--`) are not taken.
 
 ### Forwarding flags to go test
@@ -440,34 +439,17 @@ testdata/
 - Replace `++` with `--` and vice versa
 
 ### Conditional Mutations
-By default only the replacements that no test can tell apart from the others are generated: of the three cases of
-`a` and `b` (less, equal, greater), `<=`, `!=` and `false` each change the result of `a < b` in exactly one, and every
-other replacement changes it in a union of those cases, so a test that kills the three kills the rest. Fewer mutants
-run faster and do not inflate the score (Just et al., ICST 2012). The rows below are for operands with an order
-(integers, floats, strings):
-
-| Original | Mutants |
-|----------|---------|
-| `a < b`  | `a <= b`, `a != b`, `false` |
-| `a <= b` | `a < b`, `a == b`, `true` |
-| `a > b`  | `a >= b`, `a != b`, `false` |
-| `a >= b` | `a > b`, `a == b`, `true` |
-| `a == b` | `a <= b`, `a >= b`, `false` |
-| `a != b` | `a < b`, `a > b`, `true` |
-
-Operands without an order (booleans, pointers, interfaces, structs, channels, ...) have no `<`, `<=`, `>` or `>=`:
-`a == b` becomes `false` and `true`, and `a != b` becomes `true` and `false`. Where the type of the operands is not
-known, this set is used. NaN breaks the argument for floats (it compares false with everything); the same set is
-generated for them. With `--all-mutants` every comparison is replaced by each of the five other operators that
-compiles, and never by `true` or `false`.
+- Replace a comparison with each other comparison operator that its operands support.
+- Replace `<` and `>` with `false`; replace `<=` and `>=` with `true`.
+- Replace equality and inequality on ordered operands with `false` and `true`, respectively.
+  For operands without an order, or whose order is unknown, generate both constants.
 
 ### Logical Mutations
-- Replace `a && b` with `a`, `b`, `false` and `a == b`
-- Replace `a || b` with `a`, `b`, `true` and `a != b`
-- Remove `!` (NOT) operators
+- Replace `a && b` with `a || b`, `a`, `b`, `false`, and `a == b`.
+- Replace `a || b` with `a && b`, `a`, `b`, `true`, and `a != b`.
+- Remove `!` (NOT) operators.
 
-`a` alone still evaluates only `a`; `a == b` and `a != b` evaluate both operands. With `--all-mutants` `&&` and `||`
-are only replaced by each other.
+`a` alone evaluates only `a`. Equality and inequality evaluate both operands.
 
 ### Bitwise Mutations
 - Replace `&` with `|`, `^`
@@ -516,39 +498,11 @@ are only replaced by each other.
 - Type-switch clauses are mutated the same way, but a clause that was the only user of the switch variable becomes a compile error and is reported `NOT_VIABLE`
 - The switch tag expression is never re-evaluated
 
-## Mutants That Are Not Generated
+## Duplicate Mutants
 
-A survivor should mean that a test is missing. gomu leaves out the mutants below, decided from type
-information (`go/types`): nothing is left out in a file whose types could not be resolved, and a
-function that merely shares a name with one of the standard library is mutated. `--all-mutants`
-generates all of them, and `--dry-run` says how many were left out.
-
-No test can tell these from the original:
-
-| Rule | Not mutated |
-|------|-------------|
-| `equivalent_comparison` | A comparison with a constant changed into one that gives the same result for every value the other side can have: `len(x) == 0` into `len(x) <= 0`, `x&0xe0 == 0xe0` into `>=`, `s != ""` into `s > ""` |
-| `disjoint_bits` | `|` and `^` exchanged where the operands share no bit, as in `int(hi)<<8 \| int(lo)` |
-| `exclusive_operands` | `c == 'a' \|\| c == 'b'` into `!=`, and `c != 'a' && c != 'b'` into `==` |
-| `counting_loop` | `<` into `!=` in a loop that cannot step over its bound, such as `for i := 0; i < len(s); i++` |
-| `identity_operand` | An operator exchanged for one that gives the same with its constant: `x * 1` and `x / 1`, `x + 0` and `x - 0` |
-| `unobserved` | The index of `_ = array[i]`, and the end of a slice of an array from which `encoding/binary` or `hex.Encode` only use the start |
-| `same_argument` | A standard library argument changed into one that means the same: the `bitSize` 64 of `strconv.ParseFloat`, a negative precision or count |
-| `same_value` | A returned `0x0` or `0.0` replaced by `0` |
-
-Another mutant that is kept stands for these:
-
-| Rule | Not mutated |
-|------|-------------|
-| `repeated_comparison` | A comparison with a constant that gives the results of another mutant: `x < 10` into `x < 11`, which is `x <= 10` |
-| `false_if_condition` | Forcing the condition of an `if` without `else` to `false` where the emptied body behaves the same: a test that kills the one kills the other. It stays where the condition calls a function, or where the emptied body would not compile |
-| `identity_operand` | The second of two operators that both give `x`, as `x*1` and `x/1` for `x+1` |
-
-One rule is a judgement, not a proof:
-
-| Rule | Not mutated |
-|------|-------------|
-| `repeated_table_value` | A number that appears four times or more in one array or slice literal is mutated at its first place only. The other places can be killed, by the same kind of test: one that reads every entry of the table |
+When two changes produce the same rewritten code, gomu runs them once and records the mutators
+that produced them. For example, replacing `a < b` with `false` and forcing an `if a < b`
+condition to `false` produce one mutant for that condition.
 
 ## Ignoring Mutants
 
@@ -788,7 +742,7 @@ every other dependency; `go.mod`, `go.sum` and `go.work`; the package's `testdat
 directory; the Go version, `GOOS`, `GOARCH` and the level of the architecture (`GOAMD64` and
 the like), `CGO_ENABLED`, the C compiler and its flags (`CC`, `CGO_CFLAGS` and the like),
 `GOFLAGS`, `GOEXPERIMENT`, `GOFIPS140`, the flags after `--`, and the gomu version and options
-that change a verdict (`--timeout`, `--engine`, `--select-tests`, `--all-mutants`). A change to
+that change a verdict (`--timeout`, `--engine`, `--select-tests`). A change to
 any of these reruns the package, and a change to a package reruns the packages that import it.
 
 A `SURVIVED` mutant, a mutant that every test runs (code that runs while the package is set
@@ -854,7 +808,7 @@ tests, and lets them check the result in seconds. The loop is:
 gomu run                       # 1. run once; the results are stored in .gomu/results.json
 gomu survivors                 # 2. read the mutants the tests did not catch
 # 3. write a test that fails with the change shown and passes without it
-gomu run --only a1b2c3d4e5f6   # 4. check that mutant alone; repeat from 3 until it is KILLED
+gomu run --only a1b2c3d4e5f67  # 4. check that mutant alone; repeat from 3 until it is KILLED
 ```
 
 `gomu survivors [packages]` reads the stored results and runs no tests. It lists the mutants that
@@ -876,7 +830,7 @@ test runs separately:
 Add or extend a test that fails with the change and passes without it.
 Do not change the code under test. Check the mutant with the command shown.
 
-ae99fb6b0022  limit/limit.go:5  Below  conditional
+ae99fb6b00224  limit/limit.go:5  Below  conditional
     4 | func Below(v, max int) bool {
   - 5 | 	return v < max
   + 5 | 	return v <= max
@@ -884,7 +838,7 @@ ae99fb6b0022  limit/limit.go:5  Below  conditional
   Change: `v < max` became `v <= max`.
   Missing: a test where v == max (expects false).
   Tests that run this line: TestBelow
-  Check: gomu run --only ae99fb6b0022
+  Check: gomu run --only ae99fb6b00224
 ```
 
 A mutant whose code has changed since it was recorded is listed as `[stale]`, without a change
@@ -904,20 +858,16 @@ or a check command, instead of being hidden: `gomu run` refreshes it.
 | `missing` | The test case that would catch the mutant, or what no test checks; empty if stale or if no test runs the code |
 | `removed` | `true` if the change deletes the line (the text format shows `(line removed)` after the `+`) |
 | `coveredBy` | The tests that run the changed code (`[]` if none, or if the run did not record them) |
-| `stale` | `true` if the code of the mutant is no longer in the source |
+| `stale` | `true` if the stored mutant no longer matches the current code and mutation rules |
 | `command` | The command that checks it: `gomu run --only ID`, or `gomu run` if stale |
-
-`gomu survivors` and `gomu run --only` follow the mutant set of the last run: after a run with
-`--all-mutants` they work on the full set without the flag, and after a run without it the
-survivors that only the full set has are no longer listed.
 
 `gomu run --only ID[,ID...]` (also repeatable: `--only A --only B`) runs just those mutants,
 whatever is stored for them, and updates only their entries in `.gomu/results.json`. The store
 tells which files to analyze. It prints one line each:
 
 ```
-a1b2c3d4e5f6 KILLED by TestBelowEqual
-9f8e7d6c5b4a SURVIVED
+a1b2c3d4e5f67 KILLED by TestBelowEqual
+9f8e7d6c5b4a3 SURVIVED
 ```
 
 The exit code says whether all of them were killed, so a script or an agent can loop on it

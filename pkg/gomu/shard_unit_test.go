@@ -135,14 +135,14 @@ func TestDescribeRun(t *testing.T) {
 		t.Errorf("commit = %q, want %q", first.Commit, head)
 	}
 
-	if want := "engine=schemata select-tests=true all-mutants=false timeout=30"; first.Options != want {
+	if want := "engine=schemata select-tests=true mutants=unified timeout=30"; first.Options != want {
 		t.Errorf("options = %q, want %q", first.Options, want)
 	}
 
 	other := *opts
-	other.Engine, other.NoTestSelection, other.AllMutants = string(execution.ModeOverlay), true, true
+	other.Engine, other.NoTestSelection = string(execution.ModeOverlay), true
 
-	if got, want := describe(&other).Options, "engine=overlay select-tests=false all-mutants=true timeout=30"; got != want {
+	if got, want := describe(&other).Options, "engine=overlay select-tests=false mutants=unified timeout=30"; got != want {
 		t.Errorf("options = %q, want %q", got, want)
 	}
 
@@ -460,17 +460,12 @@ func TestPlanReuse_WhatTheRunCovers(t *testing.T) {
 	tests := map[string]struct {
 		opts             RunOptions
 		partial, sharded bool
-		// before and after are which mutant set the store is said to be of.
-		before, after bool
 	}{
-		"whole_all":       {opts: RunOptions{AllMutants: true}, after: true},
-		"whole_minimal":   {before: true},
-		"named":           {opts: RunOptions{Only: []string{"x"}}, partial: true, before: true, after: true},
-		"named_all":       {opts: RunOptions{Only: []string{"x"}, AllMutants: true}, partial: true},
-		"changed_minimal": {opts: RunOptions{ChangedLines: true}, partial: true, before: true, after: true},
-		"changed_all":     {opts: RunOptions{ChangedLines: true, AllMutants: true}, partial: true, after: true},
-		"part":            {opts: RunOptions{ShardIndex: 1, ShardCount: 2}, partial: true, sharded: true, before: true},
-		"changed_part":    {opts: RunOptions{ShardIndex: 1, ShardCount: 2, ChangedLines: true}, partial: true, sharded: true, before: true, after: true},
+		"whole":        {},
+		"named":        {opts: RunOptions{Only: []string{"x"}}, partial: true},
+		"changed":      {opts: RunOptions{ChangedLines: true}, partial: true},
+		"part":         {opts: RunOptions{ShardIndex: 1, ShardCount: 2}, partial: true, sharded: true},
+		"changed_part": {opts: RunOptions{ShardIndex: 1, ShardCount: 2, ChangedLines: true}, partial: true, sharded: true},
 	}
 
 	for name, tt := range tests {
@@ -480,12 +475,11 @@ func TestPlanReuse_WhatTheRunCovers(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			store.SetAllMutants(tt.before)
 			engine.store = store
 
 			plan := engine.planReuse(mutants, &tt.opts, root, root)
-			if plan.partial != tt.partial || plan.sharded != tt.sharded || store.AllMutants() != tt.after {
-				t.Errorf("partial %v, sharded %v, all mutants %v", plan.partial, plan.sharded, store.AllMutants())
+			if plan.partial != tt.partial || plan.sharded != tt.sharded {
+				t.Errorf("partial %v, sharded %v", plan.partial, plan.sharded)
 			}
 
 			engine.store = nil

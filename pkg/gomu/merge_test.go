@@ -161,7 +161,7 @@ func TestMerge_NoMutants(t *testing.T) {
 		"no_changed_lines": {describe: func(p *report.Part) { p.Nothing, p.ChangedLines = "no lines here", true }, want: "no lines here", wantGate: true},
 		"nothing_to_say":   {want: "Merged 2 parts: 0 mutants", wantReport: true},
 		"not_mutated":      {describe: func(p *report.Part) { p.Unmutated = 2 }, want: "2 file(s) could not be mutated", wantErr: ErrNothingTested, wantReport: true},
-		"all_left_out":     {describe: func(p *report.Part) { p.LeftOut = 7 }, want: "all 7 mutant(s) are left out", wantReport: true},
+		"all_left_out":     {describe: func(p *report.Part) { p.LeftOut = 7 }, want: "all 7 mutant(s) were excluded", wantReport: true},
 	}
 
 	for name, tt := range tests {
@@ -209,7 +209,7 @@ func putStore(t *testing.T, dir string, entries ...results.Entry) {
 }
 
 // storedVerdicts returns the status of every entry of the store in dir, by ID.
-func storedVerdicts(t *testing.T, dir string) (map[string]mutation.Status, bool) {
+func storedVerdicts(t *testing.T, dir string) map[string]mutation.Status {
 	t.Helper()
 
 	store, err := results.Open(filepath.Join(dir, results.Dir, results.FileName))
@@ -222,11 +222,11 @@ func storedVerdicts(t *testing.T, dir string) (map[string]mutation.Status, bool)
 		out[e.ID] = e.Status
 	}
 
-	return out, store.AllMutants()
+	return out
 }
 
 func stored(id, file string, status mutation.Status) results.Entry {
-	return results.Entry{ID: id, File: file, Line: 1, Status: status, MinimalSet: true}
+	return results.Entry{ID: id, File: file, Line: 1, Status: status}
 }
 
 // storedParts writes four parts: one without a store, one whose store cannot be
@@ -256,12 +256,26 @@ func storedParts(t *testing.T, describe func(*report.Part)) string {
 // The merged store holds each part's verdicts on its own mutants, and what the
 // run no longer generates only where the run does not tell.
 func TestMerge_StoredResults(t *testing.T) {
-	for name, changedLines := range map[string]bool{"whole_files": false, "changed_lines": true} {
+	for name, tc := range map[string]struct {
+		changedLines bool
+		legacy       bool
+	}{
+		"whole_files":   {},
+		"changed_lines": {changedLines: true},
+		"legacy":        {legacy: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			quietCI(t)
 
 			root := unitModule(t)
-			reports := storedParts(t, func(p *report.Part) { p.ChangedLines, p.AllMutants = changedLines, true })
+			reports := storedParts(t, func(p *report.Part) {
+				p.ChangedLines = tc.changedLines
+				if tc.legacy {
+					p.Options = "engine=schemata select-tests=true all-mutants=true timeout=30"
+				} else {
+					p.Options = "engine=schemata select-tests=true mutants=unified timeout=30"
+				}
+			})
 			putStore(t, root,
 				stored("m3", "p/a.go", mutation.StatusSurvived),
 				stored("gone", "p/a.go", mutation.StatusKilled),
@@ -282,18 +296,13 @@ func TestMerge_StoredResults(t *testing.T) {
 				"m3":        mutation.StatusSurvived,
 				"elsewhere": mutation.StatusKilled,
 			}
-			if changedLines {
+			if tc.changedLines || tc.legacy {
 				want["gone"] = mutation.StatusKilled
 			}
 
-			got, allMutants := storedVerdicts(t, root)
+			got := storedVerdicts(t, root)
 			if !maps.Equal(got, want) {
 				t.Errorf("stored = %v, want %v", got, want)
-			}
-
-			// A run of changed lines leaves the set the store is of as it was.
-			if allMutants == changedLines {
-				t.Errorf("all mutants = %v", allMutants)
 			}
 		})
 	}

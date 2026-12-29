@@ -113,12 +113,14 @@ func (c counted) bool(i, x int) func() bool {
 // logic is what the expression x op y evaluates to when the logical mutant
 // mut is on ("" for none).
 func logic(op, mut string, x, y func() bool) bool {
-	switch mut {
-	case "":
-		if op == "&&" {
-			return x() && y()
-		}
+	if mut == "" {
+		mut = op
+	}
 
+	switch mut {
+	case "&&":
+		return x() && y()
+	case "||":
 		return x() || y()
 	case litLeft:
 		return x()
@@ -202,17 +204,27 @@ func expect(fn, mut string, inner bool, a, b, c int) string {
 		switch mut {
 		case "":
 			res = ops.bool(0, a)() == ops.bool(1, b)()
+		case "!=":
+			res = ops.bool(0, a)() != ops.bool(1, b)()
 		default:
 			res = mut == litTrue
 		}
 	case "PtrEq":
-		res = a == b
-		if mut != "" {
+		switch mut {
+		case "":
+			res = a == b
+		case "!=":
+			res = a != b
+		default:
 			res = mut == litTrue
 		}
 	case "NilNe":
-		res = b != 0
-		if mut != "" {
+		switch mut {
+		case "":
+			res = b != 0
+		case "==":
+			res = b == 0
+		default:
 			res = mut == litTrue
 		}
 	}
@@ -234,15 +246,12 @@ func outputLines(out string) map[string]string {
 	return lines
 }
 
-// TestBuild_MinimalOperatorsSwitchAtRunTime runs every mutant of the minimal
-// set of && and ||, of the relational operators on ordered operands and of
-// == and != on operands that are not ordered, each as the switch built into
-// one program: the result and how often each operand ran are those of the
-// mutated expression.
-func TestBuild_MinimalOperatorsSwitchAtRunTime(t *testing.T) {
+// TestBuild_OperatorsSwitchAtRunTime checks the result and operand evaluation
+// counts of each comparison and logical mutant when switched on.
+func TestBuild_OperatorsSwitchAtRunTime(t *testing.T) {
 	t.Parallel()
 
-	pkg, dir, inputs := loadMinimalPackage(t, map[string]string{"a.go": minimalSrc, "a_test.go": minimalTest})
+	pkg, dir, inputs := loadPackage(t, map[string]string{"a.go": minimalSrc, "a_test.go": minimalTest})
 
 	plan, err := Build(pkg, inputs)
 	if err != nil {
@@ -315,8 +324,7 @@ func TestBuild_MinimalOperatorsSwitchAtRunTime(t *testing.T) {
 		check(id, fn, m.Mutated, inner, fmt.Sprintf("%s %s -> %s", fn, m.Original, m.Mutated))
 	}
 
-	// The result of && on a named boolean type would become a bool; those
-	// mutants are left to the overlay engine, which builds them on their own.
+	// These forms could change the named boolean expression's type.
 	named := lineOf(t, minimalSrc, "func Named(")
 
 	for _, in := range inputs {
@@ -325,10 +333,8 @@ func TestBuild_MinimalOperatorsSwitchAtRunTime(t *testing.T) {
 		}
 	}
 
-	// The sets of the design: three mutants for a relational operator on
-	// ordered operands, two where they are not ordered, four for && and ||.
 	for fn, want := range map[string]int{
-		"And": 4, "Or": 4, chainFn: 8, "Lt": 3, "Le": 3, "Eq": 3, "Ne": 3, "BoolEq": 2, "PtrEq": 2, "NilNe": 2,
+		"And": 5, "Or": 5, chainFn: 10, "Lt": 6, "Le": 6, "Eq": 6, "Ne": 6, "BoolEq": 3, "PtrEq": 3, "NilNe": 3,
 	} {
 		if seen[fn] != want {
 			t.Errorf("%s: %d mutants switched, want %d", fn, seen[fn], want)

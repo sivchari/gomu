@@ -53,7 +53,7 @@ func idsIn(mutants []Mutant, fn string) []string {
 	return ids
 }
 
-var idPattern = regexp.MustCompile(`^[0-9a-f]{12}$`)
+var idPattern = regexp.MustCompile(`^[0-9a-f]{13}$`)
 
 // idsOfType returns the IDs of the mutants of type typ in function fn.
 func idsOfType(mutants []Mutant, fn, typ string) []string {
@@ -85,7 +85,7 @@ func TestStableID_IsShortHexAndUnique(t *testing.T) {
 
 	for _, m := range mutants {
 		if !idPattern.MatchString(m.ID) {
-			t.Errorf("ID %q is not 12 hex characters", m.ID)
+			t.Errorf("ID %q must have 13 hex characters", m.ID)
 		}
 
 		if seen[m.ID] {

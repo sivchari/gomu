@@ -63,17 +63,20 @@ func TestIgnore_Directive(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			// The directive holds whether or not every mutant is asked for.
-			for _, allMutants := range []bool{false, true} {
-				generation := generationOf(t, tt.src, allMutants)
+			generation := generationOf(t, tt.src)
 
-				got := changes(generation.Ignored)
-				want := slices.Clone(tt.ignored)
-				slices.Sort(want)
+			var got []string
+			for _, m := range generation.Ignored {
+				got = append(got, m.Original+" -> "+m.Mutated)
+			}
 
-				if !slices.Equal(got, want) {
-					t.Errorf("all mutants %v: ignored mutants:\n got  %q\n want %q", allMutants, got, want)
-				}
+			slices.Sort(got)
+
+			want := slices.Clone(tt.ignored)
+			slices.Sort(want)
+
+			if !slices.Equal(got, want) {
+				t.Errorf("ignored mutants:\n got  %q\n want %q", got, want)
 			}
 		})
 	}
@@ -82,10 +85,10 @@ func TestIgnore_Directive(t *testing.T) {
 func TestIgnore_WarnsAboutAnUnknownMutator(t *testing.T) {
 	t.Parallel()
 
-	generation := generationOf(t, "func f(n int) int {\n\tn++ //gomu:ignore:boundaries\n\treturn n\n}", false)
+	generation := generationOf(t, "func f(n int) int {\n\tn++ //gomu:ignore:boundaries\n\treturn n\n}")
 
 	if len(generation.Ignored) != 0 {
-		t.Errorf("ignored %q, want nothing", changes(generation.Ignored))
+		t.Errorf("ignored %v, want nothing", generation.Ignored)
 	}
 
 	if len(generation.Warnings) != 1 || !strings.Contains(generation.Warnings[0], `"boundaries"`) {

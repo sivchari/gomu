@@ -79,10 +79,6 @@ type Entry struct {
 	// it.
 	Tests      string `json:"tests,omitempty"`
 	DurationMs int64  `json:"durationMs,omitzero"`
-	// MinimalSet says that the run that decided the verdict generated the
-	// minimal set of mutants. It is false for one that generated every
-	// replacement operator, as every run did before there was a minimal set.
-	MinimalSet bool `json:"minimalSet,omitzero"`
 }
 
 // Reusable reports whether a verdict of this status may be taken over by a
@@ -177,14 +173,11 @@ type Store struct {
 
 	mu   sync.Mutex
 	byID map[string]Entry
-	// allMutants is the mutant set of the last run that decided whole files.
-	allMutants bool
 	// passed is storedFile.Passed.
 	passed map[string]Passed
 	// changes is what was done since the last Save, which the next one applies
-	// to what is on disk then; setAll says that allMutants is part of it.
+	// to what is on disk then.
 	changes []change
-	setAll  bool
 }
 
 // change is one call of Replace, of Put (without files), of Drop or of
@@ -223,11 +216,8 @@ func (c change) apply(byID map[string]Entry, passed map[string]Passed) {
 
 // storedFile is the content of the results file.
 type storedFile struct {
-	Version int `json:"version"`
-	// AllMutants says that the last run that decided whole files generated
-	// every replacement operator, not only the minimal set.
-	AllMutants bool    `json:"allMutants,omitzero"`
-	Entries    []Entry `json:"entries"`
+	Version int     `json:"version"`
+	Entries []Entry `json:"entries"`
 	// Passed maps a package directory, relative to the module root, to what its
 	// tests last passed with.
 	Passed map[string]Passed `json:"passed,omitempty"`
@@ -242,7 +232,7 @@ func Open(path string) (*Store, error) {
 
 	load := func() error {
 		file, byID, err := read(path)
-		s.allMutants, s.byID, s.passed = file.AllMutants, byID, file.Passed
+		s.byID, s.passed = byID, file.Passed
 
 		return err
 	}
@@ -277,26 +267,6 @@ func decode(data []byte) storedFile {
 	}
 
 	return file
-}
-
-// AllMutants reports whether the last run that decided whole files generated
-// every replacement operator (see SetAllMutants). Entries of files that run did
-// not look at may come from the other set.
-func (s *Store) AllMutants() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	return s.allMutants
-}
-
-// SetAllMutants records which mutant set the run that writes the store
-// generates.
-func (s *Store) SetAllMutants(on bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	s.allMutants = on
-	s.setAll = true
 }
 
 // Lookup returns the entry of the mutant with the given ID.
@@ -448,18 +418,14 @@ func (s *Store) Save() error {
 
 		s.byID, s.passed = byID, passed
 
-		if !s.setAll {
-			s.allMutants = file.AllMutants
-		}
-
-		next := storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked(), Passed: passed}
+		next := storedFile{Version: Version, Entries: s.sortedLocked(), Passed: passed}
 		if !reflect.DeepEqual(file, next) {
 			if err := s.writeLocked(dir, next); err != nil {
 				return err
 			}
 		}
 
-		s.changes, s.setAll = nil, false
+		s.changes = nil
 
 		return removeLeftovers(dir)
 	})

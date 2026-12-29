@@ -153,7 +153,7 @@ func SurvivorsPatterns(w io.Writer, patterns []string, opts *SurvivorsOptions) e
 		})
 	}
 
-	survivors, err := listSurvivors(root, entries, store.AllMutants())
+	survivors, err := listSurvivors(root, entries)
 	if err != nil {
 		return err
 	}
@@ -166,13 +166,8 @@ func SurvivorsPatterns(w io.Writer, patterns []string, opts *SurvivorsOptions) e
 		s.Command = "gomu run"
 		switch {
 		case !s.Stale:
-			// --only takes the mutant set from the results.
 			s.Command += " --only " + s.ID + suffix
 		default:
-			if store.AllMutants() {
-				s.Command += " --all-mutants"
-			}
-
 			// A run of the whole module needs a pattern when it is named from
 			// outside.
 			if suffix != "" {
@@ -204,9 +199,8 @@ func moduleSuffix(root string) string {
 }
 
 // listSurvivors returns the entries that were not caught, each with the change
-// it makes in the current source. allMutants is the mutant set of the last run;
-// entries of the other set are left out.
-func listSurvivors(root string, entries []results.Entry, allMutants bool) ([]Survivor, error) {
+// it makes in the current source.
+func listSurvivors(root string, entries []results.Entry) ([]Survivor, error) {
 	byFile := make(map[string][]results.Entry)
 
 	var files []string
@@ -230,7 +224,7 @@ func listSurvivors(root string, entries []results.Entry, allMutants bool) ([]Sur
 
 	for _, file := range files {
 		if generator == nil {
-			g, err := newSurvivorGenerator(root, allMutants)
+			g, err := newSurvivorGenerator(root)
 			if err != nil {
 				return nil, err
 			}
@@ -251,12 +245,11 @@ func listSurvivors(root string, entries []results.Entry, allMutants bool) ([]Sur
 // survivorGenerator regenerates the mutants of the current source, the way a
 // run generates them, to find out where each stored mutant is now.
 type survivorGenerator struct {
-	root       string
-	engine     *mutation.Engine
-	allMutants bool
+	root   string
+	engine *mutation.Engine
 }
 
-func newSurvivorGenerator(root string, allMutants bool) (*survivorGenerator, error) {
+func newSurvivorGenerator(root string) (*survivorGenerator, error) {
 	engine, err := mutation.New()
 	if err != nil {
 		return nil, fmt.Errorf("failed to create mutator: %w", err)
@@ -273,14 +266,12 @@ func newSurvivorGenerator(root string, allMutants bool) (*survivorGenerator, err
 
 	engine.SetBuildContext(bc)
 
-	return &survivorGenerator{root: root, engine: engine, allMutants: allMutants}, nil
+	return &survivorGenerator{root: root, engine: engine}, nil
 }
 
-// generate returns the mutants of one mutant set of the file at path, by ID,
+// generate returns the mutants of the file at path, by ID,
 // and the IDs of those left out of it on purpose.
-func (g *survivorGenerator) generate(path string, allMutants bool) (byID map[string]mutation.Mutant, leftOut map[string]bool) {
-	g.engine.SetAllMutants(allMutants)
-
+func (g *survivorGenerator) generate(path string) (byID map[string]mutation.Mutant, leftOut map[string]bool) {
 	byID, leftOut = make(map[string]mutation.Mutant), make(map[string]bool)
 
 	generation, err := g.engine.Generate(path)
@@ -292,7 +283,7 @@ func (g *survivorGenerator) generate(path string, allMutants bool) (byID map[str
 		byID[m.ID] = m
 	}
 
-	for _, m := range append(generation.Skipped, generation.Ignored...) {
+	for _, m := range generation.Ignored {
 		leftOut[m.ID] = true
 	}
 
@@ -304,13 +295,13 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 	abs := filepath.Join(g.root, filepath.FromSlash(file))
 
 	var (
-		current, other map[string]mutation.Mutant
-		leftOut        map[string]bool
+		current map[string]mutation.Mutant
+		leftOut map[string]bool
 	)
 
 	src, readErr := os.ReadFile(abs)
 	if readErr == nil {
-		current, leftOut = g.generate(abs, g.allMutants)
+		current, leftOut = g.generate(abs)
 	}
 
 	reader := newSourceReader(src)
@@ -329,25 +320,12 @@ func (g *survivorGenerator) describe(file string, entries []results.Entry) []Sur
 			CoveredBy: append([]string{}, e.CoveredBy...),
 		}
 
-		// A //gomu:ignore comment or a skip rule has silenced it since.
+		// A //gomu:ignore comment has silenced it since.
 		if leftOut[e.ID] {
 			continue
 		}
 
 		m, ok := current[e.ID]
-		if !ok && readErr == nil && e.MinimalSet == g.allMutants {
-			// An earlier run of the other set left the entry. A mutant of only
-			// that set, of code that has not changed, is not what the last run
-			// asks about.
-			if other == nil {
-				other, _ = g.generate(abs, !g.allMutants)
-			}
-
-			if _, found := other[e.ID]; found {
-				continue
-			}
-		}
-
 		if !ok {
 			s.Stale = true
 			survivors = append(survivors, s)
@@ -533,9 +511,9 @@ func writeHeader(b *strings.Builder, survivors []Survivor) {
 	switch stale {
 	case 0:
 	case 1:
-		b.WriteString("1 of them is stale: the code changed after gomu recorded it; `gomu run` refreshes it.\n")
+		b.WriteString("1 of them is stale. Run `gomu run` to refresh it.\n")
 	default:
-		fmt.Fprintf(b, "%d of them are stale: the code changed after gomu recorded them; `gomu run` refreshes them.\n", stale)
+		fmt.Fprintf(b, "%d of them are stale. Run `gomu run` to refresh them.\n", stale)
 	}
 }
 
@@ -599,7 +577,7 @@ func writeBlock(b *strings.Builder, group []Survivor) {
 
 	if s.Stale {
 		b.WriteString("  [stale]\n")
-		b.WriteString("  The code changed after this result was recorded. Run `gomu run` to refresh it.\n")
+		b.WriteString("  This result no longer matches the current code and mutation rules. Run `gomu run` to refresh it.\n")
 
 		return
 	}

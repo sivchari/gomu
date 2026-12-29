@@ -87,7 +87,6 @@ func (e *Engine) generateSelected(file string, ranges map[string][]analysis.Line
 
 	if ranges != nil {
 		generation.Mutants = selectLines(generation.Mutants, ranges[file])
-		generation.Skipped = selectLines(generation.Skipped, ranges[file])
 		generation.Ignored = selectLines(generation.Ignored, ranges[file])
 	}
 
@@ -97,7 +96,7 @@ func (e *Engine) generateSelected(file string, ranges map[string][]analysis.Line
 // dropOutdated removes the stored results of the files in current whose mutants
 // a run of the whole file would not have any more. A run of whole files drops
 // them by replacing the file's results, which a partial run does not.
-func (e *Engine) dropOutdated(current map[string][]mutation.Mutant, opts *RunOptions) {
+func (e *Engine) dropOutdated(current map[string][]mutation.Mutant, verbose bool) {
 	if e.store == nil || len(current) == 0 {
 		return
 	}
@@ -113,15 +112,14 @@ func (e *Engine) dropOutdated(current map[string][]mutation.Mutant, opts *RunOpt
 	var gone []string
 
 	for _, entry := range e.store.Entries() {
-		// The minimal set says nothing about an entry of the full one.
-		if _, ok := current[entry.File]; ok && !ids[entry.ID] && (opts.AllMutants || entry.MinimalSet) {
+		if _, ok := current[entry.File]; ok && !ids[entry.ID] {
 			gone = append(gone, entry.ID)
 		}
 	}
 
 	if len(gone) > 0 {
 		e.store.Drop(gone)
-		e.saveStore(opts.Verbose)
+		e.saveStore(verbose)
 	}
 }
 

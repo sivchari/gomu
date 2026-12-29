@@ -13,7 +13,11 @@ import (
 )
 
 // idLength is the number of hex characters of a mutant's ID.
-const idLength = 12
+// Legacy IDs have 12 characters and cannot name a current mutant.
+const idLength = 13
+
+// GenerationVersion distinguishes runs whose candidate sets can assign different IDs.
+const GenerationVersion = "unified"
 
 // SetRoot sets the module root that the IDs of mutants are relative to. Without
 // it the root is the nearest directory above the file that holds a go.mod.
@@ -120,7 +124,8 @@ func assignIDs(rel string, spans []funcSpan, mutants []Mutant) {
 func stableID(rel string, key idKey, occurrence int) string {
 	h := sha256.New()
 
-	for _, part := range []string{rel, key.function, key.typ, key.original, key.mutated, strconv.Itoa(occurrence)} {
+	// Changing the candidate set can change which occurrence a legacy ID names.
+	for _, part := range []string{GenerationVersion, rel, key.function, key.typ, key.original, key.mutated, strconv.Itoa(occurrence)} {
 		h.Write([]byte(part))
 		h.Write([]byte{0})
 	}

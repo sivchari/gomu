@@ -20,16 +20,7 @@ const (
 )
 
 // LogicalMutator mutates logical operators.
-//
-// By default "a && b" is replaced by a, by b, by false and by a == b, and
-// "a || b" by a, by b, by true and by a != b: each of these is the result of
-// the original in some of the four cases of a and b and not in the others, and
-// "a || b" for "a && b" is a union of them. The unions are not generated.
-type LogicalMutator struct {
-	// AllMutants makes the mutator only swap && and ||, as gomu did before it
-	// generated the minimal set.
-	AllMutants bool
-}
+type LogicalMutator struct{}
 
 // Name returns the name of the mutator.
 func (m *LogicalMutator) Name() string {
@@ -113,22 +104,11 @@ func (m *LogicalMutator) isLogicalOp(op token.Token) bool {
 // getLogicalMutations returns what op is replaced with: an operator, an
 // operand of the expression, or a boolean constant.
 func (m *LogicalMutator) getLogicalMutations(op token.Token) []string {
-	if m.AllMutants {
-		switch op {
-		case token.LAND: // &&
-			return []string{"||"}
-		case token.LOR: // ||
-			return []string{"&&"}
-		default:
-			return nil
-		}
-	}
-
 	switch op {
 	case token.LAND: // &&
-		return []string{logicalLeftOperand, logicalRightOperand, boolFalse, "=="}
+		return []string{logicalLeftOperand, logicalRightOperand, boolFalse, "==", "||"}
 	case token.LOR: // ||
-		return []string{logicalLeftOperand, logicalRightOperand, boolTrue, "!="}
+		return []string{logicalLeftOperand, logicalRightOperand, boolTrue, "!=", "&&"}
 	default:
 		return nil
 	}

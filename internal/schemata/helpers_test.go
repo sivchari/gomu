@@ -23,24 +23,8 @@ const fixtureTimeLimit = "3s"
 // several of these test processes side by side.
 var buildSlots = make(chan struct{}, max(3, min(runtime.GOMAXPROCS(0), 8)))
 
-// loadPackage writes files into a temporary module, loads it and returns the
-// typed package of its root together with all mutants of every file, with
-// every replacement of a comparison and of && and || (--all-mutants), which is
-// the set the tests of the older switch forms are written against.
+// loadPackage writes a test module and loads its package and mutants.
 func loadPackage(t *testing.T, files map[string]string) (*analysis.TypedPackage, string, []Input) {
-	t.Helper()
-
-	return loadPackageMutants(t, files, true)
-}
-
-// loadMinimalPackage is loadPackage with the default, minimal set of mutants.
-func loadMinimalPackage(t *testing.T, files map[string]string) (*analysis.TypedPackage, string, []Input) {
-	t.Helper()
-
-	return loadPackageMutants(t, files, false)
-}
-
-func loadPackageMutants(t *testing.T, files map[string]string, all bool) (*analysis.TypedPackage, string, []Input) {
 	t.Helper()
 
 	if testing.Short() {
@@ -81,7 +65,6 @@ func loadPackageMutants(t *testing.T, files map[string]string, all bool) (*analy
 	}
 
 	engine.SetBuildContext(bc)
-	engine.SetAllMutants(all)
 
 	var names []string
 

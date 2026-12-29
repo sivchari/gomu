@@ -165,7 +165,6 @@ func TestSave_ReplacesResultsOnlyWhenChanged(t *testing.T) {
 	}
 
 	again := openStore(t, path)
-	again.SetAllMutants(false)
 	again.Replace([]string{e.File}, []Entry{e})
 
 	if err := again.Save(); err != nil {

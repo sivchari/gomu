@@ -156,7 +156,6 @@ one program per mutant.`,
 	cmd.Flags().Bool("fresh", false, "ignore the stored results in .gomu/ and run every mutant and every package's tests; the new results are still stored")
 	cmd.Flags().StringSlice("only", nil, "run only the mutants with these IDs (repeatable, or comma-separated), always afresh, and update only their stored results. The IDs are the ones `gomu survivors` prints. Exits 0 if all of them were killed, 1 if one was not, 2 if they could not be run")
 	cmd.Flags().String("shard", "", "run the i-th of n parts of the run, written i/n with 1 <= i <= n, to share it between machines; \"gomu merge\" combines the reports (see above)")
-	cmd.Flags().Bool("all-mutants", false, "generate every mutant: each replacement of a comparison or of && and ||, not only the minimal set that no test can tell apart from the others (a < b becomes <=, != and false; with this flag also >, >=, == and !=), and the mutants the skip rules leave out")
 
 	return cmd
 }
@@ -291,7 +290,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 	selectTests, _ := cmd.Flags().GetBool("select-tests")
 	fresh, _ := cmd.Flags().GetBool("fresh")
 	only, _ := cmd.Flags().GetStringSlice("only")
-	allMutants, _ := cmd.Flags().GetBool("all-mutants")
 
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
@@ -345,7 +343,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 		NoTestSelection:  !selectTests,
 		Fresh:            fresh,
 		Only:             only,
-		AllMutants:       allMutants,
 		ShardIndex:       shardIndex,
 		ShardCount:       shardCount,
 		Progress:         cmd.ErrOrStderr(),
@@ -409,7 +406,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "select-tests", "fresh", "only", "shard", "all-mutants"}
+	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "select-tests", "fresh", "only", "shard"}
 
 	var ignored []string
 

@@ -192,7 +192,7 @@ func checkTested(w io.Writer, summary *report.Summary, out *outcome) error {
 	case summary.TotalMutants > 0:
 		why = "no mutant compiles"
 	case out.leftOut > 0:
-		why = fmt.Sprintf("all %d mutant(s) are left out by the skip rules or //gomu:ignore", out.leftOut)
+		why = fmt.Sprintf("all %d mutant(s) were excluded", out.leftOut)
 	default:
 		why = "the files have no code to mutate"
 	}

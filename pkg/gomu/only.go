@@ -40,10 +40,6 @@ func (o *onlyIDs) keep(generation mutation.Generation) []mutation.Mutant {
 		o.leftOut[m.ID] = "a //gomu:ignore comment covers it"
 	}
 
-	for _, m := range generation.Skipped {
-		o.leftOut[m.ID] = "the " + m.SkippedBy() + " rule leaves it out; --all-mutants keeps it"
-	}
-
 	kept := make([]mutation.Mutant, 0, len(o.ids))
 
 	for _, m := range generation.Mutants {
@@ -65,7 +61,7 @@ func (o *onlyIDs) missing() error {
 		}
 
 		if !o.found[id] {
-			return fmt.Errorf("mutant %s is not in the current source: its code was changed or removed after it was recorded; run `gomu run` to refresh the results", id)
+			return fmt.Errorf("mutant %s no longer matches the current code and mutation rules; run `gomu run` to refresh the results", id)
 		}
 	}
 
@@ -133,10 +129,6 @@ func (e *Engine) runOnly(ctx context.Context, absPath string, opts *RunOptions) 
 	// processFiles looks at opts.Only, so it gets the cleaned list.
 	only := *opts
 	only.Only = ids
-	// The IDs are of the set the results were recorded with, so that set is
-	// generated whether or not it was asked for again.
-	only.AllMutants = opts.AllMutants || store.AllMutants()
-	e.mutator.SetAllMutants(only.AllMutants)
 
 	outcome, runErr := e.processFiles(ctx, files, &only, root, root, nil)
 	if err := e.cleanupAndSave(opts); err != nil {

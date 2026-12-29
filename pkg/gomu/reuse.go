@@ -50,8 +50,6 @@ type reusePlan struct {
 	partial bool
 	// sharded is set for the run of one part, which is partial.
 	sharded bool
-	// allMutants is the mutant set the run generates.
-	allMutants bool
 }
 
 // optionsKey describes the options of a run that can change a verdict, for the
@@ -66,7 +64,7 @@ func optionsKey(opts *RunOptions) string {
 		"gomu=" + results.ToolVersion(),
 		"engine=" + mode,
 		"select-tests=" + strconv.FormatBool(!opts.NoTestSelection),
-		"all-mutants=" + strconv.FormatBool(opts.AllMutants),
+		mutationPolicyOption,
 		"timeout=" + strconv.Itoa(opts.Timeout),
 		"args=" + strings.Join(opts.TestArgs, "\x00"),
 	}, "\n")
@@ -88,16 +86,6 @@ func (e *Engine) planReuse(mutants []mutation.Mutant, opts *RunOptions, scope, r
 		pkgOf:   make([]*packageRun, len(mutants)),
 		partial: len(opts.Only) > 0 || opts.ChangedLines || opts.sharded(),
 		sharded: opts.sharded(),
-
-		allMutants: opts.AllMutants,
-	}
-
-	// Saved with the first package: it says which set survivors and run --only
-	// regenerate. A changed-lines run can only widen it, so that the results it
-	// adds are found. The parts of a run cover whole files between them.
-	wholeFiles := len(opts.Only) == 0 && !opts.ChangedLines
-	if e.store != nil && (wholeFiles || (opts.ChangedLines && opts.AllMutants)) {
-		e.store.SetAllMutants(opts.AllMutants)
 	}
 
 	byDir := make(map[string]*packageRun)
@@ -354,7 +342,6 @@ func (plan *reusePlan) packageEntries(p *packageRun, root string) []results.Entr
 
 		if r := plan.results[i]; storable(r) {
 			entry := newEntry(root, r, p.inputs)
-			entry.MinimalSet = !plan.allMutants
 			entries = append(entries, entry)
 		}
 	}
@@ -495,13 +482,12 @@ func (e *Engine) putPackage(p *packageRun, plan *reusePlan, root string) {
 
 // storeVerdict writes the verdict of one mutant of p to disk, so that it is
 // kept although the run may not get to the end of the package.
-func (e *Engine) storeVerdict(p *packageRun, plan *reusePlan, r mutation.Result, root string, verbose bool) {
+func (e *Engine) storeVerdict(p *packageRun, r mutation.Result, root string, verbose bool) {
 	if e.store == nil || p.inputs == nil || !storable(r) || e.failedOf(r.Mutant.FilePath) {
 		return
 	}
 
 	entry := newEntry(root, r, p.inputs)
-	entry.MinimalSet = !plan.allMutants
 
 	if err := e.store.Append(entry); err != nil {
 		if verbose {

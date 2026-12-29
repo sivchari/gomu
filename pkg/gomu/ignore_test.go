@@ -75,8 +75,7 @@ func Set(s string) bool {
 	}
 
 	for _, want := range []string{
-		"Left out: 1 mutant(s) that no test is worth writing for; --all-mutants keeps them\n",
-		"Ignored: 3 mutant(s) by //gomu:ignore\n",
+		"Ignored: 6 mutant(s) by //gomu:ignore\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
