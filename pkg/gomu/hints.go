@@ -316,9 +316,7 @@ func conditionHint(what, guarded, stops, runs, cond, forced string) hint {
 }
 
 // relationalHint is the hint of a comparison of x and y whose operator was
-// replaced by another operator, or the comparison by true or false. The missing
-// test is derived from the results of both over every case of x and y, so it is
-// exact.
+// replaced by another operator, or the comparison by true or false.
 func relationalHint(m mutation.Mutant, x, y string) hint {
 	h := hint{change: fmt.Sprintf("%s became %s.", code(x+" "+m.Original+" "+y), code(replacement(m.Mutated, x, y)))}
 
@@ -350,6 +348,12 @@ func relationalHint(m mutation.Mutant, x, y string) hint {
 		if was != now {
 			differ = append(differ, fmt.Sprintf("%s (expects %t)", c.text, was))
 		}
+	}
+
+	if len(differ) == 0 && (m.Mutated == boolTrue || m.Mutated == boolFalse) {
+		h.missing = "a test that observes a side effect or panic when the original operands are evaluated."
+
+		return h
 	}
 
 	h.missing = missingCases(differ)
@@ -484,7 +488,7 @@ func truthCase(a, b string, x, y bool) string {
 // into the sentence that asks for a test with one of them.
 func missingCases(differ []string) string {
 	if len(differ) == 0 {
-		return "none: the result is the same in every case, so no test can tell this mutant apart."
+		return "no operand values distinguish these results."
 	}
 
 	return "a test where " + strings.Join(differ, ", or where ") + "."
