@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sivchari/gomu/internal/analysis"
 	"github.com/sivchari/gomu/internal/mutation"
@@ -143,6 +144,52 @@ func TestStore_SaveLeavesNoTemporaryFile(t *testing.T) {
 	// files.
 	if len(files) != 2 || files[0].Name() != "results.json" || files[1].Name() != "results.lock" {
 		t.Errorf("the directory holds %v, want results.json and results.lock", files)
+	}
+}
+
+func TestSave_ReplacesResultsOnlyWhenChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), Dir, FileName)
+	s := openStore(t, path)
+	e := entry("aaaaaaaaaaaa", "a.go", mutation.StatusKilled)
+	e.Functions = map[string]string{"Add": "h1"}
+	e.CoveredBy = []string{"TestAdd"}
+	s.Put([]Entry{e})
+
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	stamp := time.Unix(1000, 0)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+
+	again := openStore(t, path)
+	again.SetAllMutants(false)
+	again.Replace([]string{e.File}, []Entry{e})
+
+	if err := again.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := info.ModTime(); !got.Equal(stamp) {
+		t.Errorf("unchanged results were replaced: modification time = %v, want %v", got, stamp)
+	}
+
+	e.Line++
+	again.Replace([]string{e.File}, []Entry{e})
+
+	if err := again.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := openStore(t, path).Lookup(e.ID); !ok || got.Line != e.Line {
+		t.Errorf("saved line = %d (found %v), want %d", got.Line, ok, e.Line)
 	}
 }
 

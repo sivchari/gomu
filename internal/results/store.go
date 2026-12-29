@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -423,10 +424,8 @@ func (s *Store) sortedLocked() []Entry {
 	return entries
 }
 
-// Save writes the store to its file, keeping what other processes have written
-// since it was read. The file is written to a temporary file first and renamed
-// over the old one, so an interrupted write never leaves a file that is half of
-// one.
+// Save persists changes to the store, keeping what other processes wrote since
+// it was read. Writes replace the old file atomically.
 func (s *Store) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -442,18 +441,22 @@ func (s *Store) Save() error {
 			return err
 		}
 
+		passed := maps.Clone(file.Passed)
 		for _, c := range s.changes {
-			c.apply(byID, file.Passed)
+			c.apply(byID, passed)
 		}
 
-		s.byID, s.passed = byID, file.Passed
+		s.byID, s.passed = byID, passed
 
 		if !s.setAll {
 			s.allMutants = file.AllMutants
 		}
 
-		if err := s.writeLocked(dir); err != nil {
-			return err
+		next := storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked(), Passed: passed}
+		if !reflect.DeepEqual(file, next) {
+			if err := s.writeLocked(dir, next); err != nil {
+				return err
+			}
 		}
 
 		s.changes, s.setAll = nil, false
@@ -462,10 +465,8 @@ func (s *Store) Save() error {
 	})
 }
 
-// writeLocked replaces the results file with what the store holds.
-func (s *Store) writeLocked(dir string) error {
-	file := storedFile{Version: Version, AllMutants: s.allMutants, Entries: s.sortedLocked(), Passed: s.passed}
-
+// writeLocked replaces the results file atomically.
+func (s *Store) writeLocked(dir string, file storedFile) error {
 	tmp, err := os.CreateTemp(dir, FileName+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("failed to create a temporary results file: %w", err)
