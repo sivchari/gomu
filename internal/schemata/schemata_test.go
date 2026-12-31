@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/sivchari/gomu/internal/analysis"
+	"github.com/sivchari/gomu/internal/schemata/testdata/ownbuild"
 )
 
 // buildPlan loads files as a module and rewrites it.
@@ -58,9 +59,9 @@ func compileTests(t *testing.T, dir string) string {
 	cmd := exec.Command("go", "test", "-c", "-o", bin, "-vet=off", ".")
 	cmd.Dir = dir
 
-	buildSlots <- struct{}{}
+	ownbuild.BuildSlots <- struct{}{}
 
-	defer func() { <-buildSlots }()
+	defer func() { <-ownbuild.BuildSlots }()
 
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go test -c: %v\n%s", err, out)
@@ -74,7 +75,7 @@ func compileTests(t *testing.T, dir string) string {
 func runActive(t *testing.T, plan *Plan, bin, dir string, id int) (string, bool) {
 	t.Helper()
 
-	cmd := exec.Command(bin, "-test.v", "-test.count=1", "-test.timeout="+fixtureTimeLimit)
+	cmd := exec.Command(bin, "-test.v", "-test.count=1", "-test.timeout="+ownbuild.TimeLimit)
 	cmd.Dir = dir
 
 	cmd.Env = append(os.Environ(), EnvVar+"="+plan.ActiveValue(id))
@@ -89,15 +90,7 @@ func runActive(t *testing.T, plan *Plan, bin, dir string, id int) (string, bool)
 func lineOf(t *testing.T, src, needle string) int {
 	t.Helper()
 
-	for i, line := range strings.Split(src, "\n") {
-		if strings.Contains(line, needle) {
-			return i + 1
-		}
-	}
-
-	t.Fatalf("no line contains %q", needle)
-
-	return 0
+	return ownbuild.LineOf(t, src, needle)
 }
 
 // idOf returns the GOMU_ACTIVE value of the first planned mutant that changes

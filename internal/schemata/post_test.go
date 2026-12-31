@@ -3,6 +3,8 @@ package schemata
 import (
 	"strings"
 	"testing"
+
+	"github.com/sivchari/gomu/internal/schemata/testdata/ownbuild"
 )
 
 // postSrc has for loops whose post statements are mutated. The loops stop by
@@ -172,7 +174,7 @@ func TestBuild_PostStatementsOfAnOldModuleActLikeTheirOwnBuilds(t *testing.T) {
 
 // comparePostStatements compares the post statements of the module of f, whose
 // Funcs must print funcs.
-func comparePostStatements(t *testing.T, f ownBuildFixture, funcs string) {
+func comparePostStatements(t *testing.T, f ownbuild.Fixture, funcs string) {
 	t.Helper()
 
 	res := compareWithOwnBuilds(t, f)

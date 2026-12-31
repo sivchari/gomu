@@ -19,6 +19,7 @@ golden-update: ## Regenerate golden test files under testdata/
 	go test ./internal/mutation ./internal/report ./internal/ci ./pkg/gomu -update
 	go test ./internal/execution/overlayverdicts -run '^TestOverlay_' -update
 	go test ./internal/schemata -run '^TestOwnBuild_' -update
+	go test ./internal/schemata/internal/ownbuild -run '^TestOwnBuild_HeaderStatements$$' -update
 
 .PHONY: golangci-lint
 golangci-lint: ## Run golangci-lint over the codebase.
