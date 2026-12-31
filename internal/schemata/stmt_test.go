@@ -1,13 +1,10 @@
 package schemata
 
 import (
-	"bytes"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -16,7 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/schemata/testdata/ownbuild"
 )
 
 // stmtTypes are the mutant types that remove code or replace a literal.
@@ -276,74 +273,6 @@ func TestAll(t *testing.T) {
 }
 `
 
-// result is what a run of the tests shows.
-type result struct {
-	lines string
-	ok    bool
-}
-
-// summarize keeps the lines of the output the test prints on purpose.
-func summarize(out string, ok bool) result {
-	var lines []string
-
-	for line := range strings.SplitSeq(out, "\n") {
-		if strings.HasPrefix(line, "R: ") || strings.HasPrefix(line, "panic:") {
-			lines = append(lines, line)
-		}
-	}
-
-	return result{lines: strings.Join(lines, "\n"), ok: ok}
-}
-
-// runOverlayWay builds the module in dir with in applied by itself, the way the
-// overlay engine does, and runs its tests. built is false when the mutant does
-// not compile.
-func runOverlayWay(t *testing.T, dir, src string, in Input) (res result, built bool) {
-	t.Helper()
-
-	mutated, err := mutation.ApplyMutantToSourceKeepingLines([]byte(src), in.Path, in.Mutant)
-	if err != nil {
-		t.Errorf("apply %s: %v", in.Mutant.Description, err)
-
-		return result{}, false
-	}
-
-	work := t.TempDir()
-
-	for _, name := range []string{"go.mod", "a_test.go"} {
-		data, err := os.ReadFile(filepath.Join(dir, name))
-		if err != nil {
-			t.Error(err)
-
-			return result{}, false
-		}
-
-		if err := os.WriteFile(filepath.Join(work, name), data, 0o600); err != nil {
-			t.Error(err)
-
-			return result{}, false
-		}
-	}
-
-	if err := os.WriteFile(filepath.Join(work, filepath.Base(in.Path)), mutated, 0o600); err != nil {
-		t.Error(err)
-
-		return result{}, false
-	}
-
-	// An emptied select blocks for good: the timeout ends the run, with the same
-	// message however it is built.
-	cmd := exec.Command("go", "test", "-count=1", "-vet=off", "-v", "-timeout="+fixtureTimeLimit, ".")
-	cmd.Dir = work
-
-	out, err := cmd.CombinedOutput()
-	if bytes.Contains(out, []byte("[build failed]")) || bytes.Contains(out, []byte("[setup failed]")) {
-		return result{}, false
-	}
-
-	return summarize(string(out), err == nil), true
-}
-
 // ownBuildResult is what compareWithOwnBuilds found out about a fixture.
 type ownBuildResult struct {
 	plan   *Plan
@@ -361,20 +290,26 @@ type ownBuildResult struct {
 // compareWithOwnBuilds rewrites the module of f, and runs every switched mutant
 // that f compares with it switched on in the one build, comparing what the tests
 // print with what was recorded for the mutant built by itself.
-func compareWithOwnBuilds(t *testing.T, f ownBuildFixture) ownBuildResult {
+func compareWithOwnBuilds(t *testing.T, f ownbuild.Fixture) ownBuildResult {
 	t.Helper()
 
-	_, dir, inputs, plan := buildPlan(t, f.files())
+	_, dir, inputs, plan := buildPlan(t, f.Files())
 
 	return comparePlan(t, f, dir, inputs, plan)
 }
 
 // comparePlan is compareWithOwnBuilds for a plan that is already built of the
 // package at dir, which holds the module of f.
-func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, plan *Plan) ownBuildResult {
+func comparePlan(t *testing.T, f ownbuild.Fixture, dir string, inputs []Input, plan *Plan) ownBuildResult {
 	t.Helper()
 
-	recorded := f.recorded(t, inputs, "")
+	variants := make([]ownbuild.Input, len(inputs))
+	for i, in := range inputs {
+		variants[i] = ownbuild.Input(in)
+	}
+
+	comparedInputs := f.Compared(t, variants)
+	recorded := f.Recorded(t, ownBuildDir, comparedInputs, "")
 
 	install(t, plan)
 
@@ -392,12 +327,12 @@ func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, pl
 
 	res := ownBuildResult{
 		plan: plan, inputs: inputs, switched: map[string]int{}, reasons: map[string][]string{},
-		original: summarize(original, true).lines,
+		original: ownbuild.Summarize(original, true).Lines,
 	}
 
 	jobs := make([]job, 0, len(inputs))
 
-	for _, in := range f.compared(t, inputs) {
+	for _, in := range comparedInputs {
 		id, ok := plan.ID[in.Index]
 		if !ok {
 			res.reasons[in.Mutant.Type] = append(res.reasons[in.Mutant.Type], plan.Fallback[in.Index])
@@ -407,7 +342,7 @@ func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, pl
 
 		res.switched[in.Mutant.Type]++
 
-		jobs = append(jobs, job{in, id})
+		jobs = append(jobs, job{Input(in), id})
 	}
 
 	var (
@@ -416,13 +351,13 @@ func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, pl
 	)
 
 	for _, j := range jobs {
-		buildSlots <- struct{}{}
+		ownbuild.BuildSlots <- struct{}{}
 
 		wg.Go(func() {
-			defer func() { <-buildSlots }()
+			defer func() { <-ownbuild.BuildSlots }()
 
 			theirs := recorded[j.in.Index]
-			if !theirs.built {
+			if !theirs.Built {
 				// Not a mutant the executor would run: it is NOT_VIABLE
 				// before any engine is asked.
 				return
@@ -432,11 +367,11 @@ func comparePlan(t *testing.T, f ownBuildFixture, dir string, inputs []Input, pl
 
 			mine, mineOK := runActive(t, plan, bin, dir, j.id)
 
-			got := summarize(mine, mineOK)
-			if got.lines != theirs.lines || got.ok != theirs.ok {
+			got := ownbuild.Summarize(mine, mineOK)
+			if got.Lines != theirs.Lines || got.Passed != theirs.Passed {
 				t.Errorf("%s (%s at line %d, %s -> %s) differs:\nswitched:\n%s\nok=%v\nbuilt alone:\n%s\nok=%v",
 					j.in.Mutant.Description, j.in.Mutant.Type, j.in.Mutant.Line, j.in.Mutant.Original, j.in.Mutant.Mutated,
-					got.lines, got.ok, theirs.lines, theirs.ok)
+					got.Lines, got.Passed, theirs.Lines, theirs.Passed)
 			}
 		})
 	}
