@@ -244,3 +244,52 @@ func TestRunAll_TimeoutStopsTheTestAndItsChild(t *testing.T) {
 		})
 	}
 }
+
+func TestRunAll_TimeoutWhenTestReplacesStderr(t *testing.T) {
+	t.Parallel()
+
+	const test = `package m
+
+import (
+	"os"
+	"runtime"
+	"testing"
+)
+
+func TestAdd(t *testing.T) {
+	if Add(5, 3) == 8 {
+		return
+	}
+
+	file, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	os.Stderr = file
+
+	// The original stderr file can be finalized once the variable is replaced.
+	runtime.GC()
+	runtime.GC()
+	select {}
+}
+`
+
+	for _, mode := range []Mode{ModeSchemata, ModeOverlay} {
+		t.Run(string(mode), func(t *testing.T) {
+			t.Parallel()
+
+			bc, mutants := module(t, map[string]string{"a.go": hangSrc, "a_test.go": test}, "a.go")
+			i := mutantAt(t, mutants, hangSrc, "func Add", "+", "-")
+
+			results, err := engineFor(t, bc, mode).RunAll(context.Background(), mutants[i:i+1], 1, 30, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := results[0]; got.Status != mutation.StatusTimedOut || got.Error != errTimedOut || got.Engine != string(mode) {
+				t.Errorf("status %s (%s) via %s, want TIMED_OUT (%s) via %s\n%s", got.Status, got.Error, got.Engine, errTimedOut, mode, got.Output)
+			}
+		})
+	}
+}
