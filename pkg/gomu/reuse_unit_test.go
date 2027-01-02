@@ -1,6 +1,7 @@
 package gomu
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -89,6 +90,37 @@ func TestReusable(t *testing.T) {
 	}
 }
 
+func TestReusable_FunctionNames(t *testing.T) {
+	entry := newEntry("/mod", mutation.Result{
+		Status:    mutation.StatusNotCovered,
+		Functions: []string{"TestA", "A", "A"},
+	}, sampleInputs())
+
+	for name, tc := range map[string]struct {
+		change func(*analysis.PackageInputs)
+		want   bool
+	}{
+		"unrelated function": {func(in *analysis.PackageInputs) { in.Funcs["B"] = "x" }, true},
+		"changed dependency": {func(in *analysis.PackageInputs) { in.Funcs["A"] = "x" }, false},
+		"missing dependency": {func(in *analysis.PackageInputs) { delete(in.Funcs, "A") }, false},
+		"changed tests":      {func(in *analysis.PackageInputs) { in.Tests = "x" }, false},
+		"changed globals":    {func(in *analysis.PackageInputs) { in.Global = "x" }, false},
+	} {
+		in := sampleInputs()
+		tc.change(in)
+
+		if got := reusable(entry, in); got != tc.want {
+			t.Errorf("%s: reusable = %v, want %v", name, got, tc.want)
+		}
+	}
+
+	// A reader that predates FunctionNames may drop the list on save.
+	entry.FunctionNames = nil
+	if reusable(entry, sampleInputs()) {
+		t.Error("reused a verdict that lost its dependencies")
+	}
+}
+
 func TestNewEntry_StoresDependenciesOfTheVerdict(t *testing.T) {
 	result := func(status mutation.Status, function string, functions []string) mutation.Result {
 		return mutation.Result{Mutant: mutation.Mutant{ID: "x", Function: function}, Status: status, Functions: functions}
@@ -103,8 +135,9 @@ func TestNewEntry_StoresDependenciesOfTheVerdict(t *testing.T) {
 		}
 	}
 
-	got := newEntry("/mod", result(mutation.StatusNotCovered, "A", []string{"A", "TestA"}), in)
-	if got.Scope != results.ScopeFunction || got.InputHash != "g" || got.Tests != "t" || got.Functions["A"] != "a" || got.Functions["TestA"] != "ta" || got.Function != "A" {
+	got := newEntry("/mod", result(mutation.StatusNotCovered, "A", []string{"TestA", "A", "TestA"}), in)
+	if got.Scope != results.ScopeFunction || !strings.HasPrefix(got.InputHash, "fn1:") || got.Tests != "t" || got.Function != "A" ||
+		!slices.Equal(got.FunctionNames, []string{"A", "TestA"}) || got.Functions != nil || !reusable(got, in) {
 		t.Errorf("a verdict that follows functions: %+v", got)
 	}
 
@@ -126,12 +159,12 @@ func TestNewEntry_StoresDependenciesOfTheVerdict(t *testing.T) {
 	// A mutant that does not compile depends on its own function, whatever the
 	// tests entered.
 	got = newEntry("/mod", result(mutation.StatusNotViable, "B", nil), in)
-	if got.Scope != results.ScopeFunction || len(got.Functions) != 1 || got.Functions["B"] != "b" {
+	if got.Scope != results.ScopeFunction || !slices.Equal(got.FunctionNames, []string{"B"}) || !reusable(got, in) {
 		t.Errorf("a mutant that does not compile: %+v", got)
 	}
 
 	got = newEntry("/mod", result(mutation.StatusNotViable, "", nil), in)
-	if got.Scope != results.ScopeFunction || len(got.Functions) != 0 {
+	if got.Scope != results.ScopeFunction || len(got.Functions) != 0 || len(got.FunctionNames) != 0 || !reusable(got, in) {
 		t.Errorf("a mutant that does not compile, outside any function: %+v", got)
 	}
 }

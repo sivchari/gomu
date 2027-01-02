@@ -1,6 +1,8 @@
 package gomu
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"path/filepath"
@@ -168,6 +170,12 @@ func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
 		return false
 	}
 
+	if len(entry.FunctionNames) > 0 {
+		hash, ok := functionHash(in, entry.FunctionNames)
+
+		return ok && len(entry.Functions) == 0 && hash == entry.InputHash
+	}
+
 	if entry.InputHash != in.Global {
 		return false
 	}
@@ -179,6 +187,34 @@ func reusable(entry results.Entry, in *analysis.PackageInputs) bool {
 	}
 
 	return true
+}
+
+// functionHash binds the package's global inputs to exactly the named functions.
+// The prefix keeps older readers from accepting it as the global hash alone.
+func functionHash(in *analysis.PackageInputs, names []string) (string, bool) {
+	if len(names) == 0 {
+		return in.Global, true
+	}
+
+	sum := sha256.New()
+	buf := []byte(in.Global)
+	sum.Write(buf)
+
+	for i, name := range names {
+		hash, ok := in.Funcs[name]
+		if !ok || (i > 0 && names[i-1] >= name) {
+			return "", false
+		}
+
+		// Neither Go function names nor their hex hashes contain NUL.
+		buf = append(buf[:0], 0)
+		buf = append(buf, name...)
+		buf = append(buf, 0)
+		buf = append(buf, hash...)
+		sum.Write(buf)
+	}
+
+	return "fn1:" + hex.EncodeToString(sum.Sum(nil)), true
 }
 
 // newEntry returns the entry that stores r, the verdict of a mutant of a package
@@ -207,26 +243,21 @@ func newEntry(root string, r mutation.Result, in *analysis.PackageInputs) result
 		return entry
 	}
 
-	deps := make(map[string]string, len(functions))
+	names := slices.Clone(functions)
+	slices.Sort(names)
+	names = slices.Compact(names)
 
-	for _, name := range functions {
-		hash, ok := in.Funcs[name]
-		if !ok {
-			return entry
-		}
-
-		deps[name] = hash
+	hash, ok := functionHash(in, names)
+	if !ok {
+		return entry
 	}
 
 	entry.Scope = results.ScopeFunction
-	entry.InputHash = in.Global
+	entry.InputHash = hash
+	entry.FunctionNames = names
 
 	if r.Status == mutation.StatusNotCovered {
 		entry.Tests = in.Tests
-	}
-
-	if len(deps) > 0 {
-		entry.Functions = deps
 	}
 
 	return entry
