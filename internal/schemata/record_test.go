@@ -68,7 +68,11 @@ func TestSubtests(t *testing.T) {
 	t.Run("a", func(t *testing.T) { t.Parallel(); _ = Mul(2, 3) })
 }
 
-func TestBig(t *testing.T) { _ = Loop(10000) }
+func TestBig(t *testing.T) { _ = Loop(4095) }
+
+func TestAtLimit(t *testing.T) { _ = Loop(1) }
+
+func TestAfterLimit(t *testing.T) { _ = Loop(1) }
 
 // runCase must stay out of line: once inlined into TestHelper, the subtest
 // closure is named after TestHelper and the stack would say which test ran.
@@ -128,8 +132,8 @@ func keyAt(t *testing.T, plan *Plan, inputs []Input, line int, original string) 
 
 // TestBuild_RecordsThePassesOfEachRun runs single tests of a rewritten package
 // in recording mode: a site is passed by the test that reaches it only, a site
-// reached from init or from a goroutine is global, and what a test that calls
-// os.Exit did is kept.
+// reached from init or a goroutine is unattributed, and what a test that
+// calls os.Exit did is kept.
 func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 	t.Parallel()
 
@@ -150,16 +154,16 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Test[add] || got.Count[add] != 1 {
-		t.Errorf("TestAdd: Add's site: test %v, count %d; want a pass from the test", got.Test[add], got.Count[add])
+	if !got.Passed(add) || !got.Units[add]["TestAdd"] {
+		t.Error("TestAdd did not record Add's site and its test")
 	}
 
 	if got.Passed(sub) || got.Passed(mul) || got.Passed(spawn) {
-		t.Errorf("TestAdd passed sites it does not reach: %v", got.Count)
+		t.Error("TestAdd passed sites it does not reach")
 	}
 
-	if !got.Global[initial] || got.Test[initial] {
-		t.Errorf("the site of Init is passed before the test: global %v, test %v", got.Global[initial], got.Test[initial])
+	if !got.Passed(initial) || len(got.Units[initial]) != 0 {
+		t.Error("the site of Init is passed before the test and has no test unit")
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^TestSub$")
@@ -167,8 +171,8 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Test[sub] || got.Passed(add) {
-		t.Errorf("TestSub: %v", got.Count)
+	if !got.Units[sub]["TestSub"] || got.Passed(add) {
+		t.Error("TestSub passes Sub's site only")
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^TestLoop$")
@@ -176,8 +180,8 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if n := got.Count[incr]; n < 64 || n > 100 {
-		t.Errorf("TestLoop passes the increment 100 times; the record says %d", n)
+	if !got.Passed(incr) || !got.Units[incr]["TestLoop"] {
+		t.Error("TestLoop did not record the increment and its test")
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^TestSpawn$")
@@ -185,8 +189,8 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Global[spawn] {
-		t.Errorf("a goroutine started by the test is not the test: %v %v", got.Global, got.Test)
+	if !got.Passed(spawn) || len(got.Units[spawn]) != 0 {
+		t.Error("a goroutine started by TestSpawn passes a site with no test unit")
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^TestSubtests$")
@@ -194,8 +198,8 @@ func TestBuild_RecordsThePassesOfEachRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Test[mul] || got.Global[mul] {
-		t.Errorf("a parallel subtest is a test: test %v, global %v", got.Test[mul], got.Global[mul])
+	if !got.Units[mul]["TestSubtests"] {
+		t.Error("a parallel subtest passes Mul's site on behalf of TestSubtests")
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^TestExit$")
@@ -214,7 +218,7 @@ func TestReadRecord_NeedsTheStartLine(t *testing.T) {
 	t.Parallel()
 
 	file := filepath.Join(t.TempDir(), "record")
-	if err := os.WriteFile(file, []byte("7 N 1 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("7 P 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -230,7 +234,7 @@ func TestReadRecord_ToleratesATornLine(t *testing.T) {
 
 	file := filepath.Join(t.TempDir(), "record")
 
-	if err := os.WriteFile(file, []byte("7 S\n7 U 4 TestX\n7 N 4 8\n9 U 5 TestY\n7 N 4 1"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte("7 S\n7 P 4\n7 U 4 TestX\n9 S\n9 P 5\n9 U 5 TestY\n7 U 6"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -239,15 +243,14 @@ func TestReadRecord_ToleratesATornLine(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Units[4]["TestX"] || got.Count[4] != 8 || !got.Descendant[5] || got.Passed(6) {
+	if !got.Passed(4) || !got.Units[4]["TestX"] || !got.Passed(5) || len(got.Units[5]) != 0 || got.Passed(6) {
 		t.Errorf("ReadRecord = %+v", got)
 	}
 }
 
 // TestBuild_RecordsWhoPassesEachSiteInOneRun runs several tests in one process:
-// each site is credited to the test whose stack it was passed on, sites passed
-// from elsewhere are global, a site passed very often is hot, and a test whose
-// name the stack does not give is ambiguous.
+// each site is credited to the test whose stack it was passed on. Later hits
+// at a busy site and hits whose stack does not identify a test have no unit.
 func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
 	t.Parallel()
 
@@ -262,7 +265,7 @@ func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
 	spawn := keyAt(t, plan, inputs, lineOf(t, recordSrc, "ch <- k"), "*")
 	incr := keyAt(t, plan, inputs, lineOf(t, recordSrc, "\t\ti++"), "++")
 
-	got, err := recordRun(t, plan, bin, dir, "^(TestAdd|TestSub|TestSubtests|TestSpawn|TestBig)$")
+	got, err := recordRun(t, plan, bin, dir, "^(TestAdd|TestSub|TestSubtests|TestSpawn|TestBig|TestAtLimit|TestAfterLimit)$")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,12 +282,12 @@ func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
 		t.Errorf("a parallel subtest belongs to its test: %v", got.Units[mul])
 	}
 
-	if !got.Global[spawn] {
-		t.Errorf("a goroutine of a test is global: global %v units %v", got.Global[spawn], got.Units[spawn])
+	if !got.Passed(spawn) || len(got.Units[spawn]) != 0 {
+		t.Errorf("a goroutine has no test unit: %v", got.Units[spawn])
 	}
 
-	if !got.Hot[incr] || len(got.Ambiguous) != 0 {
-		t.Errorf("10000 passes make the site hot: hot %v, ambiguous %v", got.Hot[incr], got.Ambiguous)
+	if units := got.Units[incr]; !units["TestBig"] || !units["TestAtLimit"] || units["TestAfterLimit"] {
+		t.Errorf("the first 4096 hits contribute test units: %v", units)
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^(TestAdd|TestHelper)$")
@@ -292,7 +295,7 @@ func TestBuild_RecordsWhoPassesEachSiteInOneRun(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Ambiguous[mul] {
-		t.Errorf("a subtest written by a helper cannot be named: %v %v", got.Ambiguous, got.Units[mul])
+	if !got.Passed(mul) || len(got.Units[mul]) != 0 {
+		t.Errorf("a subtest written by a helper has no test unit: %v", got.Units[mul])
 	}
 }

@@ -9,30 +9,12 @@ import (
 	"strings"
 )
 
-// Record is what a recording run (see Plan.RecordValue) wrote down: which sites
-// the program passed, how often, and on whose behalf. A site is named by its
-// key, which is what Plan.Key gives for a mutant.
+// Record holds the keys a recording run passed, and the tests it attributed
+// to mutant sites in the original process.
 type Record struct {
-	// Count is how often each key was passed, rounded down to a power of four:
-	// the runtime writes a line each time the count quadruples.
-	Count map[int]int64
-	// Units maps a key to the tests, examples and fuzz targets it was passed
-	// from, which the runtime reads from the stack.
+	passed map[int]bool
+	// Units maps a mutant site to its tests, examples and fuzz targets.
 	Units map[int]map[string]bool
-	// Test is the keys passed from a test or an example, whichever it was.
-	Test map[int]bool
-	// Global is the keys passed from outside any test: an init function,
-	// TestMain, or a goroutine that no test waits for. Every test may run such
-	// code.
-	Global map[int]bool
-	// Ambiguous is the keys passed from a test whose unit the stack does not
-	// give, such as a subtest that a helper function writes.
-	Ambiguous map[int]bool
-	// Hot is the keys passed so often that the runtime stopped saying from
-	// where; within one test that says nothing about other tests.
-	Hot map[int]bool
-	// Descendant is the keys passed in processes the test binary started.
-	Descendant map[int]bool
 }
 
 // ReadRecord reads the file a recording run wrote. The runtime writes a line
@@ -47,8 +29,8 @@ func ReadRecord(file string) (*Record, error) {
 	defer f.Close()
 
 	r := &Record{
-		Count: map[int]int64{}, Units: map[int]map[string]bool{}, Test: map[int]bool{},
-		Global: map[int]bool{}, Hot: map[int]bool{}, Ambiguous: map[int]bool{}, Descendant: map[int]bool{},
+		passed: map[int]bool{},
+		Units:  map[int]map[string]bool{},
 	}
 
 	sc := bufio.NewScanner(f)
@@ -70,7 +52,10 @@ func ReadRecord(file string) (*Record, error) {
 			continue
 		}
 
-		if len(fields) < 3 {
+		pass := tag == "P" && len(fields) == 3
+		unit := tag == "U" && len(fields) == 4
+
+		if first == "" || !pass && !unit {
 			continue
 		}
 
@@ -80,13 +65,15 @@ func ReadRecord(file string) (*Record, error) {
 			continue
 		}
 
-		if first != "" && pid != first {
-			r.Descendant[key] = true
+		r.passed[key] = true
 
-			continue
+		if unit && pid == first {
+			if r.Units[key] == nil {
+				r.Units[key] = map[string]bool{}
+			}
+
+			r.Units[key][fields[3]] = true
 		}
-
-		r.add(tag, key, fields[3:])
 	}
 
 	if err := sc.Err(); err != nil {
@@ -100,46 +87,7 @@ func ReadRecord(file string) (*Record, error) {
 	return r, nil
 }
 
-// add enters a line of the first process.
-func (r *Record) add(tag string, key int, rest []string) {
-	switch tag {
-	case "U":
-		if len(rest) != 1 {
-			return
-		}
-
-		if r.Units[key] == nil {
-			r.Units[key] = map[string]bool{}
-		}
-
-		r.Units[key][rest[0]] = true
-		r.Test[key] = true
-	case "A":
-		r.Ambiguous[key] = true
-		r.Test[key] = true
-	case "G":
-		r.Global[key] = true
-	case "H":
-		r.Hot[key] = true
-	case "N":
-		if len(rest) != 1 {
-			return
-		}
-
-		if n, err := strconv.ParseInt(rest[0], 10, 64); err == nil && n > r.Count[key] {
-			r.Count[key] = n
-		}
-
-		return
-	default:
-		return
-	}
-
-	// The first pass writes its line and no count.
-	r.Count[key] = max(r.Count[key], 1)
-}
-
 // Passed reports whether the run passed key at all.
 func (r *Record) Passed(key int) bool {
-	return r.Count[key] > 0 || r.Descendant[key]
+	return r.passed[key]
 }

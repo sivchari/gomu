@@ -79,7 +79,7 @@ func Op(lo, hi, orig int) int {
 // the plan lists. It does nothing unless the run records.
 func Fn(key int) {
 	if Active < 0 {
-		pass(key)
+		enter(key)
 	}
 }
 
@@ -237,16 +237,9 @@ func Err(id int, err error) error {
 // switches no mutant but writes down, in file, which sites the program passes:
 //
 //	<pid> S                  the process started recording
-//	<pid> N <key> <count>    key has been passed count times, written at each
-//	                         power of 4
-//	<pid> U <key> <unit>     key was passed on behalf of the test, example or
-//	                         fuzz target unit
-//	<pid> G <key>            key was passed from outside any test: init,
-//	                         TestMain, or a goroutine
-//	<pid> A <key>            key was passed from a test that is not named after
-//	                         its unit, such as a subtest written in a helper
-//	<pid> H <key>            key was passed so often that nobody looks at who
-//	                         passes it any more
+//	<pid> P <key>             the key was passed
+//	<pid> U <key> <unit>      a mutant site was passed by a named test, example
+//	                          or fuzz target
 //
 // A key is a site of a mutant or, above the keys of the mutants (see
 // Plan.Funcs), the entry into a function of the package.
@@ -280,7 +273,7 @@ func start() int {
 	if ok && n == nonce {
 		f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 		if err == nil {
-			rec = &recorder{f: f, pid: strconv.Itoa(os.Getpid()) + " ", count: make([]int64, %[2]d), hot: make([]uint32, %[2]d), seen: map[seenKey]bool{}}
+			rec = &recorder{f: f, pid: strconv.Itoa(os.Getpid()) + " ", hits: make([]uint32, %[2]d), seen: map[seenKey]bool{}}
 			_, _ = f.WriteString(strconv.Itoa(os.Getpid()) + " S\n")
 
 			return -1
@@ -306,13 +299,19 @@ func pass(key int) {
 	rec.hit(key)
 }
 
+func enter(key int) {
+	hits := &rec.hits[key]
+	if atomic.LoadUint32(hits) == 0 && atomic.CompareAndSwapUint32(hits, 0, 1) {
+		rec.write("P " + strconv.Itoa(key))
+	}
+}
+
 type recorder struct {
-	mu    sync.Mutex
-	f     *os.File
-	pid   string
-	count []int64
-	hot   []uint32
-	seen  map[seenKey]bool
+	mu   sync.Mutex
+	f    *os.File
+	pid  string
+	hits []uint32
+	seen map[seenKey]bool
 }
 
 type seenKey struct {
@@ -320,63 +319,49 @@ type seenKey struct {
 	unit string
 }
 
-// hotAfter is how often a site is looked at before it is called hot.
+// hotAfter is the maximum number of hits per site attributed to a test.
 const hotAfter = 4096
 
 func (r *recorder) hit(key int) {
-	if key <= 0 || key >= len(r.count) {
+	if key <= 0 || key >= len(r.hits) {
 		return
 	}
 
-	n := atomic.AddInt64(&r.count[key], 1)
-	if n > 1 && n&(n-1) == 0 && uint64(n)&0xAAAAAAAAAAAAAAAA == 0 {
-		r.write("N " + strconv.Itoa(key) + " " + strconv.FormatInt(n, 10))
+	hits := &r.hits[key]
+	if atomic.LoadUint32(hits) >= hotAfter {
+		return
 	}
 
-	// Looking at the stack is slow. A site that is passed this often is no
-	// longer looked at, and counts as passed by everyone.
+	n := atomic.AddUint32(hits, 1)
+	if n == 1 {
+		r.write("P " + strconv.Itoa(key))
+	}
+
 	if n > hotAfter {
-		if atomic.CompareAndSwapUint32(&r.hot[key], 0, 1) {
-			r.write("H " + strconv.Itoa(key))
-		}
-
 		return
 	}
 
-	tag, unit := who()
-
-	r.mu.Lock()
-
-	k := seenKey{key, tag + unit}
-	if r.seen[k] {
-		r.mu.Unlock()
-
+	unit := who()
+	if unit == "" {
 		return
 	}
 
-	r.seen[k] = true
-
-	r.mu.Unlock()
-
-	line := tag + " " + strconv.Itoa(key)
-	if unit != "" {
-		line += " " + unit
-	}
-
-	r.write(line)
-}
-
-func (r *recorder) write(line string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	k := seenKey{key, unit}
+	if !r.seen[k] {
+		r.seen[k] = true
+		r.write("U " + strconv.Itoa(key) + " " + unit)
+	}
+}
+
+func (r *recorder) write(line string) {
 	_, _ = r.f.WriteString(r.pid + line + "\n")
 }
 
-// who says on whose behalf the caller runs: "U" and the unit it is part of,
-// "G" if it is not part of any test, or "A" if it is part of a test whose unit
-// cannot be told from the stack.
-func who() (string, string) {
+// who returns the caller's test unit when its stack identifies one.
+func who() string {
 	var pcs [128]uintptr
 
 	n := runtime.Callers(3, pcs[:])
@@ -390,44 +375,38 @@ func who() (string, string) {
 	stacksMu.RUnlock()
 
 	if ok {
-		return by.tag, by.unit
+		return by
 	}
 
-	by.tag, by.unit = name(pcs[:n])
+	by = name(pcs[:n])
 
 	stacksMu.Lock()
 	stacks[string(stack)] = by
 	stacksMu.Unlock()
 
-	return by.tag, by.unit
+	return by
 }
-
-type passer struct{ tag, unit string }
 
 var (
 	stacksMu sync.RWMutex
-	stacks   = map[string]passer{}
+	stacks   = map[string]string{}
 )
 
 // name is who for the stack pcs.
-func name(pcs []uintptr) (string, string) {
+func name(pcs []uintptr) string {
 	outer := ""
 
 	for _, pc := range pcs {
 		switch fn := functionAt(pc); {
 		case fn == "testing.tRunner" || fn == "testing.runExample":
-			if u := unitOf(outer); u != "" {
-				return "U", u
-			}
-
-			return "A", ""
+			return unitOf(outer)
 		case fn == "" || strings.HasPrefix(fn, "testing.") || strings.HasPrefix(fn, "reflect.") || strings.HasPrefix(fn, "runtime."):
 		default:
 			outer = fn
 		}
 	}
 
-	return "G", ""
+	return ""
 }
 
 // functions maps a program counter to the name of its function.
@@ -474,6 +453,8 @@ func unitOf(fn string) string {
 const stub = `var Active int
 
 func pass(key int) {}
+
+func enter(key int) {}
 
 `
 
