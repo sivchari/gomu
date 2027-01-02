@@ -107,6 +107,21 @@ func TestRunOriginal_ReportsTheTestProcessDuration(t *testing.T) {
 	t.Fatalf("missing original baseline timing in:\n%s", report.String())
 }
 
+func TestRunOriginal_ReportsZeroDurationWithoutTestFiles(t *testing.T) {
+	t.Parallel()
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc}, "a.go")
+	e := engineFor(t, bc, ModeOverlay)
+	r := &run{e: e, ctx: t.Context(), timeout: 60, mutants: mutants}
+	g := r.groups()[0]
+
+	base, original := r.runOriginal(g, t.TempDir())
+	if base.Status != mutation.StatusSurvived || original.bin != "" || base.ExecutionTime != 0 {
+		t.Errorf("baseline status %s, binary %q, execution time %dms; want SURVIVED with no binary and zero execution time (%s)",
+			base.Status, original.bin, base.ExecutionTime, base.Error)
+	}
+}
+
 func TestBuild_TestsThatFailWithMutantsSwitchedIn_BuiltOnTheirOwn(t *testing.T) {
 	t.Parallel()
 
