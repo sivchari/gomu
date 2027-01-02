@@ -956,10 +956,15 @@ func (r *run) unmutatedRun(g *pkgRun, plan *builtPlan) binaryRun {
 	}
 }
 
-// passed takes from base, a passing run of the tests of g, what the mutants of
-// plan are judged by. copied is the longest a run in a copy took.
+// passed sets the time limit from the baseline in the directory the switched
+// mutants use. The first run in the source can include one-time startup costs.
 func (r *run) passed(g *pkgRun, plan *builtPlan, base mutation.Result, copied time.Duration) {
-	plan.limit = max(plan.limit, r.limit(max(time.Duration(base.ExecutionTime)*time.Millisecond, copied)))
+	took := time.Duration(base.ExecutionTime) * time.Millisecond
+	if s := r.e.isolationOf(g.dir); s != nil && s.pool != nil {
+		took = copied
+	}
+
+	plan.limit = max(plan.limit, r.limit(took))
 	plan.memory = r.e.memoryBound(g.dir)
 
 	r.e.MarkPassed(g.dir)

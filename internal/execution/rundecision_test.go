@@ -38,11 +38,14 @@ func TestPassed_MutantsAreJudgedByThePassingRun(t *testing.T) {
 	base := mutation.Result{ExecutionTime: 500}
 
 	tests := map[string]struct {
+		pool                *copyPool
 		copied, limit, want time.Duration
 	}{
-		"the run in the source":  {want: 5 * time.Second},
-		"a slower run in a copy": {copied: 700 * time.Millisecond, want: 7 * time.Second},
-		"a slower earlier run":   {limit: 9 * time.Second, want: 9 * time.Second},
+		"the run in the source":        {want: 5 * time.Second},
+		"a slower run in a copy":       {pool: &copyPool{}, copied: 700 * time.Millisecond, want: 7 * time.Second},
+		"a faster run in a copy":       {pool: &copyPool{}, copied: 300 * time.Millisecond, want: 3 * time.Second},
+		"a copy under one millisecond": {pool: &copyPool{}, want: 2 * time.Second},
+		"a slower earlier run":         {limit: 9 * time.Second, want: 9 * time.Second},
 	}
 
 	for name, tt := range tests {
@@ -57,6 +60,7 @@ func TestPassed_MutantsAreJudgedByThePassingRun(t *testing.T) {
 			t.Cleanup(func() { _ = e.Close() })
 
 			e.memory.Store("dir", int64(1<<31))
+			e.setIsolation("dir", &isolation{pool: tt.pool})
 
 			r := &run{e: e, timeout: 60}
 			plan := &builtPlan{limit: tt.limit}
