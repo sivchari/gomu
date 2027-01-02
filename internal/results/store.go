@@ -28,7 +28,7 @@ const (
 	// InputHash is the hash of all of that.
 	ScopePackage = ""
 	// ScopeFunction is the scope of an entry whose verdict is kept while the
-	// package's global inputs and the functions listed in Functions are unchanged.
+	// package's global inputs and the functions it depends on are unchanged.
 	// Uncovered mutants also require the tests to stay unchanged.
 	ScopeFunction = "function"
 )
@@ -66,10 +66,11 @@ type Entry struct {
 	Scope string `json:"scope,omitempty"`
 	// InputHash is the hash of what decided the verdict when it was decided
 	// (see analysis.PackageInputs): all of the package's inputs for
-	// ScopePackage, its global inputs for ScopeFunction.
+	// ScopePackage, its global inputs and any FunctionNames for ScopeFunction.
 	InputHash string `json:"inputHash"`
-	// Functions maps each function a ScopeFunction verdict depends on to its
-	// hash when the verdict was decided.
+	// FunctionNames lists the functions hashed into InputHash, in sorted order.
+	FunctionNames []string `json:"functionNames,omitempty"`
+	// Functions holds individual hashes from earlier version 2 files and journals.
 	Functions map[string]string `json:"functions,omitempty"`
 	// Tests is the hash of the package's test functions. An added or edited
 	// test can reach a previously uncovered mutant.
@@ -104,7 +105,7 @@ func Relative(root, path string) string {
 
 // NewEntry returns the entry of result, the verdict of a mutant. root is the
 // module root. The caller sets what the verdict depends on: Scope, InputHash,
-// Functions and Tests.
+// FunctionNames and Tests.
 func NewEntry(root string, result mutation.Result) Entry {
 	m := result.Mutant
 
