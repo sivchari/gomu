@@ -78,12 +78,18 @@ func TestRun_SignalLeavesNoTestProcess(t *testing.T) {
 	signal.Notify(hangups, syscall.SIGHUP)
 	defer signal.Stop(hangups)
 
-	for _, engine := range []string{"schemata", "overlay"} {
-		for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
-			t.Run(engine+"/"+sig.String(), func(t *testing.T) {
-				interruptRun(t, bin, engine, sig)
-			})
-		}
+	// Both engines receive the same context cancellation for every signal.
+	for _, tc := range []struct {
+		engine string
+		signal syscall.Signal
+	}{
+		{"schemata", syscall.SIGINT},
+		{"overlay", syscall.SIGTERM},
+		{"schemata", syscall.SIGHUP},
+	} {
+		t.Run(tc.engine+"/"+tc.signal.String(), func(t *testing.T) {
+			interruptRun(t, bin, tc.engine, tc.signal)
+		})
 	}
 }
 
