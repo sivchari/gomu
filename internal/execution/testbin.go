@@ -13,7 +13,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goccy/go-json/jsontext"
+	json "github.com/goccy/go-json/v2"
+
 	"github.com/sivchari/gomu/internal/buildflags"
+	"github.com/sivchari/gomu/internal/jsonopt"
 	"github.com/sivchari/gomu/internal/mutation"
 	"github.com/sivchari/gomu/internal/schemata"
 )
@@ -152,8 +156,7 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 
 	// As with "go test", the deadline tests see is the limit itself, which for a
 	// mutant is shorter than the package's, since its run is ended there.
-	flagged := limit > 0 && !buildflags.HasTestFlag(run.args, "timeout")
-	if flagged {
+	if limit > 0 && !buildflags.HasTestFlag(run.args, "timeout") {
 		args = append(args, "-test.timeout="+limit.String())
 	}
 
@@ -215,7 +218,7 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 	case ctx.Err() != nil:
 		o.why = errInterrupted
 	case errors.Is(runCtx.Err(), context.DeadlineExceeded),
-		flagged && crashed && strings.Contains(output, "panic: test timed out after"):
+		crashed && goTestTimedOut(output, run.command.JSON):
 		o.kind, o.why, o.output = outcomeTimedOut, errTimedOut, ""
 	case err != nil && overMemory(output):
 		o.kind, o.why, o.output = outcomeTimedOut, ErrorMemoryLimit, ""
@@ -236,6 +239,40 @@ func runTestBinary(ctx context.Context, run binaryRun) outcome {
 	}
 
 	return o
+}
+
+// goTestTimedOut reports whether the testing package's alarm caused the panic.
+func goTestTimedOut(output string, jsonOutput bool) bool {
+	const timeoutPanic = "panic: test timed out after "
+
+	if !strings.Contains(output, timeoutPanic) {
+		return false
+	}
+
+	if jsonOutput {
+		var plain strings.Builder
+
+		dec := jsontext.NewDecoder(strings.NewReader(output), jsonopt.Read)
+
+		for {
+			var event struct {
+				Output string
+			}
+			if err := json.UnmarshalDecode(dec, &event); err != nil {
+				break
+			}
+
+			plain.WriteString(event.Output)
+		}
+
+		output = plain.String()
+	}
+
+	_, output, _ = strings.Cut(output, timeoutPanic)
+	_, stacks, _ := strings.Cut(output, "\ngoroutine ")
+	panicking, _, _ := strings.Cut(stacks, "\n\ngoroutine ")
+
+	return strings.Contains(panicking, "\ntesting.(*M).startAlarm.func1(")
 }
 
 // errTimedOut is the Error of a result whose tests ran out of time.
