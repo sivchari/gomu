@@ -473,9 +473,10 @@ func (e *Engine) storeVerdict(p *packageRun, r mutation.Result, root string, ver
 	}
 }
 
-// refreshReused records the packages whose mutants were all taken over, which no
-// run will store: their mutants may have moved within their files.
-func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
+// saveBeforeVerdicts updates mutant positions for fully reused packages.
+// A full run also folds any earlier journal into the results file before
+// appending new verdicts, even when it reuses nothing.
+func (e *Engine) saveBeforeVerdicts(plan *reusePlan, root string, verbose bool) {
 	if e.store == nil || (plan.partial && !plan.sharded) {
 		return
 	}
@@ -490,7 +491,7 @@ func (e *Engine) refreshReused(plan *reusePlan, root string, verbose bool) {
 		}
 	}
 
-	if refreshed {
+	if !plan.partial || refreshed {
 		e.saveStore(verbose)
 	}
 }
