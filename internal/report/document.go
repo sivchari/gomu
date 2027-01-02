@@ -10,9 +10,8 @@ type Document struct {
 	// MutationScore is null when nothing was tested.
 	MutationScore   *float64 `json:"mutationScore"`
 	SurvivedMutants int      `json:"survivedMutants"`
-	// QualityGatePassed and QualityGateReason are set in CI mode only.
-	// QualityGatePassed is a bool, or "N/A" without a quality gate.
-	QualityGatePassed any    `json:"qualityGatePassed,omitempty"`
+	// QualityGatePassed and QualityGateReason describe the requested quality gate.
+	QualityGatePassed *bool  `json:"qualityGatePassed,omitempty"`
 	QualityGateReason string `json:"qualityGateReason,omitempty"`
 }
 
@@ -20,6 +19,10 @@ type Document struct {
 // The reports per file are made from the results when summary has none.
 func NewDocument(summary *Summary) Document {
 	doc := Document{Summary: *summary, SurvivedMutants: summary.Statistics.Survived}
+
+	if gate := summary.Gate; gate != nil {
+		doc.QualityGatePassed, doc.QualityGateReason = &gate.Passed, gate.Reason
+	}
 
 	if doc.Files == nil {
 		doc.Files = FileReports(summary.Results)

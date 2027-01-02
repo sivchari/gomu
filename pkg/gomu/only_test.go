@@ -238,7 +238,6 @@ func checkOnlyRejectsAGoneMutant(t *testing.T, project string, ran agentRun) {
 func TestValidateOnly_RejectsOptionsThatContradictIt(t *testing.T) {
 	for name, opts := range map[string]*RunOptions{
 		"dry run":   {Only: []string{"a"}, DryRun: true},
-		"ci mode":   {Only: []string{"a"}, CIMode: true},
 		"threshold": {Only: []string{"a"}, ThresholdSet: true},
 	} {
 		if err := ValidateOnly(opts); err == nil {

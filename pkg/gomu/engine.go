@@ -36,9 +36,6 @@ type Engine struct {
 	store               *results.Store
 	reporter            *report.Generator
 	incrementalAnalyzer *analysis.IncrementalAnalyzer
-	qualityGate         *ci.QualityGateEvaluator
-	ciReporter          *ci.Reporter
-	github              *ci.GitHubIntegration
 	scope               *analysis.Scope // what the current run mutates
 	// nothingSelected is the line that says why a changed-lines run has nothing
 	// to test.
@@ -85,7 +82,6 @@ type RunOptions struct {
 	Threshold   float64
 	FailOnGate  bool
 	Verbose     bool
-	CIMode      bool
 	DryRun      bool     // Discover mutants per file without executing any mutation
 	TestArgs    []string // Flags forwarded to go test (and, where applicable, go build)
 
@@ -93,8 +89,7 @@ type RunOptions struct {
 	// builds each package once with its mutants switchable at run time, and
 	// "overlay" builds one program per mutant.
 	Engine string
-	// ThresholdSet says that Threshold was chosen by the caller, which enforces
-	// it. Without it only CIMode enforces a threshold.
+	// ThresholdSet enables the quality gate at the caller's chosen Threshold.
 	ThresholdSet bool
 
 	// Verify runs this many of the mutants decided by the schemata engine
@@ -276,10 +271,6 @@ func ValidateOnly(opts *RunOptions) error {
 		return errors.New("--only cannot be combined with --dry-run")
 	}
 
-	if opts.CIMode {
-		return errors.New("--only cannot be combined with --ci-mode")
-	}
-
 	if opts.ThresholdSet {
 		return errors.New("--only cannot be combined with --threshold")
 	}
@@ -366,67 +357,7 @@ func NewEngine(opts *RunOptions) (*Engine, error) {
 		incrementalAnalyzer: nil,
 	}
 
-	// Initialize CI components if CI mode is enabled
-	if opts != nil && opts.CIMode {
-		engine.initializeCIComponents(opts)
-	}
-
 	return engine, nil
-}
-
-// initializeCIComponents initializes CI-specific components.
-func (e *Engine) initializeCIComponents(opts *RunOptions) {
-	// Set intelligent defaults if opts is nil
-	threshold := 80.0
-	outputFormat := formatConsole
-
-	if opts != nil {
-		threshold = opts.Threshold
-		if opts.Output != "" {
-			outputFormat = opts.Output
-		}
-	}
-
-	// Initialize quality gate
-	e.qualityGate = ci.NewQualityGateEvaluator(
-		true, // enabled by default
-		threshold,
-	)
-
-	// The HTML report of a run lists every mutant, so the CI reporter leaves it
-	// alone and writes mutation-report.json, which the action reads, beside it.
-	if outputFormat == formatHTML {
-		outputFormat = formatJSON
-	}
-
-	// Initialize CI reporter
-	outputDir := "."
-	e.ciReporter = ci.NewReporter(outputDir, outputFormat)
-
-	// Initialize GitHub integration with environment detection
-	e.initializeGitHubIntegration(opts)
-}
-
-// initializeGitHubIntegration initializes GitHub integration if conditions are met.
-func (e *Engine) initializeGitHubIntegration(opts *RunOptions) {
-	ciConfig := ci.LoadConfigFromEnv()
-	if !ciConfig.IsCIMode() || ciConfig.PRNumber < 0 {
-		return
-	}
-
-	token := ci.Token()
-	repo := os.Getenv("GITHUB_REPOSITORY")
-
-	if token != "" && repo != "" {
-		e.github = ci.NewGitHubIntegration(token, repo, ciConfig.PRNumber)
-		e.github.SetSource(ci.SourceFromEnv(repo))
-
-		if opts != nil && opts.Verbose {
-			log.Printf("Initialized GitHub integration for PR #%d", ciConfig.PRNumber)
-		}
-	} else if opts != nil && opts.Verbose {
-		log.Printf("GitHub integration disabled: missing token or repository")
-	}
 }
 
 // setDefaultOptions sets default values for options if not provided.
@@ -437,7 +368,6 @@ func (e *Engine) setDefaultOptions(opts *RunOptions) *RunOptions {
 			Timeout:     DefaultTimeout,
 			Output:      formatConsole,
 			Incremental: true,
-			Threshold:   80.0,
 			FailOnGate:  true,
 			Verbose:     false,
 		}
@@ -632,7 +562,7 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	if len(files) == 0 {
-		return e.noFiles(ctx, opts, root, len(analysisResults))
+		return e.noFiles(opts, root, len(analysisResults))
 	}
 
 	e.openStore(root)
@@ -657,9 +587,9 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 	}
 
 	if opts.ChangedLines && outcome.mutants == 0 {
-		fmt.Println(e.nothingSelected)
+		printEmptySelection(e.nothingSelected, opts.ThresholdSet)
 
-		return e.handleCIWorkflow(ctx, summary, opts)
+		return packagesError(summary.PackageFailures)
 	}
 
 	return e.judge(ctx, summary, outcome, opts, root, start)
@@ -670,25 +600,47 @@ func (e *Engine) RunPatterns(ctx context.Context, patterns []string, opts *RunOp
 func (e *Engine) judge(ctx context.Context, summary *report.Summary, outcome *outcome, opts *RunOptions, root string, start time.Time) error {
 	// Only mutation-report.json and the pull request comment say it, so a run
 	// without them does not read its sources again.
-	if opts.CIMode || opts.Output == formatJSON {
+	github := ci.GitHubFromEnv()
+	companionJSON := opts.ThresholdSet && (opts.Output == formatHTML || opts.Output == "text")
+
+	if opts.Output == formatJSON || companionJSON || github != nil {
 		describeUndetected(summary.Results)
 	}
 
-	if err := e.reporter.Generate(summary); err != nil {
+	if github != nil {
+		summary.Files = report.FileReports(summary.Results)
+	}
+
+	e.reporter.Prepare(summary)
+
+	var gate *ci.QualityGateResult
+
+	if opts.ThresholdSet {
+		gate = ci.NewQualityGateEvaluator(true, opts.Threshold).Evaluate(summary)
+		summary.Gate = &report.Gate{Passed: gate.Pass, Reason: gate.Reason}
+	}
+
+	if err := e.reporter.Write(summary, companionJSON); err != nil {
 		return fmt.Errorf("failed to generate report: %w", err)
 	}
 
 	writePackageFailures(os.Stdout, summary.PackageFailures)
 	writeUnreliableTests(os.Stdout, summary.UnreliableTests)
 
-	gateErr := e.handleCIWorkflow(ctx, summary, opts)
-
 	if len(opts.Only) == 0 {
 		e.timing.Write(os.Stdout, opts.Workers)
 	}
 
-	if !opts.CIMode {
-		gateErr = enforceThreshold(os.Stdout, summary, opts)
+	if gate != nil {
+		printGate(os.Stdout, gate)
+	}
+
+	if github != nil {
+		if err := github.CreatePRComment(ctx, summary, gate); err != nil {
+			fmt.Printf("Warning: Failed to create PR comment: %v\n", err)
+		} else {
+			fmt.Println("Posted the mutation testing results to the pull request")
+		}
 	}
 
 	nothingErr := checkTested(os.Stdout, summary, outcome)
@@ -716,7 +668,7 @@ func (e *Engine) judge(ctx context.Context, summary *report.Summary, outcome *ou
 		return nothingErr
 	}
 
-	return gateErr
+	return gateError(gate, opts)
 }
 
 // resolveTarget sets the scope of the run to what patterns name and returns the
@@ -821,20 +773,29 @@ type outcome struct {
 }
 
 // noFiles ends a run that has no file to mutate.
-func (e *Engine) noFiles(ctx context.Context, opts *RunOptions, root string, analyzed int) error {
+func (e *Engine) noFiles(opts *RunOptions, root string, analyzed int) error {
 	if opts.sharded() {
 		return e.noFilesPart(opts, root, analyzed)
 	}
 
 	if opts.ChangedLines {
-		fmt.Println(e.nothingSelected)
+		printEmptySelection(e.nothingSelected, opts.ThresholdSet)
 
-		return e.handleCIWorkflow(ctx, &report.Summary{}, opts)
+		return nil
 	}
 
 	fmt.Println(noFilesMessage(opts))
 
 	return nil
+}
+
+// printEmptySelection reports a changed-lines run that found nothing to test.
+func printEmptySelection(message string, thresholdSet bool) {
+	fmt.Println(message)
+
+	if thresholdSet {
+		fmt.Println("Quality Gate: SKIPPED (no mutants selected)")
+	}
 }
 
 // noFilesMessage says why a run has no file to mutate.
@@ -1443,72 +1404,4 @@ func (e *Engine) buildSummary(analysisResults []analysis.FileAnalysisResult, out
 		Duration:       time.Since(start),
 		ProcessedFiles: out.files,
 	}
-}
-
-// handleCIWorkflow handles CI-specific processing if CI mode is enabled.
-func (e *Engine) handleCIWorkflow(ctx context.Context, summary *report.Summary, opts *RunOptions) error {
-	if opts == nil || !opts.CIMode {
-		return nil
-	}
-
-	e.initializeCIComponents(opts)
-
-	if err := e.processCIWorkflow(ctx, summary, opts); err != nil {
-		return fmt.Errorf("CI workflow failed: %w", err)
-	}
-
-	return nil
-}
-
-// processCIWorkflow handles CI-specific processing after mutation testing.
-func (e *Engine) processCIWorkflow(ctx context.Context, summary *report.Summary, opts *RunOptions) error {
-	if opts.Verbose {
-		log.Println("Processing CI workflow...")
-	}
-
-	ciSummary := e.convertToCISummary(summary)
-
-	var qualityResult *ci.QualityGateResult
-
-	if e.qualityGate != nil {
-		if opts.ChangedLines && ciSummary.TotalMutants == 0 {
-			fmt.Println("Quality Gate: SKIPPED (no mutants selected)")
-
-			return nil
-		}
-
-		qualityResult = e.qualityGate.Evaluate(ciSummary)
-		printGate(os.Stdout, qualityResult)
-	}
-
-	if e.ciReporter != nil {
-		if err := e.ciReporter.Generate(ciSummary, e.qualityGate); err != nil {
-			return fmt.Errorf("failed to generate CI reports: %w", err)
-		}
-	}
-
-	if e.github != nil && qualityResult != nil {
-		if err := e.github.CreatePRComment(ctx, ciSummary, qualityResult); err != nil {
-			fmt.Printf("Warning: Failed to create PR comment: %v\n", err)
-		} else {
-			fmt.Println("Posted the mutation testing results to the pull request")
-		}
-	}
-
-	return gateError(qualityResult, opts)
-}
-
-// convertToCISummary returns summary with the reports per file, and the counts
-// that follow from its results.
-func (e *Engine) convertToCISummary(summary *report.Summary) *report.Summary {
-	converted := *summary
-	converted.Files = report.FileReports(summary.Results)
-	converted.TotalMutants = len(summary.Results)
-	converted.KilledMutants = 0
-
-	for _, file := range converted.Files {
-		converted.KilledMutants += file.KilledMutants
-	}
-
-	return &converted
 }

@@ -45,7 +45,7 @@ const (
 // The lines are counted from BaseSHA, or else from where HEAD left the base
 // branch, up to the files on disk. Verdicts are reused from and stored with the
 // results of the module, as in any run. opts.ChangedLines, Incremental, Fresh,
-// Only, DryRun, CIMode, Output and the shard fields are ignored.
+// Only, DryRun, Output and the shard fields are ignored.
 func Watch(ctx context.Context, w io.Writer, patterns []string, opts *RunOptions) error {
 	return watchWith(ctx, w, patterns, opts, watch.Loop{After: time.After, Poll: watchPoll, Settle: watchSettle})
 }
@@ -98,7 +98,7 @@ func (wt *watcher) warnings(ctx context.Context, w io.Writer) io.Writer {
 func watchWith(ctx context.Context, w io.Writer, patterns []string, opts *RunOptions, loop watch.Loop) error {
 	wt := &watcher{w: w, patterns: patterns, opts: *(&Engine{}).setDefaultOptions(opts)}
 	wt.opts.ChangedLines, wt.opts.Incremental, wt.opts.onDisk = true, true, true
-	wt.opts.Fresh, wt.opts.DryRun, wt.opts.CIMode, wt.opts.Only = false, false, false, nil
+	wt.opts.Fresh, wt.opts.DryRun, wt.opts.Only = false, false, nil
 	wt.opts.Output, wt.opts.Verbose = "", false
 	wt.opts.ShardIndex, wt.opts.ShardCount = 0, 0
 

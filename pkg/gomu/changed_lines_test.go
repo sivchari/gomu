@@ -204,7 +204,7 @@ func checkChangedLinesRunSelectionAndHistory(t *testing.T, engine string) {
 
 	entries := storedMutants(t, historyPath)
 
-	opts.CIMode = true
+	opts.ThresholdSet = true
 	opts.Output = ""
 
 	out, err = runChangedLinesEngine(t, opts)
@@ -253,7 +253,7 @@ func TestUpdated(t *testing.T) {
 
 	out, err := runChangedLinesEngine(t, &RunOptions{
 		ChangedLines: true, Incremental: true, Workers: 1, Timeout: 60,
-		CIMode: true, Threshold: 100, FailOnGate: true,
+		ThresholdSet: true, Threshold: 100, FailOnGate: true,
 	})
 	if err == nil || !strings.Contains(err.Error(), "quality gate failed") || !strings.Contains(out, "Quality Gate: FAILED") {
 		t.Errorf("selected survivors did not fail gate: %v\n%s", err, out)
@@ -284,7 +284,7 @@ func TestChangedLinesErrorsAndEmpty(t *testing.T) {
 			runChangedLinesGit(t, dir, "add", "source.go")
 			runChangedLinesGit(t, dir, "commit", "-m", "documentation fixture")
 
-			opts := &RunOptions{ChangedLines: true, Incremental: true, DryRun: dry, BaseBranch: "HEAD~1", CIMode: true, Threshold: 100, FailOnGate: true}
+			opts := &RunOptions{ChangedLines: true, Incremental: true, DryRun: dry, BaseBranch: "HEAD~1", ThresholdSet: true, Threshold: 100, FailOnGate: true}
 
 			out, err := runChangedLinesEngine(t, opts)
 			if err != nil || !strings.Contains(out, "No mutants selected from changed lines; skipped") {
@@ -297,7 +297,7 @@ func TestChangedLinesErrorsAndEmpty(t *testing.T) {
 		})
 		t.Run(fmt.Sprintf("empty_dry_%t", dry), func(t *testing.T) {
 			dir := setupChangedLinesRun(t, "return x + 2")
-			opts := &RunOptions{ChangedLines: true, Incremental: true, DryRun: dry, BaseBranch: "HEAD", CIMode: true, Threshold: 100, FailOnGate: true}
+			opts := &RunOptions{ChangedLines: true, Incremental: true, DryRun: dry, BaseBranch: "HEAD", ThresholdSet: true, Threshold: 100, FailOnGate: true}
 
 			out, err := runChangedLinesEngine(t, opts)
 			if err != nil || !strings.Contains(out, "No mutants selected from changed lines; skipped") {
@@ -543,7 +543,7 @@ func TestWorkingTreeRun(t *testing.T) {
 				Engine: engine, ChangedLines: true, Incremental: true, DryRun: true,
 				BaseBranch: "HEAD^", TestArgs: []string{"-short", "-count=1"},
 				Workers: 1, Timeout: 60,
-				CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
+				ThresholdSet: true, Threshold: 100, FailOnGate: true, Output: "json",
 			}
 			if engine == string(execution.ModeSchemata) {
 				opts.Verify = 1
@@ -580,7 +580,7 @@ func TestWorkingTreeOnlyTestsChanged(t *testing.T) {
 
 	out, err := runChangedLinesEngine(t, &RunOptions{
 		ChangedLines: true, Incremental: true, BaseBranch: "HEAD",
-		CIMode: true, Threshold: 100, FailOnGate: true, Output: "json",
+		ThresholdSet: true, Threshold: 100, FailOnGate: true, Output: "json",
 	})
 	if err != nil || !strings.Contains(out, "Quality Gate: SKIPPED") || strings.Contains(out, "PASSED") ||
 		!strings.Contains(out, "tests changed but no line to mutate") {

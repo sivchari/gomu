@@ -9,55 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
-
-	"github.com/sivchari/gomu/internal/mutation"
-	"github.com/sivchari/gomu/internal/report"
 )
-
-// The golden files were written with encoding/json: the action and scripts read
-// this document, so its bytes do not change with the library.
-func TestReporter_generateJSONReport_Bytes(t *testing.T) {
-	t.Parallel()
-
-	summary := func() *report.Summary {
-		return &report.Summary{
-			TotalFiles: 1, ProcessedFiles: 1, TotalMutants: 2, KilledMutants: 1, Duration: 1500 * time.Millisecond,
-			Results: []mutation.Result{
-				{Mutant: mutation.Mutant{ID: "1", FilePath: "b.go", Original: "<", Mutated: "&\u2028é"}, Status: mutation.StatusKilled},
-				{Mutant: mutation.Mutant{ID: "2", FilePath: "a.go"}, Status: mutation.StatusSurvived},
-			},
-			Statistics: report.Statistics{
-				Killed: 1, Survived: 1, Score: 50,
-				MutationTypes: map[string]report.TypeStatistics{"b": {Total: 1}, "a": {Total: 1}, "c": {}},
-			},
-			Timestamp: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
-		}
-	}
-
-	for name, quality := range map[string]*QualityGateResult{
-		"passed":  {Pass: true, MutationScore: 50, Reason: "<ok> & é"},
-		"failed":  {},
-		"noscore": {Pass: true, NoScore: true},
-		"nogate":  nil,
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-
-			dir := t.TempDir()
-			if err := NewReporter(dir, "json").generateJSONReport(summary(), quality); err != nil {
-				t.Fatalf("generateJSONReport: %v", err)
-			}
-
-			data, err := os.ReadFile(filepath.Join(dir, "mutation-report.json"))
-			if err != nil {
-				t.Fatal(err)
-			}
-
-			assertGolden(t, "testdata/json/"+name+".golden", data)
-		})
-	}
-}
 
 func TestGitHubIntegration_sendComment_Bytes(t *testing.T) {
 	t.Parallel()

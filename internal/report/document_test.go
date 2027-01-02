@@ -54,12 +54,12 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 		Statistics: Statistics{Killed: 1, Survived: 1, Score: 50},
 	}
 
-	doc := NewDocument(summary)
-	doc.QualityGatePassed, doc.QualityGateReason = false, "why"
+	gated := *summary
+	gated.Gate = &Gate{Passed: false, Reason: "why"}
 
 	// Written as gomu writes it, and read by another library, which sees what
 	// scripts see.
-	data, err := jsonv2.Marshal(doc, jsonopt.Write)
+	data, err := jsonv2.Marshal(NewDocument(&gated), jsonopt.Write)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func TestNewDocument_TopLevelNumbers(t *testing.T) {
 
 	outside, err := jsonv2.Marshal(NewDocument(summary), jsonopt.Write)
 	if err != nil || strings.Contains(string(outside), "qualityGate") {
-		t.Errorf("a run outside CI mode has no quality gate: %s, %v", outside, err)
+		t.Errorf("a run without a threshold has no quality gate: %s, %v", outside, err)
 	}
 
 	if summary.Files != nil {

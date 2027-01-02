@@ -229,12 +229,17 @@ runs:
           unset GOMU_GITHUB_TOKEN
         fi
 
-        # Pass all settings via CLI flags (no config file needed)
+        # Pinned binaries can still require CI mode for PR comments and reports.
+        ci_mode=()
+        if [[ "$help" == *--ci-mode* ]]; then
+          ci_mode=(--ci-mode)
+        fi
+
         gomu run \
           "${changed_lines[@]}" \
           "${shard[@]}" \
           "${workers[@]}" \
-          --ci-mode \
+          "${ci_mode[@]}" \
           --timeout=${{ inputs.timeout }} \
           --threshold=${{ inputs.threshold }} \
           --incremental=${{ inputs.incremental }} \
@@ -262,19 +267,17 @@ runs:
           echo "⚰️  Killed: $killed_mutants"
           echo "🏃 Survived: $survived_mutants"
           
-          # Threshold check is handled by gomu based on config file settings
-          # Quality gate configuration should be managed in .gomu.yaml
         else
           echo "⚠️ No mutation report found"
         fi
       env:
         SHARD: ${{ inputs.shard }}
         CI_MODE: true
-        GITHUB_PR_NUMBER: ${{ github.event.number }}
+        GITHUB_PR_NUMBER: ${{ inputs.comment-pr == 'true' && github.event.pull_request.number || '' }}
         GITHUB_BASE_REF: ${{ github.event.pull_request.base.ref || 'main' }}
         GITHUB_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
         # Not GITHUB_TOKEN: the tests gomu runs would get it.
-        GOMU_GITHUB_TOKEN: ${{ github.token }}
+        GOMU_GITHUB_TOKEN: ${{ inputs.comment-pr == 'true' && github.token || '' }}
         GITHUB_REPOSITORY: ${{ github.repository }}
     
     # Also after a run that failed the gate, was cancelled or hit the time limit:

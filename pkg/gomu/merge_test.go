@@ -173,7 +173,7 @@ func TestMerge_NoMutants(t *testing.T) {
 			reports := t.TempDir()
 			writeParts(t, reports, nil, [][]int{{}, {}}, tt.describe)
 
-			out, err := mergeParts(t, reports, &MergeOptions{Output: formatJSON, CIMode: true, Threshold: 80, FailOnGate: true})
+			out, err := mergeParts(t, reports, &MergeOptions{Output: formatJSON, ThresholdSet: true, Threshold: 80, FailOnGate: true})
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("error = %v, want %v\n%s", err, tt.wantErr, out)
 			}
@@ -183,7 +183,7 @@ func TestMerge_NoMutants(t *testing.T) {
 			}
 
 			if got := strings.Contains(out, "Quality Gate: SKIPPED"); tt.wantGate && !got {
-				t.Errorf("the CI workflow did not run:\n%s", out)
+				t.Errorf("the gate skip was not reported:\n%s", out)
 			}
 
 			if _, err := os.Stat(shard.ReportName); (err == nil) != tt.wantReport && !tt.wantGate {

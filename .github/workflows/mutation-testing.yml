@@ -83,7 +83,15 @@ jobs:
         path: ${{ runner.temp }}/parts
 
     - name: Merge the parts and check the threshold
-      run: '"$RUNNER_TEMP/bin/gomu" merge --ci-mode --threshold 39 --output json "$RUNNER_TEMP/parts"'  # Current baseline 39.5%
+      run: |
+        gomu="$RUNNER_TEMP/bin/gomu"
+        help=$("$gomu" merge --help)
+        ci_mode=()
+        if [[ "$help" == *--ci-mode* ]]; then
+          ci_mode=(--ci-mode)
+        fi
+        # Current baseline is 39.5%.
+        "$gomu" merge "${ci_mode[@]}" --threshold 39 --output json "$RUNNER_TEMP/parts"
       env:
         CI_MODE: true
         GITHUB_PR_NUMBER: ${{ github.event.number }}

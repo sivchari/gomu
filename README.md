@@ -66,7 +66,7 @@ Remove `--all-mutants` and `--select-tests` from existing commands and CI, then 
 
 2. **Run in CI environment:**
 ```bash
-gomu run --ci-mode
+gomu run --threshold 80 --output json
 ```
 
 3. **Run on specific packages:**
@@ -137,8 +137,7 @@ changes count, and a base that cannot be used is an error.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--ci-mode` | `false` | Enable CI mode with quality gates and GitHub integration |
-| `--threshold` | `80.0` | Minimum mutation score, 0-100. Enforced when the flag is given; the default of 80 is enforced only with `--ci-mode` |
+| `--threshold` | unset | Minimum mutation score, 0-100. The quality gate runs only when the flag is given |
 | `--workers` | one per CPU | Maximum number of packages processed in parallel. The default also allows for 1 GiB of memory per worker |
 | `--timeout` | `600` | Seconds the tests of a package may take without a mutant; pass more if they need longer. For a mutant it is only an upper bound: a package's mutants are given ten times as long as its tests take on the original code (at least 2s), so a mutant that hangs does not wait for it |
 | `--engine` | `schemata` | How mutants are built and run: `schemata` (build each package once, switch mutants on at run time) or `overlay` (build one program per mutant with `go test -overlay`) |
@@ -181,7 +180,7 @@ gomu run
 gomu run --threshold 85.0
 
 # Run in CI mode with HTML output
-gomu run --ci-mode --output html
+gomu run --threshold 80 --output html
 
 # Run with more workers and longer timeout
 gomu run --workers 8 --timeout 1200
@@ -204,7 +203,7 @@ that a small change is not held responsible for survivors elsewhere in the file:
 ```bash
 gomu run --changed-lines                      # what you changed since the default branch
 gomu run ./pkg/... --changed-lines --dry-run  # which mutants that selects
-gomu run --changed-lines --base-sha "$BASE_SHA" --ci-mode --threshold 85  # in CI
+gomu run --changed-lines --base-sha "$BASE_SHA" --threshold 85
 ```
 
 The lines are counted from the same base as the files of any other run (see
@@ -532,22 +531,22 @@ time.
 
 ### The pull request comment and the report
 
-In CI mode on a pull request, gomu keeps one comment and updates it on every push. It lists the mutants the tests did
+On a configured pull request, gomu keeps one comment and updates it on every push. It lists the mutants the tests did
 not catch: the survivors by file, each with a link to its line at the head commit, what the mutant changes and its ID,
 conditions first and changed strings last; then the lines no test runs. A list too long for a GitHub comment is cut
 from the end, and the comment says how many are left out.
 
-In CI mode `mutation-report.json` is written for `--output` `json`, `html` and `text`. It is the report of
-`--output json` (with the verdict of each mutant under `results`, and `mutationScore`, `survivedMutants` and the other
-totals at the top) plus `qualityGatePassed` and `qualityGateReason`.
+With `--threshold`, the JSON report includes `qualityGatePassed` and `qualityGateReason`. With `--output html` or
+`--output text`, a requested threshold also writes `mutation-report.json` beside the chosen report.
 
-The comment is posted when `CI_MODE=true`, `GITHUB_PR_NUMBER`, `GITHUB_REPOSITORY` and a token are set. The action
-sets them. When you run `gomu run --ci-mode` or `gomu merge --ci-mode` yourself, pass the token in `GOMU_GITHUB_TOKEN`:
+The comment is posted when `GOMU_GITHUB_TOKEN`, `GITHUB_REPOSITORY` and a positive `GITHUB_PR_NUMBER` are set. The
+action supplies them for pull requests when `comment-pr` is enabled. You can also set them for `gomu run` or
+`gomu merge`:
 
 - gomu removes `GOMU_GITHUB_TOKEN` from its environment as it starts, so the tests it runs, and the mutants in them,
   do not get it. This keeps a test from using it by accident; it is not a sandbox against code that goes looking for it.
-- `GITHUB_TOKEN` is used when `GOMU_GITHUB_TOKEN` is not set. It stays visible to the tests, as with `go test`.
-- gomu v0.3.0 and older read only `GITHUB_TOKEN`.
+- `GITHUB_TOKEN` stays visible to the tests, as with `go test`. Current gomu versions require the dedicated token to post.
+- The action uses `GITHUB_TOKEN` for pinned gomu versions that only support that variable.
 
 ### Splitting a run over machines
 
@@ -563,7 +562,7 @@ gomu merge reports/      # every mutation-report.json in and below reports/
   a package with fewer than 40 mutants stays in one part, since every part that has some of a package has to build it
   and run its tests once.
 - A part writes `mutation-report.json` whatever `--output` says. It does not enforce the threshold or comment on the
-  pull request: `gomu merge` does both, with `--threshold`, `--fail-on-gate`, `--ci-mode` and `--output` as `gomu run`
+  pull request. `gomu merge` uses `--threshold`, `--fail-on-gate`, `--output` and the pull request environment as `gomu run`
   has them.
 - `gomu merge` fails (exit 2) unless every part is there exactly once and all of them ran the same mutants of the same
   code with the same gomu, Go toolchain and options. Tests that write into `testdata` make the code differ between
@@ -615,9 +614,8 @@ jobs:
         with:
           pattern: mutation-report-shard-*
           path: ${{ runner.temp }}/parts
-      - run: gomu merge --ci-mode --threshold 80 --output json "$RUNNER_TEMP/parts"
+      - run: gomu merge --threshold 80 --output json "$RUNNER_TEMP/parts"
         env:
-          CI_MODE: true
           GITHUB_PR_NUMBER: ${{ github.event.number }}
           GOMU_GITHUB_TOKEN: ${{ github.token }} # GITHUB_TOKEN for gomu v0.3.0 and older
       - uses: actions/upload-artifact@v4
@@ -637,9 +635,9 @@ The parts and the merge need the same gomu: `latest` can change between them, so
 
 ### Quality Gates
 
-Quality gates automatically fail the build (exit code 1) when mutation score falls below threshold. A threshold given
-with `--threshold` is enforced with or without `--ci-mode`. Without the flag, only `--ci-mode` enforces the default of
-80%, so that a first `gomu run` does not fail:
+Pass `--threshold` to enforce a minimum mutation score. A score below the threshold exits with code 1. By default
+`gomu run` reports the score, and the GitHub Action passes an explicit threshold of 80%.
+Replace the old `--ci-mode` flag in scripts with `--threshold 80` to keep its previous gate.
 
 - Mutation score = (killed + timed out) / (total - not viable - errors); `NOT_VIABLE` and `ERROR` mutants never exercised the tests, so they are excluded; `NOT_COVERED` mutants (no test runs the code) stay in, as survivors do
 - Configurable minimum mutation score via `--threshold`
@@ -652,7 +650,6 @@ with `--threshold` is enforced with or without `--ci-mode`. Without the flag, on
 ```
 Running mutation testing with the following settings:
   Packages: ./...
-  CI Mode: true
   Workers: 4
   Timeout: 600 seconds
   Output: json

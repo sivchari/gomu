@@ -202,9 +202,9 @@ func TestRun_PackagesThatDoNotPassFailTheRun(t *testing.T) {
 			want:  []string{"./bad: tests fail", "broken before any mutation"},
 		},
 		{
-			name:  "failing test in ci mode",
+			name:  "failing test with a reporting-only gate",
 			files: map[string]string{"bad/bad.go": badSource, "bad/bad_test.go": badTest},
-			args:  []string{"--ci-mode", "--threshold=0", "--fail-on-gate=false"},
+			args:  []string{"--threshold=0", "--fail-on-gate=false"},
 			want:  []string{"./bad: tests fail", "broken before any mutation", "Quality Gate: FAILED"},
 		},
 		{
@@ -270,7 +270,7 @@ func TestRun_PackagesThatDoNotPassFailTheRun(t *testing.T) {
 // A run whose results are all taken over from the last one must still find out
 // that the tests do not pass any more.
 func TestRun_ReusedResultsDoNotHideFailingTests(t *testing.T) {
-	for _, args := range [][]string{nil, {"--ci-mode"}} {
+	for _, args := range [][]string{nil, {"--threshold=80"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			dir := writeModule(t, map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest})
 
@@ -349,7 +349,7 @@ func TestRun_Threshold(t *testing.T) {
 		want []string
 	}{
 		{name: "default is not enforced", code: 0},
-		{name: "default is enforced in ci mode", args: []string{"--ci-mode"}, code: exitMutantsRemain, want: []string{"threshold of 80.0%"}},
+		{name: "action threshold is explicit", args: []string{"--threshold=80"}, code: exitMutantsRemain, want: []string{"threshold of 80.0%"}},
 		{name: "explicit", args: []string{"--threshold=99"}, code: exitMutantsRemain, want: []string{"Quality Gate: FAILED", "threshold of 99.0%"}},
 		{name: "explicit, met", args: []string{"--threshold=0"}, code: 0, want: []string{"Quality Gate: PASSED"}},
 		{name: "explicit, not failing on it", args: []string{"--threshold=99", "--fail-on-gate=false"}, code: 0, want: []string{"Quality Gate: FAILED"}},
@@ -376,6 +376,7 @@ func TestRun_RejectsInvalidFlags(t *testing.T) {
 		{"--threshold=-1", []string{"--threshold", "between 0 and 100"}},
 		{"--threshold=101", []string{"--threshold", "between 0 and 100"}},
 		{"--threshold=NaN", []string{"--threshold", "between 0 and 100"}},
+		{"--ci-mode", []string{"unknown flag: --ci-mode"}},
 		{"--verify=1", []string{"unknown flag: --verify"}},
 		{"--select-tests=false", []string{"unknown flag: --select-tests"}},
 		{"--no-such-flag", []string{"--no-such-flag"}},
@@ -409,9 +410,9 @@ func TestRun_NothingTestedHasNoScore(t *testing.T) {
 			code:  exitFailure,
 		},
 		{
-			name:  "every mutant is an error in ci mode",
+			name:  "every mutant is an error with a reporting-only gate",
 			files: map[string]string{"good/good.go": goodSource, "good/good_test.go": goodTest},
-			args:  []string{"--ci-mode", "--fail-on-gate=false", "--", "-run", "^TestNothing$"},
+			args:  []string{"--threshold=80", "--fail-on-gate=false", "--", "-run", "^TestNothing$"},
 			code:  exitFailure,
 		},
 		{
@@ -427,9 +428,8 @@ func TestRun_NothingTestedHasNoScore(t *testing.T) {
 			code:  0,
 		},
 		{
-			name:  "no mutant in ci mode",
+			name:  "no mutant without a gate",
 			files: map[string]string{"good/good.go": "package good\n\ntype T struct{}\n"},
-			args:  []string{"--ci-mode"},
 			code:  0,
 		},
 	}
