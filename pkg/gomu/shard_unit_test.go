@@ -421,6 +421,7 @@ func TestStorePackage_AndSaveBeforeVerdicts(t *testing.T) {
 				if method == "saveBeforeVerdicts" {
 					if !tt.partial {
 						engine.store.Put([]results.Entry{stored("staged", "q/b.go", mutation.StatusKilled)})
+
 						want = append(slices.Clone(want), "staged at 1")
 					}
 
