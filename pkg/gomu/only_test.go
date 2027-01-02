@@ -75,8 +75,7 @@ func TestRunOnly_AfterAFullRun(t *testing.T) {
 	}{
 		{"survivors lists the survivor", checkSurvivorsListsTheSurvivor},
 		{"kills the mutant once a test catches it", checkOnlyKillsOnceCaught},
-		{"reports a survivor, fails with ErrMutantsRemain and keeps the hashes", checkOnlyReportsASurvivor},
-		{"runs several mutants and names each result", checkOnlyRunsSeveral},
+		{"reports each of several mutants and keeps the hashes", checkOnlyRunsSeveral},
 		{"succeeds when all are killed", checkOnlyAllKilled},
 		{"rejects an unknown ID", checkOnlyRejectsAnUnknownID},
 		{"rejects a mutant that no longer exists", checkOnlyRejectsAGoneMutant},
@@ -137,35 +136,6 @@ func checkOnlyKillsOnceCaught(t *testing.T, project string, ran agentRun) {
 	requireVerdictDependencies(t, project, survivor)
 }
 
-func checkOnlyReportsASurvivor(t *testing.T, project string, ran agentRun) {
-	t.Helper()
-
-	survivor := ran.survivor
-
-	out, err := runOnly(t, project, survivor.ID)
-	if !errors.Is(err, ErrMutantsRemain) {
-		t.Fatalf("err = %v, want ErrMutantsRemain", err)
-	}
-
-	if !strings.Contains(out, survivor.ID+" SURVIVED") {
-		t.Errorf("output lacks the SURVIVED line:\n%s", out)
-	}
-
-	if strings.Contains(out, "Processing") || strings.Contains(out, "Engine:") {
-		t.Errorf("the output carries the chatter of a full run:\n%s", out)
-	}
-
-	for _, e := range storedEntries(t, project) {
-		if e.InputHash == "" {
-			t.Errorf("%s has no input hash", e.ID)
-		}
-	}
-
-	if _, err := os.Stat(filepath.Join(project, results.Dir, results.FileName)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func checkOnlyRunsSeveral(t *testing.T, project string, ran agentRun) {
 	t.Helper()
 
@@ -185,6 +155,20 @@ func checkOnlyRunsSeveral(t *testing.T, project string, ran agentRun) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
+	}
+
+	if strings.Contains(out, "Processing") || strings.Contains(out, "Engine:") {
+		t.Errorf("the output carries the chatter of a full run:\n%s", out)
+	}
+
+	for _, e := range storedEntries(t, project) {
+		if e.InputHash == "" {
+			t.Errorf("%s has no input hash", e.ID)
+		}
+	}
+
+	if _, err := os.Stat(filepath.Join(project, results.Dir, results.FileName)); err != nil {
+		t.Fatal(err)
 	}
 }
 
