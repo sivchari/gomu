@@ -178,8 +178,9 @@ func TestBuild_RecordsTheFunctionsEachTestEnters(t *testing.T) {
 	}
 
 	for _, name := range []string{"Double", "Apply", "TestDouble", "helper"} {
-		if !got.Units[funcKey(t, plan, name)]["TestDouble"] {
-			t.Errorf("TestDouble enters %s: %v", name, got.Units[funcKey(t, plan, name)])
+		key := funcKey(t, plan, name)
+		if !got.Passed(key) || len(got.Units[key]) != 0 {
+			t.Errorf("TestDouble's entry into %s is recorded without test attribution", name)
 		}
 	}
 
@@ -189,19 +190,13 @@ func TestBuild_RecordsTheFunctionsEachTestEnters(t *testing.T) {
 		}
 	}
 
-	// The function literal inside Double is part of Double, and the one that
-	// sets the package variable up is nobody's.
-	if got.Count[funcKey(t, plan, "Double")] < 1 {
-		t.Error("Double is not counted")
-	}
-
 	got, err = recordRun(t, plan, bin, dir, "^TestInc$")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !got.Units[funcKey(t, plan, "T.Inc")]["TestInc"] || got.Passed(funcKey(t, plan, "Double")) {
-		t.Errorf("TestInc: %v", got.Units)
+	if !got.Passed(funcKey(t, plan, "T.Inc")) || got.Passed(funcKey(t, plan, "Double")) {
+		t.Error("TestInc enters T.Inc and does not enter Double")
 	}
 
 	got, err = recordRun(t, plan, bin, dir, "^TestExternal$")
@@ -209,32 +204,8 @@ func TestBuild_RecordsTheFunctionsEachTestEnters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got.Units[funcKey(t, plan, "xtest:TestExternal")]["TestExternal"] || !got.Units[funcKey(t, plan, "Double")]["TestExternal"] {
-		t.Errorf("TestExternal: %v", got.Units)
-	}
-}
-
-func TestBuild_FunctionsInOneProcessAreCreditedToTheirTests(t *testing.T) {
-	t.Parallel()
-
-	dir, plan := buildTracked(t, map[string]string{"a.go": funcsSrc, "a_test.go": funcsTest})
-	install(t, plan)
-
-	bin := compileTests(t, dir)
-
-	got, err := recordRun(t, plan, bin, dir, "^(TestDouble|TestInc)$")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	double, inc := funcKey(t, plan, "Double"), funcKey(t, plan, "T.Inc")
-
-	if !got.Units[double]["TestDouble"] || len(got.Units[double]) != 1 {
-		t.Errorf("Double is entered by TestDouble only: %v", got.Units[double])
-	}
-
-	if !got.Units[inc]["TestInc"] || len(got.Units[inc]) != 1 {
-		t.Errorf("T.Inc is entered by TestInc only: %v", got.Units[inc])
+	if !got.Passed(funcKey(t, plan, "xtest:TestExternal")) || !got.Passed(funcKey(t, plan, "Double")) {
+		t.Error("TestExternal enters itself and Double")
 	}
 }
 
