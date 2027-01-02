@@ -927,13 +927,7 @@ func (e *Engine) processFiles(ctx context.Context, files []string, opts *RunOpti
 
 	done()
 
-	// Saved before any verdict: it says which mutant set the verdicts that
-	// follow are of, should the run not get to save again.
-	if e.store != nil && !plan.partial {
-		e.saveStore(opts.Verbose)
-	}
-
-	e.refreshReused(plan, root, opts.Verbose)
+	e.saveBeforeVerdicts(plan, root, opts.Verbose)
 
 	if plan.reused > 0 && len(opts.Only) == 0 {
 		e.progress.print(func() { fmt.Fprintln(e.stdout(), reuseSummary(plan.reused, len(mutants))) })

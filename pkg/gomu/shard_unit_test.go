@@ -371,7 +371,7 @@ func TestNoFilesPart(t *testing.T) {
 
 // Only a run of whole files may drop what is stored for their mutants: a part,
 // like any run of some of them, adds to it.
-func TestStorePackage_AndRefreshReused(t *testing.T) {
+func TestStorePackage_AndSaveBeforeVerdicts(t *testing.T) {
 	const (
 		kept  = "m1 at 1"
 		moved = "m1 at 9"
@@ -383,7 +383,7 @@ func TestStorePackage_AndRefreshReused(t *testing.T) {
 		pending          int
 		unhashed         bool
 		// refreshed and stored are what the store on disk holds after
-		// refreshReused and after storePackage.
+		// saveBeforeVerdicts and after storePackage.
 		refreshed, stored []string
 	}{
 		"whole":         {refreshed: []string{moved}, stored: []string{moved}},
@@ -394,7 +394,7 @@ func TestStorePackage_AndRefreshReused(t *testing.T) {
 	}
 
 	for name, tt := range tests {
-		for _, method := range []string{"refreshReused", "storePackage"} {
+		for _, method := range []string{"saveBeforeVerdicts", "storePackage"} {
 			t.Run(name+"/"+method, func(t *testing.T) {
 				root := unitModule(t)
 				putStore(t, root, stored("m1", "p/a.go", mutation.StatusKilled), stored("other", "p/a.go", mutation.StatusKilled))
@@ -418,8 +418,13 @@ func TestStorePackage_AndRefreshReused(t *testing.T) {
 
 				want := tt.refreshed
 
-				if method == "refreshReused" {
-					engine.refreshReused(plan, root, false)
+				if method == "saveBeforeVerdicts" {
+					if !tt.partial {
+						engine.store.Put([]results.Entry{stored("staged", "q/b.go", mutation.StatusKilled)})
+						want = append(slices.Clone(want), "staged at 1")
+					}
+
+					engine.saveBeforeVerdicts(plan, root, false)
 				} else {
 					want = tt.stored
 
@@ -447,8 +452,8 @@ func TestStorePackage_AndRefreshReused(t *testing.T) {
 
 	// Without a store there is nothing to do.
 	engine := &Engine{}
-	engine.refreshReused(&reusePlan{packages: []*packageRun{{inputs: sampleInputs()}}}, "", false)
-	engine.refreshReused(&reusePlan{packages: []*packageRun{{inputs: sampleInputs()}}, partial: true}, "", false)
+	engine.saveBeforeVerdicts(&reusePlan{packages: []*packageRun{{inputs: sampleInputs()}}}, "", false)
+	engine.saveBeforeVerdicts(&reusePlan{packages: []*packageRun{{inputs: sampleInputs()}}, partial: true}, "", false)
 	engine.storePackage(&packageRun{inputs: sampleInputs()}, &reusePlan{}, "", false)
 }
 
