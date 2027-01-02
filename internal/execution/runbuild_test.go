@@ -171,13 +171,13 @@ import "testing"
 
 func TestLoops(t *testing.T) {
 	Less(1, 2)
-	panic("test timed out after 1m0s")
+	select {}
 }
 `
 
 	bc, mutants := module(t, map[string]string{"a.go": valuesSrc, "a_test.go": test}, "a.go")
 	i := mutantAt(t, mutants, valuesSrc, "func Less", "<", "<=")
-	e := engineFor(t, bc, ModeSchemata)
+	e := engineFor(t, bc, ModeSchemata, "-timeout=100ms")
 
 	got := runBuilt(t, e, mutants[i:i+1])
 

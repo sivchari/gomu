@@ -76,7 +76,7 @@ func TestRunTestBinary_Status(t *testing.T) {
 		output string
 	}{
 		{"success survives", "echo ok", outcomePassed, mutation.StatusSurvived, "ok"},
-		{"timeout", "echo 'panic: test timed out after 30s'; exit 2", outcomeTimedOut, mutation.StatusTimedOut, ""},
+		{"timeout", `printf 'panic: test timed out after 30s\n\ngoroutine 5 [running]:\ntesting.(*M).startAlarm.func1()\n'; exit 2`, outcomeTimedOut, mutation.StatusTimedOut, ""},
 		{"timeout in passing output", "echo 'panic: test timed out after 30s'", outcomePassed, mutation.StatusSurvived, "timed out"},
 		{"timeout in failing output", "echo 'panic: test timed out after 30s'; exit 1", outcomeFailed, mutation.StatusKilled, "timed out"},
 		{"failing test kills", "echo FAIL; exit 1", outcomeFailed, mutation.StatusKilled, "FAIL"},
@@ -173,6 +173,73 @@ func TestExecute_TestTimeout(t *testing.T) {
 				t.Errorf("arguments = %q, want %q", res.Output, tt.want)
 			}
 		})
+	}
+}
+
+func TestExecute_TestTimeoutVerdict(t *testing.T) {
+	t.Parallel()
+
+	const tests = `package m
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestHang(t *testing.T) {
+	fmt.Print("working")
+	select {}
+}
+
+func TestPanic(t *testing.T) {
+	panic("test timed out after 100ms")
+}
+
+func TestNoDeadline(t *testing.T) {
+	if _, ok := t.Deadline(); ok {
+		t.Fatal("-timeout=0 should disable the Go deadline")
+	}
+}
+`
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": tests}, "a.go")
+	e := engineFor(t, bc, ModeOverlay)
+	dir := filepath.Dir(mutants[0].FilePath)
+	ctx := t.Context()
+	bin, res := e.buildTests(ctx, dir, "", t.TempDir(), time.Minute)
+
+	if bin == "" {
+		t.Fatalf("building fixture tests: %s\n%s", res.Error, res.Output)
+	}
+
+	for _, tc := range []struct {
+		name, test, limit string
+		want              mutation.Status
+	}{
+		{"explicit timeout", "TestHang", "100ms", mutation.StatusTimedOut},
+		{"explicit timeout with ordinary panic", "TestPanic", "100ms", mutation.StatusKilled},
+		{"injected timeout with ordinary panic", "TestPanic", "", mutation.StatusKilled},
+		{"disabled timeout", "TestNoDeadline", "0", mutation.StatusSurvived},
+	} {
+		for _, format := range []string{"plain", "json"} {
+			t.Run(tc.name+"/"+format, func(t *testing.T) {
+				args := []string{"-run=^" + tc.test + "$"}
+				if tc.limit != "" {
+					args = append(args, "-timeout="+tc.limit)
+				}
+
+				if format == "json" {
+					args = append(args, "-json")
+				}
+
+				e.SetTestArgs(args)
+
+				got := e.execute(ctx, binaryRun{bin: bin, dir: dir, args: e.testRun().Flags, timeout: 2 * time.Second})
+				if got.Status != tc.want || tc.want == mutation.StatusTimedOut && got.Error != errTimedOut {
+					t.Errorf("status %s (%s), want %s\n%s", got.Status, got.Error, tc.want, got.Output)
+				}
+			})
+		}
 	}
 }
 
