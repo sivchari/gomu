@@ -403,14 +403,10 @@ func (e *Engine) compileTests(ctx context.Context, dir, overlayPath, stage strin
 	return bin, "", err
 }
 
-// boundOverlay returns the overlay that builds the mutant of mutCtx, a mutant
-// of the package in dir, with the watcher that bounds its memory. The compile
-// check keeps the overlay of mutCtx, which holds the mutant alone.
+// boundOverlay adds the memory watcher to the overlay that builds the mutant.
+// The watcher also keeps stderr open when the memory bound is disabled. The
+// compile check keeps the overlay of mutCtx, which holds the mutant alone.
 func (e *Engine) boundOverlay(dir string, mutCtx *MutationContext) (string, error) {
-	if e.memoryBound(dir) <= 0 {
-		return mutCtx.OverlayPath, nil
-	}
-
 	path, staged, err := memoryOverlay(dir, mutCtx.OriginalPath, mutCtx.MutantDir)
 	if err != nil || path == "" {
 		return mutCtx.OverlayPath, err

@@ -63,6 +63,10 @@ import (
 	gomutime "time"
 )
 
+// Keep the original file alive so the runtime can still report a panic on
+// descriptor 2 after a test replaces os.Stderr.
+var gomuStderr = gomuos.Stderr
+
 var _ = gomuWatchMemory()
 
 func gomuWatchMemory() (none struct{}) {
@@ -87,8 +91,7 @@ func gomuWatchMemory() (none struct{}) {
 		gomumetrics.Read(samples)
 
 		if samples[0].Value.Uint64()-samples[1].Value.Uint64() > limit {
-			// Descriptor 2, which a test that replaced os.Stderr does not own.
-			_, _ = gomuos.NewFile(2, "stderr").WriteString("` + memoryMessage + `\n")
+			_, _ = gomuStderr.WriteString("` + memoryMessage + `\n")
 			gomuos.Exit(` + strconv.Itoa(memoryExitCode) + `)
 		}
 
