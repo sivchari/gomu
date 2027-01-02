@@ -116,7 +116,7 @@ func TestHideToken_KeepsTheLastValueSet(t *testing.T) {
 	}
 }
 
-func TestToken_PrefersTheTokenOfGomu(t *testing.T) {
+func TestToken_RequiresTheTokenOfGomu(t *testing.T) {
 	tests := []struct {
 		name   string
 		own    string
@@ -124,7 +124,7 @@ func TestToken_PrefersTheTokenOfGomu(t *testing.T) {
 		want   string
 	}{
 		{name: "its own comes first", own: "for-gomu", shared: "users-own", want: "for-gomu"},
-		{name: "GITHUB_TOKEN without it", shared: "users-own", want: "users-own"},
+		{name: "GITHUB_TOKEN without it", shared: "users-own"},
 		{name: "its own alone", own: "for-gomu", want: "for-gomu"},
 		{name: "neither"},
 	}

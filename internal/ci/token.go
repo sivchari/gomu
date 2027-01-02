@@ -36,12 +36,7 @@ func HideToken() string {
 	return hidden.token
 }
 
-// Token returns the token to call GitHub with: that of TokenEnv, else
-// GITHUB_TOKEN, or "" without either.
+// Token returns the token supplied exclusively for gomu.
 func Token() string {
-	if token := HideToken(); token != "" {
-		return token
-	}
-
-	return os.Getenv("GITHUB_TOKEN")
+	return HideToken()
 }

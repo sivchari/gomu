@@ -1,7 +1,6 @@
 package ci
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -129,6 +128,9 @@ func TestFormatPRComment_ScoreMatchesQualityGate(t *testing.T) {
 
 func TestFormatPRComment_NilQualityResultExcludesNotViable(t *testing.T) {
 	comment := NewGitHubIntegration("token", "owner/repo", 1).formatPRComment(notViableSummary(), nil)
+	if strings.Contains(comment, "Quality Gate:") {
+		t.Errorf("comment has a quality gate without a threshold:\n%s", comment)
+	}
 
 	if !strings.Contains(comment, "**Overall Mutation Score:** 39.7%") {
 		t.Errorf("expected 39.7%% in comment, got:\n%s", comment)
@@ -161,24 +163,6 @@ func TestFormatPRComment_DisplaysRepoRelativePath(t *testing.T) {
 
 	if strings.Contains(comment, wd) || strings.Contains(comment, "...") {
 		t.Errorf("comment must not contain the absolute or truncated path, got:\n%s", comment)
-	}
-}
-
-func TestReporter_ScoreExcludesNotViableWithoutGate(t *testing.T) {
-	summary := notViableSummary()
-	dir := t.TempDir()
-
-	if err := NewReporter(dir, "json").Generate(summary, nil); err != nil {
-		t.Fatalf("json Generate: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(dir, "mutation-report.json"))
-	if err != nil {
-		t.Fatalf("read json report: %v", err)
-	}
-
-	if !strings.Contains(string(data), `"mutationScore": 39.66`) {
-		t.Errorf("json score must exclude not-viable mutants, got:\n%s", data)
 	}
 }
 
@@ -293,7 +277,7 @@ func TestFormatPRComment_ScoreFormulaWithoutFiles(t *testing.T) {
 	}
 }
 
-func TestFormatPRComment_AllErroredScoresZero(t *testing.T) {
+func TestFormatPRComment_AllErroredHasNoScore(t *testing.T) {
 	summary := &report.Summary{
 		TotalMutants: 5,
 		Files: map[string]*report.FileReport{
@@ -304,83 +288,9 @@ func TestFormatPRComment_AllErroredScoresZero(t *testing.T) {
 
 	comment := NewGitHubIntegration("token", "owner/repo", 1).formatPRComment(summary, nil)
 
-	for _, want := range []string{"**Overall Mutation Score:** 0.0%", "Quality Gate: FAILED", "**Errors:** 3"} {
+	for _, want := range []string{"**Overall Mutation Score:** " + report.NoScoreText, "**Errors:** 3"} {
 		if !strings.Contains(comment, want) {
 			t.Errorf("expected %q in comment, got:\n%s", want, comment)
 		}
-	}
-}
-
-func TestReporter_ScoreCountsErrorsAndTimeoutsWithoutGate(t *testing.T) {
-	dir := t.TempDir()
-	summary := errorSummary()
-
-	if err := NewReporter(dir, "json").Generate(summary, nil); err != nil {
-		t.Fatalf("json Generate: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(dir, "mutation-report.json"))
-	if err != nil {
-		t.Fatalf("read json report: %v", err)
-	}
-
-	var got struct {
-		MutationScore float64                       `json:"mutationScore"`
-		Files         map[string]*report.FileReport `json:"files"`
-	}
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("unmarshal json report: %v", err)
-	}
-
-	if want := 10.0 / 14.0 * 100; math.Abs(got.MutationScore-want) > 1e-9 {
-		t.Errorf("json score = %v, want %v", got.MutationScore, want)
-	}
-
-	if f := got.Files["internal/foo.go"]; f == nil || f.Errors != 2 || f.TimedOut != 1 {
-		t.Errorf("json file report must carry errors and timedOut, got %+v", f)
-	}
-}
-
-func TestReporter_ConsoleShowsScoreInputs(t *testing.T) {
-	summary := errorSummary()
-	gate := NewQualityGateEvaluator(true, 70).Evaluate(summary)
-
-	tests := []struct {
-		name string
-		gate *QualityGateResult
-		want []string
-	}{
-		{
-			name: "with quality gate",
-			gate: gate,
-			want: []string{"Quality Gate: PASSED"},
-		},
-		{
-			name: "without quality gate",
-			gate: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf strings.Builder
-
-			writeConsoleReport(&buf, summary, tt.gate)
-
-			want := append([]string{
-				"Mutation Score: 71.4% ((killed + timed out) / (total - not viable - errors))",
-				"Total Mutants: 20",
-				"Killed: 8",
-				"Timed out: 2",
-				"Not viable: 2",
-				"Errors: 4",
-			}, tt.want...)
-
-			for _, w := range want {
-				if !strings.Contains(buf.String(), w) {
-					t.Errorf("console report must contain %q, got:\n%s", w, buf.String())
-				}
-			}
-		})
 	}
 }

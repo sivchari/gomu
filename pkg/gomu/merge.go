@@ -23,13 +23,12 @@ type MergeOptions struct {
 	Threshold    float64
 	ThresholdSet bool
 	FailOnGate   bool
-	CIMode       bool
 	Verbose      bool
 }
 
 // Merge combines the reports of the parts of one run (see RunOptions.ShardCount)
 // and ends like that run would have on one machine: it writes the report,
-// enforces the threshold and, in CI mode, comments on the pull request. Each of
+// enforces a requested threshold and publishes to a configured pull request. Each of
 // paths is a report, or a directory that holds mutation-report.json files.
 //
 // It fails unless every part of one run is there exactly once.
@@ -56,7 +55,6 @@ func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 		Threshold:    opts.Threshold,
 		ThresholdSet: opts.ThresholdSet,
 		FailOnGate:   opts.FailOnGate,
-		CIMode:       opts.CIMode,
 		Verbose:      opts.Verbose,
 		ChangedLines: whole.ChangedLines,
 		TestArgs:     whole.TestArgs,
@@ -85,13 +83,9 @@ func Merge(ctx context.Context, paths []string, opts *MergeOptions) error {
 
 	// Set only where the run has no mutant.
 	if whole.Nothing != "" {
-		fmt.Println(whole.Nothing)
+		printEmptySelection(whole.Nothing, whole.ChangedLines && runOpts.ThresholdSet)
 
-		if !whole.ChangedLines {
-			return nil
-		}
-
-		return engine.handleCIWorkflow(ctx, summary, runOpts)
+		return nil
 	}
 
 	return engine.judge(ctx, summary, &outcome{

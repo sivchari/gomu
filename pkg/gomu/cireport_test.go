@@ -1,9 +1,12 @@
 package gomu
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -46,52 +49,31 @@ func TestDescribeUndetected_Change(t *testing.T) {
 	}
 }
 
-// The HTML report of a run lists every mutant, so CI mode must not replace it,
-// and the action reads mutation-report.json whatever the format of the run,
-// except for the console.
-func TestInitializeCIComponents_ReportFiles(t *testing.T) {
-	for output, wantJSON := range map[string]bool{formatHTML: true, formatConsole: false} {
-		t.Run(output, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			t.Setenv("CI_MODE", "")
-
-			e := &Engine{}
-			e.initializeCIComponents(&RunOptions{CIMode: true, Output: output})
-
-			if err := e.ciReporter.Generate(&report.Summary{}, e.qualityGate); err != nil {
-				t.Fatal(err)
-			}
-
-			if _, err := os.Stat("mutation-report.json"); (err == nil) != wantJSON {
-				t.Errorf("JSON report written = %t, want %t", err == nil, wantJSON)
-			}
-
-			if _, err := os.Stat("mutation-report.html"); err == nil {
-				t.Error("CI mode must not write its own HTML report")
-			}
-		})
-	}
-}
-
-// The comment and mutation-report.json say what each uncaught mutant changes.
-func TestJudge_DescribesForTheReportsThatSayIt(t *testing.T) {
+func TestJudge_ReportFilesAndGate(t *testing.T) {
 	tests := []struct {
-		name string
-		opts RunOptions
-		want string
+		name      string
+		format    string
+		threshold bool
+		fail      bool
+		wantJSON  bool
+		hideHint  bool
 	}{
-		{name: "ci", opts: RunOptions{CIMode: true, Output: formatConsole}, want: "`<` became `<=`."},
-		{name: "json", opts: RunOptions{Output: formatJSON}, want: "`<` became `<=`."},
-		{name: "ci with json, as the action runs", opts: RunOptions{CIMode: true, Output: formatJSON}, want: "`<` became `<=`."},
-		{name: "console", opts: RunOptions{Output: formatConsole}},
+		{name: "console", format: formatConsole, hideHint: true},
+		{name: "console gated", format: formatConsole, threshold: true, fail: true, hideHint: true},
+		{name: "json", format: formatJSON, wantJSON: true},
+		{name: "json gated", format: formatJSON, threshold: true, fail: true, wantJSON: true},
+		{name: "html", format: formatHTML, hideHint: true},
+		{name: "html gated", format: formatHTML, threshold: true, wantJSON: true},
+		{name: "text gated", format: "text", threshold: true, wantJSON: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			t.Setenv("CI_MODE", "")
+			quietCI(t)
+			t.Setenv("CI_MODE", "true")
 
-			reporter, err := report.New(tt.opts.Output)
+			reporter, err := report.New(tt.format)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,87 +83,125 @@ func TestJudge_DescribesForTheReportsThatSayIt(t *testing.T) {
 				Mutant: mutation.Mutant{FilePath: "gone.go", Original: "<", Mutated: "<="},
 			}}
 			e := &Engine{reporter: reporter}
+			summary := &report.Summary{TotalMutants: 1, Results: results}
+			opts := &RunOptions{Output: tt.format, ThresholdSet: tt.threshold, Threshold: 80, FailOnGate: tt.fail}
 
-			// The gate of CI mode fails on a survivor, which is not at issue here.
-			_ = e.judge(t.Context(), &report.Summary{TotalMutants: 1, Results: results},
-				&outcome{results: results, mutants: 1}, &tt.opts, "", time.Now())
+			out := captureStdout(t, func() {
+				err = e.judge(t.Context(), summary, &outcome{results: results, mutants: 1}, opts, "", time.Now())
+			})
 
-			if results[0].Change != tt.want {
-				t.Errorf("Change = %q, want %q", results[0].Change, tt.want)
+			var wantErr error
+			if tt.fail {
+				wantErr = ErrQualityGate
+			}
+
+			if !errors.Is(err, wantErr) {
+				t.Errorf("error = %v, want %v", err, wantErr)
+			}
+
+			wantLines := 0
+			if tt.threshold {
+				wantLines = 1
+			}
+
+			if got := strings.Count(out, "Quality Gate: FAILED"); got != wantLines {
+				t.Errorf("quality gate lines = %d, want %d:\n%s", got, wantLines, out)
+			}
+
+			wantChange := "`<` became `<=`."
+			if tt.hideHint {
+				wantChange = ""
+			}
+
+			if results[0].Change != wantChange {
+				t.Errorf("Change = %q, want %q", results[0].Change, wantChange)
+			}
+
+			for _, format := range []string{formatHTML, "text"} {
+				extension := format
+				if format == "text" {
+					extension = "txt"
+				}
+
+				info, err := os.Stat("mutation-report." + extension)
+				if tt.format == format && (err != nil || info.Size() == 0) {
+					t.Errorf("%s report absent or empty: %v", format, err)
+				} else if tt.format != format && !os.IsNotExist(err) {
+					t.Errorf("unexpected %s report: %v", format, err)
+				}
+			}
+
+			data, err := os.ReadFile("mutation-report.json")
+			if !tt.wantJSON {
+				if !os.IsNotExist(err) {
+					t.Errorf("unexpected JSON report: %v", err)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var doc struct {
+				Score    *float64 `json:"mutationScore"`
+				Gate     *bool    `json:"qualityGatePassed"`
+				Reason   string   `json:"qualityGateReason"`
+				Survived int      `json:"survivedMutants"`
+			}
+			if err := json.Unmarshal(data, &doc); err != nil {
+				t.Fatal(err)
+			}
+
+			if doc.Score == nil || *doc.Score != 0 || doc.Survived != 1 {
+				t.Errorf("report missing score or survived count: %s", data)
+			}
+
+			if tt.threshold {
+				if doc.Gate == nil || *doc.Gate || !strings.Contains(doc.Reason, "threshold of 80.0%") {
+					t.Errorf("report missing failed gate: %s", data)
+				}
+			} else if doc.Gate != nil || doc.Reason != "" {
+				t.Errorf("report has an unrequested gate: %s", data)
 			}
 		})
 	}
 }
 
-// Without the source the comment has no links.
-func TestInitializeGitHubIntegration_SetsTheSource(t *testing.T) {
-	t.Setenv("CI_MODE", "true")
-	t.Setenv("GITHUB_PR_NUMBER", "5")
-	t.Setenv("GOMU_GITHUB_TOKEN", "")
-	t.Setenv("GITHUB_TOKEN", "token")
-	t.Setenv("GITHUB_REPOSITORY", "o/r")
-
-	e := &Engine{}
-	e.initializeGitHubIntegration(&RunOptions{})
-
-	want := ci.NewGitHubIntegration("token", "o/r", 5)
-	want.SetSource(ci.SourceFromEnv("o/r"))
-
-	if !reflect.DeepEqual(e.github, want) {
-		t.Errorf("integration = %+v, want %+v", e.github, want)
-	}
-}
-
-func TestConvertToCISummary_CountsKilledFromResults(t *testing.T) {
-	t.Parallel()
-
-	got := (&Engine{}).convertToCISummary(&report.Summary{
-		TotalMutants: 9, KilledMutants: 9,
-		Results: []mutation.Result{{Status: mutation.StatusKilled}, {Status: mutation.StatusSurvived}},
-	})
-
-	if got.TotalMutants != 2 || got.KilledMutants != 1 || len(got.Results) != 2 {
-		t.Errorf("total, killed, results = %d, %d, %d", got.TotalMutants, got.KilledMutants, len(got.Results))
-	}
-}
-
-func TestInitializeGitHubIntegration_Token(t *testing.T) {
-	// Leaves no token behind for the tests that follow.
+func TestGitHubFromEnv_RequiresDedicatedTokenAndPullRequest(t *testing.T) {
 	t.Cleanup(func() {
-		_ = os.Setenv("GOMU_GITHUB_TOKEN", "")
-
+		_ = os.Setenv(ci.TokenEnv, "")
 		ci.HideToken()
 	})
 
-	tests := []struct {
-		name   string
-		own    string
-		shared string
-		want   string
+	for _, tt := range []struct {
+		name, token, repo, pr string
+		want                  bool
 	}{
-		{name: "its own token comes first", own: "for-gomu", shared: "users-own", want: "for-gomu"},
-		{name: "GITHUB_TOKEN without one", shared: "users-own", want: "users-own"},
-		{name: "its own token alone", own: "for-gomu", want: "for-gomu"},
-	}
-
-	for _, tt := range tests {
+		{name: "dedicated token", token: "for-gomu", repo: "o/r", pr: "5", want: true},
+		{name: "only shared token", repo: "o/r", pr: "5"},
+		{name: "missing repository", token: "for-gomu", pr: "5"},
+		{name: "invalid repository", token: "for-gomu", repo: "o/r/issues", pr: "5"},
+		{name: "missing PR", token: "for-gomu", repo: "o/r"},
+		{name: "invalid PR", token: "for-gomu", repo: "o/r", pr: "0"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("CI_MODE", "true")
-			t.Setenv("GITHUB_PR_NUMBER", "5")
-			t.Setenv("GITHUB_REPOSITORY", "o/r")
-			t.Setenv("GOMU_GITHUB_TOKEN", tt.own)
-			t.Setenv("GITHUB_TOKEN", tt.shared)
+			t.Setenv("CI_MODE", "")
+			t.Setenv("GITHUB_PR_NUMBER", tt.pr)
+			t.Setenv("GITHUB_REPOSITORY", tt.repo)
+			t.Setenv(ci.TokenEnv, tt.token)
+			t.Setenv("GITHUB_TOKEN", "users-own")
 
-			want := ci.NewGitHubIntegration(tt.want, "o/r", 5)
-			want.SetSource(ci.SourceFromEnv("o/r"))
+			var want *ci.GitHubIntegration
+			if tt.want {
+				want = ci.NewGitHubIntegration(tt.token, tt.repo, 5)
+				want.SetSource(ci.SourceFromEnv(tt.repo))
+			}
 
-			// A process may run gomu more than once.
 			for run := 1; run <= 2; run++ {
-				e := &Engine{}
-				e.initializeGitHubIntegration(&RunOptions{})
-
-				if !reflect.DeepEqual(e.github, want) {
-					t.Errorf("run %d does not use %q", run, tt.want)
+				if got := ci.GitHubFromEnv(); !reflect.DeepEqual(got, want) {
+					t.Errorf("run %d: integration present = %t, want %t", run, got != nil, want != nil)
 				}
 			}
 		})

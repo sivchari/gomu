@@ -43,6 +43,25 @@ func NewGitHubIntegration(token, repository string, prNumber int) *GitHubIntegra
 	}
 }
 
+var repositoryName = regexp.MustCompile(`^[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+$`)
+
+// GitHubFromEnv returns the pull request to publish to when gomu has a dedicated token.
+func GitHubFromEnv() *GitHubIntegration {
+	token := Token()
+	config := LoadConfigFromEnv()
+	repo := config.Repository
+	_, name, _ := strings.Cut(repo, "/")
+
+	if token == "" || config.PRNumber <= 0 || !repositoryName.MatchString(repo) || name == "." || name == ".." {
+		return nil
+	}
+
+	github := NewGitHubIntegration(token, repo, config.PRNumber)
+	github.SetSource(SourceFromEnv(repo))
+
+	return github
+}
+
 // SetSource sets where the links of the comment point.
 func (g *GitHubIntegration) SetSource(source Source) {
 	g.source = source
@@ -327,41 +346,30 @@ func (g *GitHubIntegration) formatPRComment(summary *report.Summary, qualityResu
 		actualTimedOut = summary.Statistics.TimedOut
 	}
 
-	// Handle nil quality result
-	var mutationScore float64
-
-	var passed bool
-
-	var reason string
+	mutationScore := report.MutationScore(report.ScoreInput{
+		Killed:    actualKilledMutants,
+		TimedOut:  actualTimedOut,
+		Total:     actualTotalMutants,
+		NotViable: actualNotViable,
+		Errors:    actualErrors,
+	})
+	noScore := actualTotalMutants <= actualNotViable+actualErrors
 
 	if qualityResult != nil {
-		// Use the quality result's pass/fail decision and reason
-		passed = qualityResult.Pass
-		reason = qualityResult.Reason
-		// The gate's own score keeps the comment consistent with its verdict.
-		mutationScore = qualityResult.MutationScore
-	} else if actualTotalMutants > 0 {
-		mutationScore = report.MutationScore(report.ScoreInput{
-			Killed:    actualKilledMutants,
-			TimedOut:  actualTimedOut,
-			Total:     actualTotalMutants,
-			NotViable: actualNotViable,
-			Errors:    actualErrors,
-		})
-		passed = mutationScore >= 80.0 // Default threshold
-		reason = noQualityGateMessage
+		mutationScore, noScore = qualityResult.MutationScore, qualityResult.NoScore
+
+		switch {
+		case qualityResult.Pass && qualityResult.NoScore:
+			buf.WriteString("**Quality Gate: SKIPPED**\n\n")
+		case qualityResult.Pass:
+			buf.WriteString("✅ **Quality Gate: PASSED**\n\n")
+		default:
+			buf.WriteString("❌ **Quality Gate: FAILED**\n\n")
+			fmt.Fprintf(&buf, "**Failure Reason:** %s\n\n", qualityResult.Reason)
+		}
 	}
 
-	// Quality gate status
-	if passed {
-		buf.WriteString("✅ **Quality Gate: PASSED**\n\n")
-	} else {
-		buf.WriteString("❌ **Quality Gate: FAILED**\n\n")
-		fmt.Fprintf(&buf, "**Failure Reason:** %s\n\n", reason)
-	}
-
-	// Summary
-	if qualityResult != nil && qualityResult.NoScore {
+	if noScore {
 		fmt.Fprintf(&buf, "**Overall Mutation Score:** %s\n", report.NoScoreText)
 	} else {
 		fmt.Fprintf(&buf, "**Overall Mutation Score:** %.1f%% (%s)\n", mutationScore, report.ScoreFormula)
@@ -440,7 +448,7 @@ func filesTable(files []*report.FileReport) string {
 	for _, f := range rows {
 		fmt.Fprintf(&buf, "| %s | %s | %d | %d | %d | %d | %d | %d | %d |\n",
 			tableCell(displayPath(f.FilePath)),
-			fileScoreText(f, f.MutationScore),
+			fileScoreText(f),
 			f.TotalMutants,
 			f.KilledMutants,
 			f.TimedOut,
@@ -462,6 +470,15 @@ func filesTable(files []*report.FileReport) string {
 	buf.WriteString("\n")
 
 	return buf.String()
+}
+
+// fileScoreText formats a file's score when it has a tested mutant.
+func fileScoreText(file *report.FileReport) string {
+	if file.TotalMutants > 0 && file.Errors+file.NotViable == file.TotalMutants {
+		return "n/a"
+	}
+
+	return fmt.Sprintf("%.1f%%", file.MutationScore)
 }
 
 var plainPath = regexp.MustCompile(`^[\w./\\-]+$`)

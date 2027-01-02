@@ -241,7 +241,7 @@ func runOnePart(t *testing.T, i, count, total int) map[string]string {
 
 	opts := shardOptions(i, count)
 	opts.Fresh = true
-	opts.CIMode = i%2 == 0
+	opts.ThresholdSet = i%2 == 0
 
 	out, err := runShard(t, opts)
 	if err != nil {
@@ -276,6 +276,20 @@ func checkMerge(t *testing.T, reports string, whole *report.Summary) {
 
 	merged := readReport(t)
 	want, got := verdicts(t, whole), verdicts(t, merged)
+
+	data, err := os.ReadFile(shard.ReportName)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var doc report.Document
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+
+	if doc.QualityGatePassed == nil || *doc.QualityGatePassed || !strings.Contains(doc.QualityGateReason, "threshold of 100.0%") {
+		t.Errorf("merged report has no failed gate: %s", doc.QualityGateReason)
+	}
 
 	if !maps.Equal(got, want) {
 		t.Errorf("merged verdicts differ from those of the whole run:\n got %v\nwant %v", got, want)
@@ -333,7 +347,7 @@ func TestRun_ShardsOfNothing(t *testing.T) {
 	var err error
 
 	out := captureStdout(t, func() {
-		err = Merge(t.Context(), []string{reports}, &MergeOptions{Threshold: 100, ThresholdSet: true, FailOnGate: true, CIMode: true})
+		err = Merge(t.Context(), []string{reports}, &MergeOptions{Threshold: 100, ThresholdSet: true, FailOnGate: true})
 	})
 	if err != nil || !strings.Contains(out, noChangedLineMutants) {
 		t.Errorf("merge: %v\n%s", err, out)

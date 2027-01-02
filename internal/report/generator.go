@@ -42,6 +42,14 @@ type Summary struct {
 	// Part is set in the report of one part of a split run, whose file names
 	// are relative to the module root.
 	Part *Part `json:"part,omitempty"`
+	// Gate is present when the caller requested a score threshold.
+	Gate *Gate `json:"-"`
+}
+
+// Gate is the verdict and explanation of a requested score threshold.
+type Gate struct {
+	Passed bool
+	Reason string
 }
 
 // PackageFailure is a package whose tests do not pass without any mutation, so
@@ -185,26 +193,39 @@ const gomuVersion = "0.1.0"
 
 // Generate creates and outputs the mutation testing report.
 func (g *Generator) Generate(summary *Summary) error {
-	// Calculate statistics
+	g.Prepare(summary)
+
+	return g.Write(summary, false)
+}
+
+// Prepare counts the results before the threshold is evaluated.
+func (g *Generator) Prepare(summary *Summary) {
 	summary.Statistics = g.calculateStatistics(summary.Results)
 	summary.KilledMutants = summary.Statistics.Killed
 	summary.Timestamp = time.Now()
 	summary.Version = gomuVersion
+}
 
-	// Generate only the requested format
+// Write writes the prepared summary in the requested format and optionally in JSON.
+func (g *Generator) Write(summary *Summary, companionJSON bool) error {
+	var err error
+
 	switch g.outputFormat {
 	case "json":
 		return g.generateJSON(summary)
 	case "html":
-		return g.generateHTML(summary)
+		err = g.generateHTML(summary)
 	case "text":
-		return g.generateText(summary)
-	case "console":
-		return g.generateConsole(summary)
+		err = g.generateText(summary)
 	default:
-		// Default to console for unknown formats
-		return g.generateConsole(summary)
+		fmt.Print(consoleSummary(summary))
 	}
+
+	if err == nil && companionJSON {
+		return g.generateJSON(summary)
+	}
+
+	return err
 }
 
 func (g *Generator) calculateStatistics(results []mutation.Result) Statistics {
@@ -1329,12 +1350,6 @@ const htmlTemplate = `<!DOCTYPE html>
     </div>
 </body>
 </html>`
-
-func (g *Generator) generateConsole(summary *Summary) error {
-	fmt.Print(consoleSummary(summary))
-
-	return nil
-}
 
 // consoleSummary is the report of a run for its reader at the terminal: the
 // score first, then only the counts that are not zero.

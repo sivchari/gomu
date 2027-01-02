@@ -204,19 +204,6 @@ func printGate(w io.Writer, gate *ci.QualityGateResult) {
 	}
 }
 
-// enforceThreshold holds a run outside CI mode to the threshold the caller
-// chose, if any.
-func enforceThreshold(w io.Writer, summary *report.Summary, opts *RunOptions) error {
-	if !opts.ThresholdSet {
-		return nil
-	}
-
-	gate := ci.NewQualityGateEvaluator(true, opts.Threshold).Evaluate(summary)
-	printGate(w, gate)
-
-	return gateError(gate, opts)
-}
-
 // gateError is the error of a run judged by gate, which is nil when there is no
 // gate.
 func gateError(gate *ci.QualityGateResult, opts *RunOptions) error {

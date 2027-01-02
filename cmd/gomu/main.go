@@ -109,9 +109,8 @@ their results in .gomu/. The exit code is 0 if all of them were killed, 1 if at
 least one was not, and 2 if they could not be run (unknown ID, no stored
 results, code that changed since, tests that do not pass).
 
-With --ci-mode on a pull request, the comment is posted with the token in
-GOMU_GITHUB_TOKEN, else in GITHUB_TOKEN. The tests gomu runs do not get
-GOMU_GITHUB_TOKEN, but do get a GITHUB_TOKEN that is set.
+Gomu posts a pull request comment when GOMU_GITHUB_TOKEN, GITHUB_REPOSITORY
+and GITHUB_PR_NUMBER are set. The tests gomu runs do not get GOMU_GITHUB_TOKEN.
 
 To split a run over several machines, give each one part, and combine the
 reports with "gomu merge":
@@ -140,8 +139,7 @@ one program per mutant.`,
 
 	cmd.Flags().BoolP("list", "l", false, "list supported mutators and exit")
 	cmd.Flags().Bool("dry-run", false, "show which mutations would run per file, without executing them")
-	cmd.Flags().Bool("ci-mode", false, "enable CI mode with quality gates and reporting")
-	cmd.Flags().Float64("threshold", 80.0, "minimum mutation score, from 0 to 100; enforced when set, and with --ci-mode also at its default")
+	cmd.Flags().Float64("threshold", 0, "enforce the given minimum mutation score, from 0 to 100")
 	cmd.Flags().String("output", "console", "output format: console, json, html or text")
 	cmd.Flags().Bool("fail-on-gate", true, "fail build when quality gate is not met")
 	cmd.Flags().Int("workers", execution.DefaultWorkers(), "number of parallel workers, at least 1; the default is one per CPU that memory holds at 1 GiB each")
@@ -274,7 +272,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 
 	// Read CLI flags
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
-	ciMode, _ := cmd.Flags().GetBool("ci-mode")
 	workers, _ := cmd.Flags().GetInt("workers")
 	timeout, _ := cmd.Flags().GetInt("timeout")
 	output, _ := cmd.Flags().GetString("output")
@@ -292,7 +289,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 	if verbose {
 		fmt.Printf("Running mutation testing with the following settings:\n")
 		fmt.Printf("  Packages: %s\n", strings.Join(paths, " "))
-		fmt.Printf("  CI Mode: %t\n", ciMode)
 		fmt.Printf("  Workers: %d\n", workers)
 		fmt.Printf("  Timeout: %d seconds\n", timeout)
 		fmt.Printf("  Output: %s\n", output)
@@ -312,7 +308,7 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 			fmt.Printf("  Shard: %d/%d\n", shardIndex, shardCount)
 		}
 
-		if ciMode || cmd.Flags().Changed("threshold") {
+		if cmd.Flags().Changed("threshold") {
 			fmt.Printf("  Threshold: %.1f%%\n", threshold)
 			fmt.Printf("  Fail on Gate: %t\n", failOnGate)
 		}
@@ -333,7 +329,6 @@ func runMutationTesting(cmd *cobra.Command, paths, testArgs []string) error {
 		ThresholdSet:     cmd.Flags().Changed("threshold"),
 		FailOnGate:       failOnGate,
 		Verbose:          verbose,
-		CIMode:           ciMode,
 		DryRun:           dryRun,
 		IncludeGenerated: includeGenerated,
 		TestArgs:         testArgs,
@@ -403,7 +398,7 @@ func exitCode(err error) int {
 // warnIgnoredFlags warns on stderr about flags the user explicitly set that
 // --list ignores, since --list exits before those flags take effect.
 func warnIgnoredFlags(cmd *cobra.Command) {
-	ignorable := []string{"dry-run", "ci-mode", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "fresh", "only", "shard"}
+	ignorable := []string{"dry-run", "threshold", "output", "fail-on-gate", "workers", "timeout", "incremental", "changed-lines", "base-branch", "base-sha", "include-generated", "engine", "fresh", "only", "shard"}
 
 	var ignored []string
 
