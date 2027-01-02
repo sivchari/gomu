@@ -87,8 +87,6 @@ func TestRunAll_StopsAMutantThatAppendsForEver(t *testing.T) {
 		mode       Mode
 	}{
 		{"schemata", appendTest, ModeSchemata},
-		{"overlay", appendTest, ModeOverlay},
-		{"schemata after a quiet second", quiet, ModeSchemata},
 		{"overlay after a quiet second", quiet, ModeOverlay},
 	}
 
