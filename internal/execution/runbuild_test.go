@@ -10,6 +10,7 @@ import (
 
 	"github.com/sivchari/gomu/internal/compilecheck"
 	"github.com/sivchari/gomu/internal/mutation"
+	"github.com/sivchari/gomu/internal/timing"
 )
 
 // The tests in this file build a package for real, one as small as will do:
@@ -60,6 +61,50 @@ func noStageLeft(t *testing.T, e *Engine) {
 	if err != nil || len(left) != 0 {
 		t.Errorf("left behind: %v, %v", left, err)
 	}
+}
+
+func TestRunOriginal_ReportsTheTestProcessDuration(t *testing.T) {
+	t.Parallel()
+
+	bc, mutants := module(t, map[string]string{"a.go": addSrc, "a_test.go": addTest}, "a.go")
+	e := engineFor(t, bc, ModeOverlay, "-short")
+	trace := timing.New()
+	e.SetTiming(trace)
+
+	r := &run{e: e, ctx: t.Context(), timeout: 60, mutants: mutants}
+	g := r.groups()[0]
+	base, _ := r.runOriginal(g, t.TempDir())
+
+	if base.Status != mutation.StatusSurvived {
+		t.Fatalf("baseline: %s (%s)\n%s", base.Status, base.Error, base.Output)
+	}
+
+	var report strings.Builder
+
+	trace.Write(&report, 1)
+
+	for line := range strings.SplitSeq(report.String(), "\n") {
+		times, ok := strings.CutPrefix(strings.TrimSpace(line), "original baseline")
+		if !ok {
+			continue
+		}
+
+		fields := strings.Fields(times)
+
+		executed, err := time.ParseDuration(fields[len(fields)-1])
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Each trace duration is rounded to the nearest tenth of a second.
+		if got := time.Duration(base.ExecutionTime) * time.Millisecond; got > executed+50*time.Millisecond {
+			t.Errorf("baseline took %s, but its test process took at most %s\n%s", got, executed+50*time.Millisecond, report.String())
+		}
+
+		return
+	}
+
+	t.Fatalf("missing original baseline timing in:\n%s", report.String())
 }
 
 func TestBuild_TestsThatFailWithMutantsSwitchedIn_BuiltOnTheirOwn(t *testing.T) {

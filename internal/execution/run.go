@@ -465,9 +465,8 @@ func (r *run) goBaseline(g *pkgRun) bool {
 
 // runOriginal builds in stage the tests of the package of g, unmutated but for
 // the memory watcher of the mutants' runs, and runs them in its directory,
-// which finds the bound their memory gets. The ExecutionTime of the result
-// covers the build, as a mutant built on its own is built within its limit too.
-// It also returns that run, whose binary is empty where there is none.
+// which finds the bound their memory gets. ExecutionTime measures only the
+// test process. The returned run's path is empty if there is no test binary.
 func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) {
 	overlayPath, err := r.e.baselineOverlay(g.dir, g.paths[0])
 	if err != nil {
@@ -475,11 +474,11 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 	}
 
 	timeout := time.Duration(r.timeout) * time.Second
-	start := time.Now()
 	bin, res := r.e.buildTests(r.ctx, g.dir, overlayPath, stage, timeout)
-	built := time.Since(start)
 
 	if bin == "" {
+		res.ExecutionTime = 0
+
 		return res, binaryRun{}
 	}
 
@@ -493,7 +492,6 @@ func (r *run) runOriginal(g *pkgRun, stage string) (mutation.Result, binaryRun) 
 
 		return r.e.execute(r.ctx, bounded)
 	})
-	res.ExecutionTime += built.Milliseconds()
 
 	return res, original
 }
